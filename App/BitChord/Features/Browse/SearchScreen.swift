@@ -96,6 +96,7 @@ struct SearchScreen: View {
                 content
                     .padding(.bottom, 16)
             }
+            .softTopScrollEdge()
             .collectionsListBottomInset()
             // Android keeps the keyboard up while the list under it changes (recent searches
             // give way to completions as you type); it never drops on a scroll or a content

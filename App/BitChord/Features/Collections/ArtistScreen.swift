@@ -102,6 +102,7 @@ struct ArtistScreen: View {
             }
             }
         }
+        .softTopScrollEdge()
         .collectionsListBottomInset()
         .ignoresSafeArea(edges: .top)
     }
@@ -287,6 +288,7 @@ struct ArtistShelfGridPage: View {
             .padding(.horizontal, CollectionsMetrics.gutter)
             .padding(.vertical, 16)
         }
+        .softTopScrollEdge()
         .collectionsListBottomInset()
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
             if width > 0 { gridWidth = width }

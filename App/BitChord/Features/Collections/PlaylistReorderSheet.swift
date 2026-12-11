@@ -334,7 +334,7 @@ private struct EditTrackRow: View {
 /// The + sheet: search YouTube Music, or pick from the playlist's own suggestions when the
 /// search box is empty. Tapping a row appends it (duplicates are refused by the add path and
 /// reported, not silently added twice).
-private struct AddSongsSheet: View {
+struct AddSongsSheet: View {
     let item: BrowseItem
     let ownedPlaylist: UserPlaylist?
     let suggested: [Song]

@@ -30,6 +30,7 @@ struct AlbumPlaylistScreen: View {
     /// The album's looping clip over the sleeve, when its label published one.
     @State private var canvas: CanvasArtwork?
     @FocusState private var searchFocused: Bool
+    @State private var showingAddSongs = false
 
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
     private var searching: Bool { model.router.detailSearchingBrowseId == browseId }
@@ -84,6 +85,22 @@ struct AlbumPlaylistScreen: View {
         .task(id: CanvasQuery(type: page.type, title: page.title, credit: credit(of: page), enabled: canvasAllowed,
                               spotifyFirst: settings.prioritizeSpotifyCanvas)) {
             await loadCanvas(page: page)
+        }
+        .sheet(isPresented: $showingAddSongs) {
+            AddSongsSheet(
+                item: BrowseItem(browseId: browseId, title: page.title, subtitle: page.subtitle,
+                                 thumbnailUrl: page.thumbnailUrl, type: page.type),
+                ownedPlaylist: store.editablePlaylist(browseId),
+                suggested: page.suggestedSongs,
+                existingVideoIds: Set((page.songs.value ?? []).map(\.videoId))
+            )
+        }
+        .task(id: browseId) {
+            // An owned playlist's + adds songs instead of saving to the library, so ownership
+            // has to be known before the header's action row settles.
+            guard type == .playlist, store.service.isSignedIn else { return }
+            await store.loadPlaylistsIfNeeded()
+            await store.resolvePlaylistOwnership(browseId)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.detail")
@@ -292,15 +309,29 @@ struct AlbumPlaylistScreen: View {
                 PlayPill(expanded: true, size: 50) {
                     player.play(songs, startAt: 0, source: source(page))
                 }
-                CircleIconButton(
-                    symbol: library?.saved == true ? AppSymbol.check : AppSymbol.plus,
-                    label: library?.saved == true ? L10n.removeFromLibrary : L10n.addToLibrary,
-                    size: 50,
-                    haptic: library?.saved == true ? .toggleOff : .toggleOn,
-                    enabled: library != nil,
-                    identifier: "detail.library"
-                ) {
-                    Task { await store.toggleLibrary(browseId) }
+                if store.editablePlaylist(browseId) != nil {
+                    // The account's own playlist has no library toggle (YouTube sends none, which
+                    // left this + greyed out and dead): it adds songs, as Edit's + does.
+                    CircleIconButton(
+                        symbol: AppSymbol.plus,
+                        label: L10n.addToPlaylist,
+                        size: 50,
+                        haptic: .toggleOn,
+                        identifier: "detail.addSongs"
+                    ) {
+                        showingAddSongs = true
+                    }
+                } else {
+                    CircleIconButton(
+                        symbol: library?.saved == true ? AppSymbol.check : AppSymbol.plus,
+                        label: library?.saved == true ? L10n.removeFromLibrary : L10n.addToLibrary,
+                        size: 50,
+                        haptic: library?.saved == true ? .toggleOff : .toggleOn,
+                        enabled: library != nil,
+                        identifier: "detail.library"
+                    ) {
+                        Task { await store.toggleLibrary(browseId) }
+                    }
                 }
             }
         }
@@ -464,8 +495,8 @@ private struct DetailTopBarFadeScrim: View {
         let edgeColor = dark ? Color(red: 0.04, green: 0.04, blue: 0.05) : palette.backgroundColor
         LinearGradient(
             stops: [
-                .init(color: edgeColor.opacity(0.92), location: 0),
-                .init(color: edgeColor.opacity(0.68), location: 0.62),
+                .init(color: edgeColor.opacity(0.55), location: 0),
+                .init(color: edgeColor.opacity(0.28), location: 0.62),
                 .init(color: .clear, location: 1),
             ],
             startPoint: .top,

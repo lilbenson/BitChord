@@ -56,7 +56,7 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertFalse(s.hideVolumeBar)
         XCTAssertFalse(s.showQueueHistory)
         XCTAssertTrue(s.hideSongStatus, "Playing from is hidden by default")
-        XCTAssertTrue(s.fullBleedArtwork)
+        XCTAssertFalse(s.fullBleedArtwork, "the sleeve is a centred card by default, not full-bleed")
         XCTAssertFalse(s.legacyMeshGradient)
         XCTAssertEqual(s.lastPlayerScreen, .main)
         XCTAssertTrue(s.animatedCanvas)

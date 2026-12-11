@@ -10,7 +10,7 @@ import Observation
 /// Strings the Downloads screens need that Android had no resource for (Downloads.xcstrings).
 enum DownloadsText {
     static func tr(_ key: String) -> String {
-        NSLocalizedString(key, tableName: "Downloads", bundle: LanguageBundle.current, comment: "")
+        LanguageBundle.localized(key, table: "Downloads")
     }
 
     static var noDownloadedTracks: String { tr("no_downloaded_tracks") }

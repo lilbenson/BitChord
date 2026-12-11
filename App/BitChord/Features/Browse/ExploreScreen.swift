@@ -33,6 +33,7 @@ struct ExploreScreen: View {
             .padding(.bottom, 16)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
+        .softTopScrollEdge()
         .collectionsListBottomInset()
         .refreshable { await explore.refresh(model.repository) }
         #if DEBUG

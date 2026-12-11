@@ -81,6 +81,7 @@ struct LibraryShowAllScreen: View {
                     .padding(.vertical, 12)
                 }
             }
+            .softTopScrollEdge()
             .collectionsListBottomInset()
         }
         .navigationTitle(title)

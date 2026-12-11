@@ -5,7 +5,7 @@ import Foundation
 enum L10n {
     /// Looks a key up in the app's string catalog, honouring the in-app language override.
     static func tr(_ key: String) -> String {
-        NSLocalizedString(key, tableName: "Localizable", bundle: LanguageBundle.current, comment: "")
+        LanguageBundle.localized(key)
     }
 
     /// About the album

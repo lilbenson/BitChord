@@ -54,7 +54,7 @@ struct TopFadeScrim: View {
 
     var body: some View {
         LinearGradient(
-            colors: [Color(.systemBackground).opacity(0.9), Color(.systemBackground).opacity(0)],
+            colors: [Color(.systemBackground).opacity(0.55), Color(.systemBackground).opacity(0)],
             startPoint: .top, endPoint: .bottom
         )
         .frame(height: height)
@@ -448,5 +448,19 @@ extension View {
         reduceBlur: Bool? = nil
     ) -> some View {
         modifier(LiquidGlassSurface(shape: shape, interactive: interactive, tint: tint, reduceBlurOverride: reduceBlur))
+    }
+}
+
+extension View {
+    /// Apple Music's top edge: content scrolling under the status bar and floating chrome
+    /// dissolves in a soft blur instead of hitting the hard dark shadow iOS 26 draws by
+    /// default under a transparent navigation bar.
+    @ViewBuilder
+    func softTopScrollEdge() -> some View {
+        if #available(iOS 26.0, *) {
+            scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            self
+        }
     }
 }

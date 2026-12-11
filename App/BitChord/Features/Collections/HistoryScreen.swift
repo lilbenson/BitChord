@@ -39,6 +39,7 @@ struct HistoryScreen: View {
                 }
             }
         }
+        .softTopScrollEdge()
         .collectionsListBottomInset()
         .navigationTitle(L10n.history)
         .navigationBarTitleDisplayMode(.inline)

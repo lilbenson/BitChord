@@ -266,13 +266,13 @@ struct PlayerDeck: View {
             if distributed {
                 Spacer(minLength: compact ? 6 : 14)
             } else {
-                Spacer().frame(height: (compact ? 0 : spacious ? 20 : 8) + spread / 2)
+                Spacer().frame(height: (compact ? 0 : spacious ? 12 : 8) + spread / 2)
             }
             PlayerTransport(compact: compact)
             if distributed {
                 Spacer(minLength: compact ? 6 : 14)
             } else {
-                Spacer().frame(height: (compact ? 0 : spacious ? 24 : 12) + spread / 2)
+                Spacer().frame(height: (compact ? 0 : spacious ? 16 : 12) + spread / 2)
             }
             if settings.hideVolumeBar {
                 // The slot keeps its footprint: a display preference shouldn't move the controls.
@@ -281,7 +281,7 @@ struct PlayerDeck: View {
                 PlayerVolumeRow { model.volumeDragging = $0 }
             }
             if showsActions {
-                Spacer().frame(height: spacious ? 16 : 6)
+                Spacer().frame(height: spacious ? 10 : 6)
                 PlayerActions(song: song, model: model)
             }
         }
@@ -332,6 +332,9 @@ private struct TransportPositionProbe: View {
 struct PlayerActions: View {
     let song: Song
     let model: NowPlayingModel
+    /// The output name under the row. Landscape leaves it off: there the row itself lines up
+    /// with the volume slider opposite, and a caption under one side only broke that line.
+    var showsOutputCaption = true
 
     @Environment(PlayerController.self) private var player
     @Environment(AppModel.self) private var app
@@ -355,16 +358,18 @@ struct PlayerActions: View {
                 onOpenOutput: { model.sheet = .output },
                 onParty: openListenTogether
             )
-            PlayerOutputCaption(
-                outputName: PlayerOutputLabel.activeName(of: output.outputs, accountName: accountName),
-                party: model.party,
-                shines: PlaybackQualityBadge.outputCaptionShines(
-                    stats: PlayerQuality.snapshot(player: player),
-                    output: output,
-                    inParty: model.party.inParty
-                ),
-                action: { if model.party.inParty { openListenTogether() } else { model.sheet = .output } }
-            )
+            if showsOutputCaption {
+                PlayerOutputCaption(
+                    outputName: PlayerOutputLabel.activeName(of: output.outputs, accountName: accountName),
+                    party: model.party,
+                    shines: PlaybackQualityBadge.outputCaptionShines(
+                        stats: PlayerQuality.snapshot(player: player),
+                        output: output,
+                        inParty: model.party.inParty
+                    ),
+                    action: { if model.party.inParty { openListenTogether() } else { model.sheet = .output } }
+                )
+            }
         }
     }
 

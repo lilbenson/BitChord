@@ -77,6 +77,7 @@ struct HomeScreen: View {
             .frame(width: contentWidth, alignment: .leading)
             .padding(.bottom, 16)
         }
+        .softTopScrollEdge()
         .collectionsListBottomInset()
         .modifier(ScrollPauseTrackingModifier(isScrolling: $isScrolling))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in

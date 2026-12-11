@@ -43,7 +43,7 @@ struct LandscapePlayer: View {
                             .frame(width: geo.size.width, height: geo.size.height)
                     }
                     Spacer().frame(height: compact ? 10 : 22)
-                    PlayerActions(song: song, model: model)
+                    PlayerActions(song: song, model: model, showsOutputCaption: false)
                 }
                 .padding(.horizontal, gutter)
                 .frame(maxWidth: .infinity)
@@ -229,6 +229,9 @@ struct LandscapePlayer: View {
     /// the deck's flexible gaps distribute the rest evenly down to the volume row at the foot.
     private func mainPane(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 14) {
+            // Apple Music's landscape column starts below the top edge and distributes evenly;
+            // credits pinned to the top left the transport stranded in the upper half.
+            Spacer(minLength: compact ? 4 : 20)
             if !settings.hideSongStatus, let caption = player.playingFrom?.caption {
                 // Tappable, as LandscapeMainPane's `onOpenCaption`: back to where the music came from.
                 Button {
@@ -247,10 +250,10 @@ struct LandscapePlayer: View {
             PlayerDeck(song: song, model: model, showsActions: false, compact: compact, distributed: true)
                 .frame(maxHeight: .infinity)
         }
-        // 38 = output caption (20) + its spacing (12) + half the height difference between the
-        // left action row (44) and the volume row (32): the volume slider's centre then sits on
-        // the same line as the lyrics / output / queue row opposite it.
-        .padding(.bottom, 38)
+        // Half the height difference between the left action row (44) and the volume row (32):
+        // the volume slider's centre then sits on the same line as the lyrics / output / queue
+        // row opposite it (which carries no caption in landscape).
+        .padding(.bottom, 6)
         .frame(maxWidth: NowPlayingLayout.maxWidth)
         .frame(maxHeight: .infinity)
     }

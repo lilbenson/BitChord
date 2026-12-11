@@ -60,6 +60,7 @@ struct LibraryScreen: View {
                 }
             }
         }
+        .softTopScrollEdge()
         .collectionsListBottomInset()
         .navigationTitle(L10n.library)
         .navigationBarTitleDisplayMode(.large)

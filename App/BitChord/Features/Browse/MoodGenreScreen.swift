@@ -36,6 +36,7 @@ struct MoodGenreScreen: View {
             }
             .padding(.bottom, 16)
         }
+        .softTopScrollEdge()
         .collectionsListBottomInset()
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
             if width > 0 { contentWidth = width }

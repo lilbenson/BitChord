@@ -211,7 +211,7 @@ public final class AppSettings {
     }
 
     /// Show the Best Part skip pill over player artwork when a heatmap peak or chorus is known.
-    public var showBestPart: Bool = true {
+    public var showBestPart: Bool = false {
         didSet { write(.showBestPart, showBestPart) }
     }
 
@@ -330,7 +330,7 @@ public final class AppSettings {
     }
 
     /// Cover art as a full-bleed banner off the top of the screen rather than a square card.
-    public var fullBleedArtwork: Bool = true {
+    public var fullBleedArtwork: Bool = false {
         didSet { write(.fullBleedArtwork, fullBleedArtwork) }
     }
 
@@ -1033,7 +1033,7 @@ public final class AppSettings {
         dontRepeatSuggestions = readBool(.dontRepeatSuggestions, default: false)
         preferMusicOnly = readBool(.preferMusicOnly, default: false)
         smartVersionAlignment = readBool(.smartVersionAlignment, default: true)
-        showBestPart = readBool(.showBestPart, default: true)
+        showBestPart = readBool(.showBestPart, default: false)
         audioCacheLimitBytes = readInt64(.audioCacheLimitBytes, default: Self.defaultAudioCacheLimitBytes)
 
         equalizerEnabled = readBool(.equalizerEnabled, default: false)
@@ -1058,7 +1058,7 @@ public final class AppSettings {
         showQueueHistory = readBool(.showQueueHistory, default: false)
         hideSongStatus = readBool(.hideSongStatus, default: true)
         hideTopPicks = readBool(.hideTopPicks, default: false)
-        fullBleedArtwork = readBool(.fullBleedArtwork, default: true)
+        fullBleedArtwork = readBool(.fullBleedArtwork, default: false)
         legacyMeshGradient = readBool(.legacyMeshGradient, default: false)
         lastPlayerScreen = readEnum(.lastPlayerScreen, default: .main)
         liveActivityEnabled = readBool(.liveActivityEnabled, default: false)

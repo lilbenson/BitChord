@@ -29,6 +29,7 @@ struct MixesScreen: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
             if width > 0 { availableWidth = width }
         }
+        .softTopScrollEdge()
         .collectionsListBottomInset()
         .refreshable {
             await mixes.refresh(model.repository, signedIn: model.accounts.isSignedIn)
