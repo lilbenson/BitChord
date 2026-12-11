@@ -144,8 +144,10 @@ struct BrowseActionsSheet: View {
                 close()
             }
         }
-        if store.isPlaylistReorderable(item.browseId), (context == nil || songs.count >= 2) {
-            SheetActionRow(symbol: "arrow.up.and.down.text.horizontal", label: "Reorder songs", identifier: "browseActions.reorder") {
+        // Edit (rename, multi-select delete, drag reorder, add songs) is only for playlists
+        // the account owns; other playlists keep no edit entry.
+        if playlist != nil {
+            SheetActionRow(symbol: "pencil.and.list.clipboard", label: "Edit", identifier: "browseActions.edit") {
                 settings.setDetailSongSort(.default, for: item.browseId)
                 close()
                 model.router.presentAfterTransition(.reorderPlaylist(item))
