@@ -369,7 +369,7 @@ private struct PortraitPlayer: View {
                 // scroll that would reveal it is refused (see the panel's lower-half tap), so
                 // nothing brings the player back under somebody choosing lines.
                 if deckShown || deckMounted {
-                    PlayerDeck(song: song, model: model, spread: spread)
+                    PlayerDeck(song: song, model: model, spread: spread, spacious: true)
                         .frame(maxWidth: NowPlayingLayout.maxWidth)
                         .padding(.horizontal, NowPlayingLayout.gutter)
                         .padding(.top, 8)
@@ -464,14 +464,15 @@ private struct PortraitPlayer: View {
     }
 
     /// Height the artwork block doesn't need, handed to the two gaps around the transport, where a
-    /// tall screen should do its breathing — at most 48 pt, the rest back to the artwork.
+    /// tall screen should do its breathing — at most 96 pt (Apple Music-like spacing on tall
+    /// phones), the rest back to the artwork.
     private var spread: CGFloat {
         let width = min(size.width - NowPlayingLayout.gutter * 2, NowPlayingLayout.maxWidth)
         let middle = size.height - Self.topStrip - deckBase - 8 - max(insets.bottom, 12) - 4 + insets.bottom
         let block = NowPlayingLayout.artTitleGap + NowPlayingLayout.headerHeight
         let wantArt = min(width, middle - block)
         let slack = max(middle - wantArt - block, 0)
-        return (min(slack, 48) / 2).rounded(.down) * 2
+        return (min(slack, 96) / 2).rounded(.down) * 2
     }
 
     // MARK: Backdrop
@@ -522,7 +523,7 @@ private struct PortraitPlayer: View {
 
     private func mainBlock() -> some View {
         GeometryReader { geo in
-            let side = NowPlayingLayout.sleeveSide(width: geo.size.width, height: geo.size.height)
+            let side = min(NowPlayingLayout.sleeveSide(width: geo.size.width, height: geo.size.height), geo.size.width * 0.94)
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 sleeve(side: side)
