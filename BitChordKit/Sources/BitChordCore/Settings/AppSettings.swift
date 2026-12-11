@@ -44,7 +44,7 @@ public final class AppSettings {
     /// PORTING Q10: 0.5×–2×.
     nonisolated public static let playbackSpeedRange: ClosedRange<Float> = 0.5...2.0
     /// How many playlists ``pinnedPlaylists`` can hold.
-    nonisolated public static let maxPinnedPlaylists = 5
+    nonisolated public static let maxPinnedPlaylists = 6
     /// The manual equaliser's band count (60, 150, 400, 1k, 2.5k, 6k, 14k Hz).
     nonisolated public static let equalizerBandCount = 7
     /// How far a manual slider travels either way, in dB.
@@ -320,7 +320,7 @@ public final class AppSettings {
     }
 
     /// Hides the "Playing from" caption at the top of the player.
-    public var hideSongStatus: Bool = false {
+    public var hideSongStatus: Bool = true {
         didSet { write(.hideSongStatus, hideSongStatus) }
     }
 
@@ -1056,7 +1056,7 @@ public final class AppSettings {
         reduceDynamicBlur = readBool(.reduceDynamicBlur, default: false)
         hideVolumeBar = readBool(.hideVolumeBar, default: false)
         showQueueHistory = readBool(.showQueueHistory, default: false)
-        hideSongStatus = readBool(.hideSongStatus, default: false)
+        hideSongStatus = readBool(.hideSongStatus, default: true)
         hideTopPicks = readBool(.hideTopPicks, default: false)
         fullBleedArtwork = readBool(.fullBleedArtwork, default: true)
         legacyMeshGradient = readBool(.legacyMeshGradient, default: false)
