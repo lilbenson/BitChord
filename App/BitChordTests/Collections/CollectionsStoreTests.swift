@@ -633,12 +633,12 @@ final class PlaylistManagementTests: XCTestCase {
         XCTAssertEqual(store.playlists.map(\.playlistId), ["PLnew"], "the older load's answer is dropped")
     }
 
-    /// Pinning is on the device only, in pin order, and refused past five rather than evicting.
-    func testPinningIsCappedAtFive() {
+    /// Pinning is on the device only, in pin order, and refused past six rather than evicting.
+    func testPinningIsCappedAtSix() {
         let settings = makeTestSettings()
-        for index in 1...5 { XCTAssertTrue(settings.togglePinnedPlaylist("VL\(index)")) }
-        XCTAssertFalse(settings.togglePinnedPlaylist("VL6"))
-        XCTAssertEqual(settings.pinnedPlaylists, ["VL1", "VL2", "VL3", "VL4", "VL5"])
+        for index in 1...6 { XCTAssertTrue(settings.togglePinnedPlaylist("VL\(index)")) }
+        XCTAssertFalse(settings.togglePinnedPlaylist("VL7"))
+        XCTAssertEqual(settings.pinnedPlaylists, ["VL1", "VL2", "VL3", "VL4", "VL5", "VL6"])
         XCTAssertFalse(settings.togglePinnedPlaylist("VL1"))
         XCTAssertEqual(settings.pinnedPlaylists.first, "VL2")
     }
