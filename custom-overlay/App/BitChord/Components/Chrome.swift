@@ -133,11 +133,17 @@ extension View {
     /// carries its own material.
     @ViewBuilder
     func softTopScrollEdge() -> some View {
+        // compiler(>=6.2) is Xcode 26+, whose SDK knows the iOS 26 scroll-edge API;
+        // older toolchains (e.g. a macos-15 runner) compile this as a no-op.
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             scrollEdgeEffectStyle(.soft, for: .top)
         } else {
             self
         }
+        #else
+        self
+        #endif
     }
 
     /// No top edge effect at all, for detail pages whose artwork header runs under a
@@ -146,10 +152,14 @@ extension View {
     /// (`toolbarBackground`), so the title never sits on bare content.
     @ViewBuilder
     func hiddenTopScrollEdge() -> some View {
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             scrollEdgeEffectHidden(true, for: .top)
         } else {
             self
         }
+        #else
+        self
+        #endif
     }
 }
