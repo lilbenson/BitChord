@@ -55,7 +55,14 @@ struct LibraryShowAllScreen: View {
                 case .error(let message):
                     MessageState(message: message, actionLabel: L10n.retry) { Task { await reload() } }
                 case .success(let loaded):
-                    let sorted = loaded.pinnedFirst(settings.pinnedPlaylists).sortedForLibrary(settings.librarySort)
+                    // Pinned playlists live in their own Library section, so the Playlists grid
+                    // does not repeat them; other shelves keep the pin-first order.
+                    let visible = isPlaylists
+                        ? HomeShelf(title: loaded.title,
+                                    items: loaded.items.filter { item in !(item.browseId.map(settings.pinnedPlaylists.contains) ?? false) },
+                                    subtitle: loaded.subtitle, moreBrowseId: loaded.moreBrowseId, moreParams: loaded.moreParams)
+                        : loaded.pinnedFirst(settings.pinnedPlaylists)
+                    let sorted = visible.sortedForLibrary(settings.librarySort)
                     LazyVGrid(columns: columns, spacing: 20) {
                         ForEach(Array(sorted.items.enumerated()), id: \.offset) { index, item in
                             LibraryShelfCard(item: item, width: nil, isPinned: item.browseId.map(settings.pinnedPlaylists.contains) ?? false)
