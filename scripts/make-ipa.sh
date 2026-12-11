@@ -4,7 +4,7 @@
 #
 # This branch carries the newer source tree plus the Build IPA workflow; the workflow runs
 # this script, which checks out the 1.0.2 base from this same (public) repository, overlays
-# the custom files, bumps the version to 1.3.6 (22) so it installs over the 1.3.5 build,
+# the custom files, bumps the version to 1.3.6 (23) so it installs over the 1.3.5 build,
 # and then runs the 1.0.2 tree's own scripts/make-ipa.sh. No secrets are used: the IPA is
 # ad-hoc signed and the sideloader re-signs with the installer's own Apple ID.
 set -euo pipefail
@@ -22,10 +22,10 @@ git -C "$WORK/base" checkout --quiet "$BASE_SHA"
 echo "Applying custom overlay"
 cp -R "$ROOT/custom-overlay/." "$WORK/base/"
 
-echo "Bumping version 1.0.2 (9) -> 1.3.6 (22)"
+echo "Bumping version 1.0.2 (9) -> 1.3.6 (23)"
 sed -i '' \
   -e 's/MARKETING_VERSION = 1\.0\.2;/MARKETING_VERSION = 1.3.6;/g' \
-  -e 's/CURRENT_PROJECT_VERSION = 9;/CURRENT_PROJECT_VERSION = 22;/g' \
+  -e 's/CURRENT_PROJECT_VERSION = 9;/CURRENT_PROJECT_VERSION = 23;/g' \
   "$WORK/base/App/BitChord.xcodeproj/project.pbxproj"
 grep -m2 -E 'MARKETING_VERSION|CURRENT_PROJECT_VERSION' \
   "$WORK/base/App/BitChord.xcodeproj/project.pbxproj"
