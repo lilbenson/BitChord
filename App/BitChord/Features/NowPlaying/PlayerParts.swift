@@ -242,6 +242,11 @@ struct PlayerDeck: View {
     var spread: CGFloat = 0
     var showsActions = true
     var compact = false
+    /// Portrait: Apple Music-like breathing room between scrubber, transport, volume and actions.
+    var spacious = false
+    /// Landscape: flexible gaps so the deck fills its column and the volume row is pinned to the
+    /// foot, level with the left column's action row.
+    var distributed = false
 
     @Environment(PlayerController.self) private var player
     @Environment(AppModel.self) private var app
@@ -258,9 +263,17 @@ struct PlayerDeck: View {
                 }
             }
             PlayerScrubberView(scrub: model.scrub, loading: player.isSwappingVersion, badge: PlayerQuality.badge(player: player, app: app))
-            Spacer().frame(height: (compact ? 0 : 8) + spread / 2)
+            if distributed {
+                Spacer(minLength: compact ? 6 : 14)
+            } else {
+                Spacer().frame(height: (compact ? 0 : spacious ? 20 : 8) + spread / 2)
+            }
             PlayerTransport(compact: compact)
-            Spacer().frame(height: (compact ? 0 : 12) + spread / 2)
+            if distributed {
+                Spacer(minLength: compact ? 6 : 14)
+            } else {
+                Spacer().frame(height: (compact ? 0 : spacious ? 24 : 12) + spread / 2)
+            }
             if settings.hideVolumeBar {
                 // The slot keeps its footprint: a display preference shouldn't move the controls.
                 Color.clear.frame(height: 32)
@@ -268,7 +281,7 @@ struct PlayerDeck: View {
                 PlayerVolumeRow { model.volumeDragging = $0 }
             }
             if showsActions {
-                Spacer().frame(height: 6)
+                Spacer().frame(height: spacious ? 16 : 6)
                 PlayerActions(song: song, model: model)
             }
         }
