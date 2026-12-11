@@ -55,7 +55,7 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertFalse(s.reduceDynamicBlur)
         XCTAssertFalse(s.hideVolumeBar)
         XCTAssertFalse(s.showQueueHistory)
-        XCTAssertFalse(s.hideSongStatus)
+        XCTAssertTrue(s.hideSongStatus, "Playing from is hidden by default")
         XCTAssertTrue(s.fullBleedArtwork)
         XCTAssertFalse(s.legacyMeshGradient)
         XCTAssertEqual(s.lastPlayerScreen, .main)
@@ -457,14 +457,14 @@ final class AppSettingsTests: XCTestCase {
 
     // MARK: Pins and sorts
 
-    func testPinningIsCappedAtFiveAndRefusesRatherThanEvicts() {
+    func testPinningIsCappedAtSixAndRefusesRatherThanEvicts() {
         let s = makeSettings()
-        for index in 1...5 { XCTAssertTrue(s.togglePinnedPlaylist("VLPL\(index)")) }
-        XCTAssertFalse(s.togglePinnedPlaylist("VLPL6"), "a sixth pin is refused")
-        XCTAssertEqual(s.pinnedPlaylists, (1...5).map { "VLPL\($0)" }, "pin order is kept")
+        for index in 1...6 { XCTAssertTrue(s.togglePinnedPlaylist("VLPL\(index)")) }
+        XCTAssertFalse(s.togglePinnedPlaylist("VLPL7"), "a seventh pin is refused")
+        XCTAssertEqual(s.pinnedPlaylists, (1...6).map { "VLPL\($0)" }, "pin order is kept")
         XCTAssertFalse(s.togglePinnedPlaylist("VLPL3"), "toggling a pinned one unpins it")
-        XCTAssertEqual(s.pinnedPlaylists, ["VLPL1", "VLPL2", "VLPL4", "VLPL5"])
-        XCTAssertEqual(makeSettings().pinnedPlaylists, ["VLPL1", "VLPL2", "VLPL4", "VLPL5"])
+        XCTAssertEqual(s.pinnedPlaylists, ["VLPL1", "VLPL2", "VLPL4", "VLPL5", "VLPL6"])
+        XCTAssertEqual(makeSettings().pinnedPlaylists, ["VLPL1", "VLPL2", "VLPL4", "VLPL5", "VLPL6"])
     }
 
     func testDetailSortsReadAndroidsEncoding() {
