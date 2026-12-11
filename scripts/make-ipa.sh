@@ -1,42 +1,38 @@
 #!/bin/zsh
-# Build a Release IPA for testers to sideload (AltStore, SideStore, Sideloadly, …): the app and its
-# two extensions, ad-hoc signed with their entitlements so the sideloader re-signs them with the
-# tester's own Apple ID and remaps the shared app group. No Apple Developer account is needed here.
-#   scripts/make-ipa.sh            → build/BitChord-<version>-<build>.ipa
-# JOBS=n caps parallel compile jobs (default 3), as in the other scripts.
+# Custom build based on the 1.0.2 UI (commit 390b058, "BitChord for iOS 1.0.2 (build 9)"),
+# with the custom changes in custom-overlay/ applied on top.
+#
+# This branch carries the newer source tree plus the Build IPA workflow; the workflow runs
+# this script, which checks out the 1.0.2 base from this same (public) repository, overlays
+# the custom files, bumps the version to 1.3.6 (20) so it installs over the 1.3.5 build,
+# and then runs the 1.0.2 tree's own scripts/make-ipa.sh. No secrets are used: the IPA is
+# ad-hoc signed and the sideloader re-signs with the installer's own Apple ID.
 set -euo pipefail
-export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
 cd "$(dirname "$0")/.."
+ROOT="$PWD"
 
-DERIVED=.derived-release
-xcodebuild build -workspace BitChord.xcworkspace -scheme BitChord -configuration Release \
-  -destination 'generic/platform=iOS' -derivedDataPath "$DERIVED" -jobs "${JOBS:-3}" -quiet \
-  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+BASE_SHA="390b05884987c018b2efffaef535a92d9f3d9999"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
 
-APP="$DERIVED/Build/Products/Release-iphoneos/BitChord.app"
-[ -d "$APP" ] || { echo "no app at $APP" >&2; exit 1; }
-VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Info.plist")
-BUILD=$(/usr/libexec/PlistBuddy -c "Print CFBundleVersion" "$APP/Info.plist")
+echo "Checking out 1.0.2 base $BASE_SHA"
+git clone --quiet --filter=blob:none "https://github.com/lilbenson/BitChord.git" "$WORK/base"
+git -C "$WORK/base" checkout --quiet "$BASE_SHA"
 
-STAGE=$(mktemp -d)
-trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "$STAGE/Payload"
-cp -R "$APP" "$STAGE/Payload/"
-STAGED="$STAGE/Payload/BitChord.app"
+echo "Applying custom overlay"
+cp -R "$ROOT/custom-overlay/." "$WORK/base/"
 
-# Inside out: embedded frameworks, then each extension with its entitlements, then the app.
-find "$STAGED" -name "*.framework" -type d -prune | while read -r fw; do
-  codesign --force --sign - --timestamp=none "$fw"
-done
-codesign --force --sign - --timestamp=none --entitlements App/Config/BitChordWidget.entitlements \
-  "$STAGED/PlugIns/BitChordWidgetExtension.appex"
-codesign --force --sign - --timestamp=none --entitlements App/Config/BitChordShare.entitlements \
-  "$STAGED/PlugIns/BitChordShareExtension.appex"
-codesign --force --sign - --timestamp=none --entitlements App/Config/BitChord.entitlements "$STAGED"
+echo "Bumping version 1.0.2 (9) -> 1.3.6 (20)"
+sed -i '' \
+  -e 's/MARKETING_VERSION = 1\.0\.2;/MARKETING_VERSION = 1.3.6;/g' \
+  -e 's/CURRENT_PROJECT_VERSION = 9;/CURRENT_PROJECT_VERSION = 20;/g' \
+  "$WORK/base/App/BitChord.xcodeproj/project.pbxproj"
+grep -m2 -E 'MARKETING_VERSION|CURRENT_PROJECT_VERSION' \
+  "$WORK/base/App/BitChord.xcodeproj/project.pbxproj"
 
-mkdir -p build
-OUT="build/BitChord-$VERSION-$BUILD.ipa"
-rm -f "$OUT"
-(cd "$STAGE" && zip -qry - Payload) > "$OUT"
-echo "$OUT ($(du -h "$OUT" | cut -f1))"
-scripts/verify-ipa.sh "$OUT"
+cd "$WORK/base"
+scripts/make-ipa.sh
+
+mkdir -p "$ROOT/build"
+cp build/*.ipa "$ROOT/build/"
+ls -lh "$ROOT/build/"
