@@ -1,6 +1,7 @@
 import BitChordCore
 import Downloads
 import InnerTube
+import PlaybackQueue
 import Replay
 import SwiftUI
 
@@ -24,6 +25,8 @@ struct LibraryScreen: View {
         let store = store
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                recentlyPlayedSection(store: store)
+                pinnedPlaylistsSection(store: store)
                 ReplayEntry(cards: store.replayCards, holder: store.service.accountName,
                             memberSince: store.replayMemberSince) { _ in
                     model.router.open(.replay)
@@ -62,7 +65,11 @@ struct LibraryScreen: View {
         .navigationBarTitleDisplayMode(.large)
         .refreshable {
             async let replay: Void = store.loadReplay()
-            if store.service.isSignedIn { await store.refreshLibrary() }
+            if store.service.isSignedIn {
+                await store.refreshLibrary()
+                await store.loadHistory()
+                await store.loadPlaylistsIfNeeded()
+            }
             await replay
         }
         .task(id: store.service.listenerKey) {
@@ -70,6 +77,12 @@ struct LibraryScreen: View {
             await store.libraryShown()
         }
         .task { await store.loadReplay() }
+        .task(id: store.service.listenerKey) {
+            if store.service.isSignedIn {
+                await store.loadHistory()
+                await store.loadPlaylistsIfNeeded()
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.library")
     }
@@ -86,7 +99,13 @@ struct LibraryScreen: View {
         }
         ForEach(Array(page.shelves.enumerated()), id: \.element.title) { _, shelf in
             if shelf.title == playlistsTitle {
-                playlistShelf(shelf.pinnedFirst(pinned), pinned: pinned)
+                // Pinned playlists live in their own section at the top, not repeated here.
+                let unpinned = HomeShelf(
+                    title: shelf.title,
+                    items: shelf.items.filter { item in !(item.browseId.map(pinned.contains) ?? false) },
+                    subtitle: shelf.subtitle, moreBrowseId: shelf.moreBrowseId, moreParams: shelf.moreParams
+                )
+                playlistShelf(unpinned, pinned: pinned)
             } else {
                 LibraryGridShelf(shelf: shelf, onOpen: open, onLongPress: longPress) { showAll(shelf) }
             }
@@ -95,11 +114,123 @@ struct LibraryScreen: View {
 
     /// The one shelf that can be written to: puts the tile that creates a playlist at the end.
     private func playlistShelf(_ shelf: HomeShelf, pinned: [String]) -> some View {
-        LibraryGridShelf(shelf: shelf, pinned: pinned, onOpen: open, onLongPress: longPress, trailing: {
+        var view = LibraryGridShelf(shelf: shelf, pinned: pinned, onOpen: open, onLongPress: longPress, trailing: {
             NewShelfCard(label: L10n.newPlaylist, subtitle: L10n.savedToYoutubeMusic) {
                 model.router.present(.playlistPicker([]))
             }
         }, onShowAll: { showAll(shelf) })
+        view.onDropSong = { item, song in dropSong(song, onto: item) }
+        return view
+    }
+
+    // MARK: - Recently played & pinned (custom sections at the top)
+
+    /// Recently played first: the account's listening history as sideways cards. Tap plays the
+    /// history from that track; long-press lifts the card so it can be dropped on a playlist
+    /// card below (the song menu for these tracks lives on the History page — a hold cannot be
+    /// both a menu and a drag lift). Hidden signed out or with no history.
+    @ViewBuilder
+    private func recentlyPlayedSection(store: CollectionsStore) -> some View {
+        if store.service.isSignedIn, case .success(let songs) = store.history, !songs.isEmpty {
+            let recent = Array(songs.prefix(12))
+            VStack(alignment: .leading, spacing: 0) {
+                CollectionsSectionHeader(title: "Recently Played") {
+                    model.router.open(.history)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: CollectionsMetrics.gridSpacing) {
+                        ForEach(Array(recent.enumerated()), id: \.offset) { index, song in
+                            RecentlyPlayedCard(song: song)
+                                .onTapGesture {
+                                    Haptics.shared.play(.tap)
+                                    model.player.play(recent, startAt: index,
+                                                      source: QueueSource(title: L10n.history, type: .history))
+                                }
+                                .draggable(SongDragPayload(song: song))
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityIdentifier("libraryRecentlyPlayedCard")
+                        }
+                    }
+                    .padding(.horizontal, CollectionsMetrics.gutter)
+                }
+                .scrollClipDisabled()
+            }
+            .padding(.bottom, 26)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("libraryRecentlyPlayed")
+        }
+    }
+
+    /// Pinned playlists in their own section, in pin order (at most six). The cards are also
+    /// drop targets for a dragged song.
+    @ViewBuilder
+    private func pinnedPlaylistsSection(store: CollectionsStore) -> some View {
+        let items = pinnedShelfItems(store: store)
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                CollectionsSectionHeader(title: "Pinned Playlists")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: CollectionsMetrics.gridSpacing) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                            LibraryShelfCard(item: item, isPinned: true)
+                                .heldContextTrigger(
+                                    enabled: item.hasCardMenu,
+                                    onTap: { open(item) },
+                                    onHold: { longPress(item) }
+                                )
+                                .modifier(PlaylistDropModifier(item: item) { item, song in
+                                    dropSong(song, onto: item)
+                                })
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityIdentifier("libraryPinnedCard")
+                        }
+                    }
+                    .padding(.horizontal, CollectionsMetrics.gutter)
+                }
+                .scrollClipDisabled()
+            }
+            .padding(.bottom, 26)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("libraryPinnedPlaylists")
+        }
+    }
+
+    /// The pinned playlists as cards, in pin order: shelf data where the library page has it,
+    /// the account's own playlist list as the fallback for pins the shelf doesn't carry.
+    private func pinnedShelfItems(store: CollectionsStore) -> [ShelfItem] {
+        var byId: [String: ShelfItem] = [:]
+        if case .success(let page) = store.library {
+            for shelf in page.shelves {
+                for item in shelf.items {
+                    if let browseId = item.browseId, byId[browseId] == nil { byId[browseId] = item }
+                }
+            }
+        }
+        for playlist in store.playlists where byId[playlist.browseId] == nil {
+            byId[playlist.browseId] = ShelfItem(title: playlist.title, subtitle: playlist.subtitle,
+                                                thumbnailUrl: playlist.thumbnailUrl, videoId: nil,
+                                                browseId: playlist.browseId)
+        }
+        return settings.pinnedPlaylists.compactMap { byId[$0] }
+    }
+
+    /// A song dropped on a playlist card is appended to that playlist. Only the account's own
+    /// playlists can be written to; the add path itself refuses duplicates.
+    private func dropSong(_ song: Song, onto item: ShelfItem) -> Bool {
+        guard let browseId = item.browseId,
+              let playlist = store.playlists.first(where: { $0.browseId == browseId }) else {
+            store.notify("Only your own playlists can be added to", AppSymbol.error)
+            return false
+        }
+        Haptics.shared.play(.select)
+        Task {
+            switch await store.addToPlaylist(playlist, songs: [song]) {
+            case true?: store.notify(L10n.songAlreadyInPlaylist, AppSymbol.check)
+            case false?: store.notify(L10n.songAddedToPlaylist, AppSymbol.playlistAdd)
+            case nil: store.notify(L10n.failed, AppSymbol.error)
+            }
+        }
+        return true
     }
 
     private func open(_ item: ShelfItem) {
@@ -166,6 +297,8 @@ enum LibraryShelves {
 struct LibraryGridShelf<Trailing: View>: View {
     let shelf: HomeShelf
     var pinned: [String] = []
+    /// Set on the Playlists shelf: a song dragged onto a card is appended to that playlist.
+    var onDropSong: ((ShelfItem, Song) -> Bool)?
     let onOpen: (ShelfItem) -> Void
     let onLongPress: (ShelfItem) -> Void
     let trailing: Trailing?
@@ -190,6 +323,7 @@ struct LibraryGridShelf<Trailing: View>: View {
                 LazyHStack(alignment: .top, spacing: CollectionsMetrics.gridSpacing) {
                     ForEach(Array(row.items.enumerated()), id: \.offset) { _, item in
                         LibraryShelfCard(item: item, isPinned: item.browseId.map(pinned.contains) ?? false)
+                            .modifier(PlaylistDropModifier(item: item, onDropSong: onDropSong))
                             .heldContextTrigger(
                                 enabled: item.hasCardMenu && item.browseId != LocalBrowseID.offlineBackup,
                                 onTap: { onOpen(item) },
@@ -288,5 +422,61 @@ private struct LibraryOnDeviceList: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("library.onDeviceRows")
+    }
+}
+
+/// A recently played track as a shelf-sized card.
+private struct RecentlyPlayedCard: View {
+    let song: Song
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            GeometryReader { proxy in
+                ArtworkImage(song.thumbnailUrl, pixels: ArtworkSize.card, cornerRadius: 0)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
+            }
+            .background(Color(.secondarySystemFill))
+            .aspectRatio(1, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
+            Text(song.title)
+                .font(CollectionsType.title)
+                .lineLimit(1)
+                .padding(.top, 10)
+            Text(song.artist)
+                .font(CollectionsType.bodySmall)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(width: CollectionsMetrics.shelfCardWidth)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Makes a playlist card a drop target for a dragged song, outlined while targeted. A nil
+/// handler (every non-playlist shelf) leaves the card untouched.
+struct PlaylistDropModifier: ViewModifier {
+    let item: ShelfItem
+    let onDropSong: ((ShelfItem, Song) -> Bool)?
+    @State private var targeted = false
+
+    func body(content: Content) -> some View {
+        if let onDropSong {
+            content
+                .overlay {
+                    if targeted {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.accentColor, lineWidth: 3)
+                    }
+                }
+                .dropDestination(for: SongDragPayload.self) { payloads, _ in
+                    guard let payload = payloads.first else { return false }
+                    return onDropSong(item, payload.song)
+                } isTargeted: { targeted = $0 }
+        } else {
+            content
+        }
     }
 }
