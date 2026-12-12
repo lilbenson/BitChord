@@ -20,6 +20,7 @@ struct BrowseActionsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var renaming = false
     @State private var editing = false
+    @State private var addingSongs = false
     @State private var confirmingDelete = false
     @State private var confirmingDeleteDownload = false
 
@@ -67,6 +68,16 @@ struct BrowseActionsSheet: View {
         .presentationDragIndicator(.visible)
         .sheet(isPresented: $editing) {
             PlaylistReorderSheet(item: item)
+        }
+        .sheet(isPresented: $addingSongs) {
+            AddSongsSheet(item: item, ownedPlaylist: playlist,
+                          suggested: store.page(item.browseId)?.suggestedSongs ?? [],
+                          existingVideoIds: Set(songs.map(\.videoId)))
+                .task {
+                    if store.page(item.browseId)?.songs.value == nil {
+                        await store.openPage(item.browseId, seed: item, type: .playlist)
+                    }
+                }
         }
         .onDisappear { store.pageMenuContext = nil }
         .task(id: item.browseId) {
@@ -129,6 +140,9 @@ struct BrowseActionsSheet: View {
         // the account owns; other playlists keep no edit entry. The manual order is the page's
         // own order, so any sort the page was reading in is put back to default first.
         if playlist != nil {
+            SheetActionRow(symbol: "plus.circle", label: "Add song", identifier: "browseActions.addSong") {
+                addingSongs = true
+            }
             SheetActionRow(symbol: "pencil.and.list.clipboard", label: "Edit", identifier: "browseActions.edit") {
                 settings.setDetailSongSort(.default, for: item.browseId)
                 editing = true
