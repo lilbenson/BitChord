@@ -18,6 +18,10 @@ xcuserdata/
 # Local build settings, such as Last.fm keys
 Local.xcconfig
 
+# Local Codemagic API token and build tracking (never commit)
+.env
+.cm_last_build
+
 # macOS and editors
 .DS_Store
 .idea/
