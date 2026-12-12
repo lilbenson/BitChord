@@ -333,11 +333,19 @@ struct SearchSection: Identifiable {
     var id: String { title ?? "all" }
 
     static func sections(_ rows: [SearchResult], filter: SearchFilter) -> [SearchSection] {
-        guard filter == .all else { return [SearchSection(title: nil, rows: rows)] }
+        guard filter == .all else {
+            let ordered: [SearchResult]
+            if filter == .videos {
+                ordered = rows
+            } else {
+                ordered = prioritizeAudioTracks(rows)
+            }
+            return [SearchSection(title: nil, rows: ordered)]
+        }
         func browse(_ type: BrowseType) -> [SearchResult] {
             rows.filter { if case .browse(let item) = $0 { return item.type == type } else { return false } }
         }
-        let tracks = rows.filter { if case .track = $0 { return true } else { return false } }
+        let tracks = prioritizeAudioTracks(rows.filter { if case .track = $0 { return true } else { return false } })
         return [
             SearchSection(title: L10n.songs, rows: tracks),
             SearchSection(title: L10n.artists, rows: browse(.artist)),
@@ -345,6 +353,17 @@ struct SearchSection: Identifiable {
             SearchSection(title: L10n.playlists, rows: browse(.playlist)),
             SearchSection(title: BrowseStrings.sectionMore, rows: browse(.other)),
         ].filter { !$0.rows.isEmpty }
+    }
+
+    /// Stably places 1:1 album audio tracks (`!isVideo`) ahead of video uploads while preserving
+    /// relevance order inside each tier.
+    private static func prioritizeAudioTracks(_ rows: [SearchResult]) -> [SearchResult] {
+        let audio = rows.filter { row in
+            guard let song = row.song else { return true }
+            return !song.isVideo
+        }
+        let video = rows.filter { $0.song?.isVideo == true }
+        return audio + video
     }
 }
 
@@ -368,15 +387,24 @@ enum LiveSearchRanking {
 
     static func rankSongs(_ songs: [Song], query: String) -> [Song] {
         songs.enumerated()
-            .sorted { max(score($0.element.title, query: query), score($0.element.artist, query: query) - 5) - $0.offset
-                    > max(score($1.element.title, query: query), score($1.element.artist, query: query) - 5) - $1.offset }
+            .sorted {
+                let lhs = max(score($0.element.title, query: query), score($0.element.artist, query: query) - 5)
+                    + ($0.element.isVideo ? 0 : 200) - $0.offset
+                let rhs = max(score($1.element.title, query: query), score($1.element.artist, query: query) - 5)
+                    + ($1.element.isVideo ? 0 : 200) - $1.offset
+                return lhs > rhs
+            }
             .map(\.element)
     }
 
     private static func rowScore(_ row: SearchResult, query: String) -> Int {
         switch row {
-        case .topTrack(let song), .track(let song):
-            return max(score(song.title, query: query), score(song.artist, query: query) - 5) + 10
+        case .topTrack(let song):
+            let base = max(score(song.title, query: query), score(song.artist, query: query) - 5)
+            return base + (song.isVideo ? -100 : 140)
+        case .track(let song):
+            let base = max(score(song.title, query: query), score(song.artist, query: query) - 5)
+            return base + (song.isVideo ? -120 : 120)
         case .browse(let item):
             return max(score(item.title, query: query), score(item.subtitle, query: query) - 5)
         }

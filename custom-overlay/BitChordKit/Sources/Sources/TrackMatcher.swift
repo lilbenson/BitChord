@@ -305,12 +305,20 @@ public enum TrackMatcher {
         // A feat. credit belongs to the artist field wherever a catalogue prints it.
         text = featuring.replacing(in: text, with: " ")
 
+        // Strip unbracketed YouTube MV / lyric-video packaging phrases ("Official Music Video",
+        // "Official MV", "Lyrics Video", "官方完整版", "動態歌詞", etc.), keeping the original text
+        // if stripping would leave the title empty.
+        let strippedMV = mvNoise.replacing(in: text, with: " ")
+        if !wordSplit.split(strippedMV).map({ nonAlnum.replacing(in: $0, with: "") }).filter({ !$0.isEmpty }).isEmpty {
+            text = strippedMV
+        }
+
         var words = wordSplit.split(text)
             .map { nonAlnum.replacing(in: $0, with: "") }
             .filter { !$0.isEmpty && !joiningWords.contains($0) }
         // "Paniyon Sa Full Song", "Tum Hi Ho Audio": an unbracketed trailing label. Never stripped
         // to nothing — a track really called "Song" keeps its name.
-        while words.count > 1, let last = words.last, trailingNoise.contains(last) {
+        while words.count > 1, let last = words.last, trailingNoise.contains(normalizeScript(last)) {
             words.removeLast()
         }
         return TitleParts(
@@ -325,15 +333,19 @@ public enum TrackMatcher {
     /// everything else is packaging. `Album Version`, `Radio Edit` and friends read like takes and
     /// describe the ordinary release.
     private static func classify(_ segment: String, _ versions: inout Set<String>, _ context: inout Set<String>) {
-        let words = wordSplit.split(segment).map { nonAlnum.replacing(in: $0, with: "") }.filter { !$0.isEmpty }
+        let cleaned = mvNoise.replacing(in: segment, with: " ")
+        let words = wordSplit.split(cleaned)
+            .map { nonAlnum.replacing(in: $0, with: "") }
+            .filter { !$0.isEmpty }
         guard !words.isEmpty else { return }
-        if neutralSegments.contains(words.joined()) { return }
-        let marks = words.filter { versionWords.contains($0) }
+        let normalizedWords = words.map(normalizeScript)
+        if neutralSegments.contains(normalizedWords.joined()) { return }
+        let marks = normalizedWords.filter { versionWords.contains($0) }
         if !marks.isEmpty {
             versions.formUnion(marks)
             return
         }
-        context.formUnion(words.filter { $0.count > 2 && !noiseWords.contains($0) })
+        context.formUnion(normalizedWords.filter { $0.count > 2 && !noiseWords.contains($0) })
     }
 
     /// Whether `text` is nothing but (part of) `artist` — the "Artist - Title" upload shape.
@@ -489,6 +501,12 @@ public enum TrackMatcher {
     private static let bracketed = Pattern(#"[(\[（【]([^()\[\]（）【】]*)[)\]）】]"#)
     private static let dash = Pattern(#"\s+[-–—|]+\s+"#)
     private static let featuring = Pattern(#"\b(feat|ft|featuring|with)\b.*"#)
+    /// Multi-word & CJK YouTube MV / lyric-video labels stripped from titles and bracketed asides
+    /// so addon matching always queries the clean track title.
+    private static let mvNoise = Pattern(
+        #"(?:\bofficial\s+(?:music\s+video|lyrics?\s+video|m/?v|video|audio|visualizer)(?:\s+version)?\b|\b(?:music\s+video|lyrics?\s+video|m/v)\b|官方\s*(?:完整版\s*(?:m/?v)?|音樂錄影帶|音乐录影带|高畫質\s*(?:m/?v)?|高清\s*(?:m/?v)?|歌詞版|歌词版|音訊|音频|中字|試聽|试听|m/?v|版)|完整版\s*m/?v|動態歌詞版?|动态歌词版?|歌詞版|歌词版|純享版|纯享版|高畫質版?|高清版?|中文字幕|中日字幕|中韓字幕|韓中字幕|繁中歌詞|字幕版|無損音質|无损音质|高音質|高音质)"#,
+        caseInsensitive: true
+    )
     private static let wordSplit = Pattern(#"[\s\u{3000}.·・]+"#)
     private static let nonAlnum = Pattern(#"[^\p{L}\p{N}]"#)
     private static let artistSeparators =
@@ -511,7 +529,10 @@ public enum TrackMatcher {
         "albumversion", "originalversion", "originalmix", "singleversion",
         "radioversion", "radioedit", "stereoversion", "monoversion",
         "studioversion", "fullversion", "standardversion", "explicitversion",
-        "deluxeversion", "originaltrack",
+        "deluxeversion", "originaltrack", "officialmusicvideo", "officialmv",
+        "officialvideo", "officialvideoversion", "musicvideo", "musicvideoversion",
+        "lyricsvideo", "lyricvideo", "officiallyricsvideo", "officiallyricvideo",
+        "官方完整版", "官方完整版mv", "官方mv", "官方版", "动态歌词", "动态歌词版", "歌词版", "纯享版",
     ]
 
     /// Packaging words, worth nothing as a tie-break because everything has them.
@@ -520,7 +541,8 @@ public enum TrackMatcher {
         "song", "songs", "full", "music", "the", "and", "from", "feat", "ft",
         "featuring", "with", "new", "latest", "free", "download", "remaster",
         "remastered", "explicit", "clean", "bonus", "track", "deluxe", "original",
-        "album", "single", "hd", "hq", "4k", "mp3",
+        "album", "single", "hd", "hq", "4k", "mp3", "mv", "pv",
+        "官方", "完整版", "高画质", "高清", "动态歌词", "歌词版", "纯享版", "字幕版", "无损", "高音质",
     ]
 
     private static let albumNoiseWords: Set<String> = [
@@ -530,8 +552,9 @@ public enum TrackMatcher {
 
     /// Trailing labels an upload hangs on a title with no brackets to hold them.
     private static let trailingNoise: Set<String> = [
-        "song", "songs", "video", "audio", "lyrics", "lyric", "lyrical",
-        "official", "full", "hd", "hq", "4k", "mp3", "ost", "soundtrack",
+        "song", "songs", "video", "audio", "lyrics", "lyric", "lyrical", "visualizer",
+        "official", "full", "hd", "hq", "4k", "mp3", "mv", "pv", "ost", "soundtrack",
+        "官方", "完整版", "高画质", "高清", "动态歌词", "歌词版", "纯享版", "字幕版", "无损", "高音质",
     ]
 
     /// Dropped from the core so "Jack and Jill" and "Jack & Jill" are one title.

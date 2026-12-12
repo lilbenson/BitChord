@@ -285,7 +285,10 @@ struct SearchScreen: View {
             // A shorter query's rows shown meanwhile are not what was asked for.
             guard search.resultsAreFinal else { return }
             pendingPlay = nil
-            if let first = rows.lazy.compactMap(\.song).first { playSong(first) }
+            if let first = rows.lazy.compactMap(\.song).first(where: { !$0.isVideo })
+                ?? rows.lazy.compactMap(\.song).first {
+                playSong(first)
+            }
         case .error:
             pendingPlay = nil
         default:

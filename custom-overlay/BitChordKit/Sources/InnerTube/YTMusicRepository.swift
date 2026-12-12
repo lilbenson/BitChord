@@ -284,10 +284,24 @@ public final class YTMusicRepository: Sendable {
         guard song.isVideo else { return song }
         if let cached = await caches.audioVersion(song.videoId) { return cached }
         for query in matcher.searchQueries(for: song) {
-            let candidates = ((try? await search(query: query, filter: .songs)) ?? []).compactMap { result -> Song? in
-                if case .track(let found) = result { return found }
-                return nil
+            var rawCandidates = ((try? await search(query: query, filter: .songs)) ?? []).compactMap { result -> Song? in
+                switch result {
+                case .topTrack(let found), .track(let found): return found
+                case .browse: return nil
+                }
             }
+            if rawCandidates.isEmpty {
+                rawCandidates = ((try? await search(query: query, filter: .all)) ?? []).compactMap { result -> Song? in
+                    switch result {
+                    case .topTrack(let found), .track(let found): return found
+                    case .browse: return nil
+                    }
+                }
+            }
+            // Strictly keep 1:1 album audio tracks (`!isVideo`), preferring rows linked to an
+            // official album release first.
+            let audioOnly = rawCandidates.filter { !$0.isVideo }
+            let candidates = audioOnly.filter { $0.albumId != nil } + audioOnly.filter { $0.albumId == nil }
             if let match = matcher.bestMatch(among: candidates, for: song) {
                 DebugLog.d(Self.log, "audio switch: '\(song.title)' -> '\(match.title)' (\(query))")
                 await caches.storeAudioVersion(match, for: song.videoId)
