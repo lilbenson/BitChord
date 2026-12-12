@@ -20,15 +20,24 @@
       "tintColor": "#FA2D48",
       "category": "music",
       "version": "1.3.8",
-      "versionDate": "2026-12-12T04:30:00Z",
-      "versionDescription": "BitChord Custom UI 1.3.8 (26)",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.8-26.ipa",
-      "size": 0,
+      "versionDate": "2026-12-12T04:56:54Z",
+      "versionDescription": "BitChord 1.3.8 (27) — Fix custom-source.json git sync ref and bump build number to 27",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.8-27.ipa",
+      "size": 33736513,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.8",
+          "buildVersion": "27",
+          "date": "2026-12-12T04:56:54Z",
+          "localizedDescription": "BitChord 1.3.8 (27) — Fix custom-source.json git sync ref and bump build number to 27",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.8-27.ipa",
+          "size": 33736513,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.8",
           "buildVersion": "26",
