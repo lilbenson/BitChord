@@ -98,6 +98,8 @@ public final class AudioPlayerEngine {
     public internal(set) var sleepTimer: SleepTimerState?
     /// A crossfade or Automix transition (or the sleep timer's fade-out) is in flight.
     public internal(set) var isTransitioning = false
+    /// A seamless same-track rendition swap (`replaceCurrent(with:)`) is pre-buffering or crossfading.
+    public internal(set) var isSwappingCurrent = false
     /// The transition in flight does something a plain crossfade couldn't (see
     /// ``TransitionSpec/isRealMix``); what the Android scrubber lit up for.
     public internal(set) var isSmartMixInProgress = false

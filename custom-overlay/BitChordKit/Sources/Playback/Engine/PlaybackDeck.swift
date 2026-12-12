@@ -675,12 +675,41 @@ final class PlaybackDeck: TransitionDeck {
 
     var isWaiting: Bool { isHeldForBytes || player.timeControlStatus == .waitingToPlayAtSpecifiedRate }
 
+    /// Seconds loaded continuously past `time` (or the current playhead when omitted); 0 when
+    /// nothing is loaded there.
+    func bufferedAhead(from time: TimeInterval? = nil) -> TimeInterval {
+        guard let entry = current else { return 0 }
+        let anchor = time ?? entry.playerItem.currentTime().seconds
+        guard anchor.isFinite else { return 0 }
+        return entry.playerItem.loadedTimeRanges.map(\.timeRangeValue).compactMap { range -> TimeInterval? in
+            let start = range.start.seconds
+            let end = range.end.seconds
+            guard start.isFinite, end.isFinite else { return nil }
+            return start <= anchor + 0.15 && end > anchor ? end - anchor : nil
+        }.max() ?? 0
+    }
+
     /// Loaded and buffered enough at its position to start at once — what arming waits for.
     var isReadyToPlay: Bool {
         guard let entry = current, pendingSeek == nil, failure == nil else { return false }
         let item = entry.playerItem
         guard item.status == .readyToPlay, item.isPlaybackLikelyToKeepUp || item.isPlaybackBufferFull else { return false }
         return !wantsPreroll || prerolled
+    }
+
+    /// Loaded, `.readyToPlay`, `isPlaybackLikelyToKeepUp`, prerolled, and holding at least
+    /// `minimumBuffer` seconds of audio continuously buffered past `cue` (clamped near track end)
+    /// so a mid-song lossless hot-swap never stalls right after handover.
+    func isReadyForSwap(at cue: TimeInterval, minimumBuffer: TimeInterval) -> Bool {
+        guard let entry = current, pendingSeek == nil, failure == nil else { return false }
+        let item = entry.playerItem
+        guard item.status == .readyToPlay, item.isPlaybackLikelyToKeepUp || item.isPlaybackBufferFull else { return false }
+        guard !wantsPreroll || prerolled else { return false }
+        if item.isPlaybackBufferFull || entry.asset.url.isFileURL { return true }
+        let remaining = entry.effectiveEnd.map { max($0 - cue, 0) }
+        let required = remaining.map { min(minimumBuffer, max($0 - 0.5, 0)) } ?? minimumBuffer
+        guard required > 0 else { return true }
+        return bufferedAhead(from: cue) >= required
     }
 
     /// Nothing loaded, or what was loaded failed (Media3's `STATE_IDLE`).

@@ -19,6 +19,8 @@ struct QualityUpgradeStatus: Hashable {
         case searching
         /// One was found and is being opened silently before the audio is touched.
         case proving(StreamFormat)
+        /// The better copy has been handed to the engine and is pre-buffering / crossfading in.
+        case swapping(StreamFormat)
         /// The track now plays the better copy.
         case upgraded(from: StreamFormat?, to: StreamFormat)
         /// Nothing better exists (or the one found didn't hold up); the track stays as it is.
@@ -31,7 +33,7 @@ struct QualityUpgradeStatus: Hashable {
     /// Whether the badge should read "Upgrading quality".
     var isUpgrading: Bool {
         switch phase {
-        case .searching, .proving: return true
+        case .searching, .proving, .swapping: return true
         case .upgraded, .unavailable: return false
         }
     }
@@ -170,9 +172,9 @@ final class QualityUpgradeController {
     /// How much of the track must be left for a swap to be worth its fetch (Android
     /// `UPGRADE_MIN_REMAINING_MS`).
     static let minRemaining: TimeInterval = 20
-    /// How long a swap can hold the standby deck: the engine's crossover deadline (8 s) and a margin.
+    /// How long a swap can hold the standby deck: the engine's crossover deadline (12 s) and a margin.
     /// A crossfade or Automix due meanwhile is held back by the engine, so it has to start after.
-    static let swapHold: TimeInterval = 10
+    static let swapHold: TimeInterval = 14
     /// How long a resolved row's second look waits for the decoder's length before it searches with
     /// the catalogue's: an ordinary start reports within it, a slow one doesn't hold the search.
     static let decoderGrace: Duration = .seconds(2)
@@ -180,9 +182,9 @@ final class QualityUpgradeController {
     static let decoderWait: Duration = .seconds(10)
     /// How long the swapped-in copy has to report a length that agrees (Android `UPGRADE_PROVE_MS`).
     static let watchTimeout: Duration = .seconds(10)
-    /// How long the engine's crossover may take to land: its own 8 s deadline, the copy's open
-    /// and the wait for it to sound.
-    static let swapTimeout: Duration = .seconds(15)
+    /// How long the engine's crossover may take to land: its own 12 s deadline, the copy's open,
+    /// pre-buffering (1.5–2 s ahead of cue), and the wait for it to sound.
+    static let swapTimeout: Duration = .seconds(20)
     /// The longest a swap waits on a crossfade in flight (Android `UPGRADE_CROSSFADE_WAIT_TIMEOUT_MS`):
     /// well past any transition the engine plans, so it only ever binds on something stuck.
     static let crossfadeWait: Duration = .seconds(20)
@@ -432,7 +434,12 @@ final class QualityUpgradeController {
         let playing = player.currentSong?.videoId
         TrackLog.d("PlaybackPolicy", "quality ceiling now \(quality); letting go of upgrades it no longer pays for", about: playing)
         var swapped = false
-        if case .upgraded? = status?.phase, status?.videoId == jobVideoId { swapped = true }
+        if let phase = status?.phase, status?.videoId == jobVideoId {
+            switch phase {
+            case .swapping, .upgraded: swapped = true
+            case .searching, .proving, .unavailable: break
+            }
+        }
         if job != nil, let id = jobVideoId, !(candidate.map(upgrade.permitsForPlayback) ?? swapped) {
             // Still searching, it asked sources the ceiling may no longer pay for: it is asked again
             // below, under the new one. Holding a copy, the copy is let go and its race ended.
@@ -721,14 +728,15 @@ final class QualityUpgradeController {
         // The engine says how it landed: crossed over with no gap, or cut over (and its first audio).
         Self.log("upgrade swap at \(String(format: "%.1f", player.engine.position)) s, "
             + "\(TrackLog.ms(since: warming))ms after the warm began", song)
+        // Keep "Upgrading quality" active throughout the engine's pre-buffer and crossover so the
+        // badge never drops to blank between discovering the URL and audible lossless playback.
+        status = QualityUpgradeStatus(videoId: song.videoId, phase: .swapping(found.format))
         player.reopenCurrent(onRendition: tag, stream: found)
         candidate = nil
         upgrade.unshelve(song.videoId)
-        nerdStats.onLosslessRaceEnd(song.videoId)
-        status = QualityUpgradeStatus(videoId: song.videoId, phase: .upgraded(from: floor, to: found.format))
-        TrackLog.d("PlaybackPolicy", "upgraded '\(song.title)' to \(found.format.summary)", about: song.videoId)
 
         guard await watch(song, previousSeconds: reference) else {
+            guard !Task.isCancelled else { return }
             TrackLog.w("PlaybackPolicy", "upgrade reverted: the replacement failed or disagreed on length", about: song.videoId)
             upgrade.forget(song.videoId)
             upgrade.refuseUpgrades(song.videoId)
@@ -736,6 +744,10 @@ final class QualityUpgradeController {
             finishUnavailable(song, restoring: preservedPhase)
             return
         }
+        guard !Task.isCancelled, isStillPlaying(song) else { return }
+        nerdStats.onLosslessRaceEnd(song.videoId)
+        status = QualityUpgradeStatus(videoId: song.videoId, phase: .upgraded(from: floor, to: found.format))
+        TrackLog.d("PlaybackPolicy", "upgraded '\(song.title)' to \(found.format.summary)", about: song.videoId)
         // A lossy win while lossless was asked for: one more look, with this stream as the floor.
         if generation < 2, upgrade.continueAfterLossySwap(song.videoId) {
             await lookForBetterCopy(song, playing: found.format, generation: generation + 1, adoptCached: false)
@@ -1014,14 +1026,17 @@ final class QualityUpgradeController {
         return Arrival(length: length, bytes: bytes)
     }
 
-    /// After the swap: true once the new copy reports a length within the slack; false if it
-    /// disagrees, fails, or never says (Android `watchUpgrade`).
+    /// After the swap: waits until the replacement rendition has actually become current on the
+    /// engine, finished buffering, started sounding (when playing), reports a matching length, and
+    /// has published decoder stats so the quality badge transitions directly from "Upgrading quality"
+    /// to "Lossless" / "Hi-Res Lossless" without a blank gap. False if it disagrees, fails, or times out.
     private func watch(_ song: Song, previousSeconds: TimeInterval?) async -> Bool {
-        guard let previousSeconds, previousSeconds > 0 else { return true }
         // The copy becomes current when the engine's crossover lands, seconds after the request
         // (``AudioPlayerEngine/replaceCurrent(with:)``): its ``watchTimeout`` starts then.
         var deadline = ContinuousClock.now + Self.swapTimeout + Self.watchTimeout
         var landed = false
+        var statsGraceDeadline: ContinuousClock.Instant?
+        let hasReference = (previousSeconds ?? 0) > 0
         while ContinuousClock.now < deadline {
             guard let player, isStillPlaying(song) else { return true }
             let expectedItemID = player.sources.engineItemID(for: song)
@@ -1030,15 +1045,31 @@ final class QualityUpgradeController {
                error.isPermanent || !error.willRetry || (!player.engine.isLoadingItem && !player.engine.playWhenReady) {
                 return false
             }
-            let current = player.engine.currentItem?.id == expectedItemID
+            let current = player.engine.currentItem?.id == expectedItemID && !player.engine.isSwappingCurrent
             if current, !landed {
                 landed = true
                 deadline = ContinuousClock.now + Self.watchTimeout
             }
-            if current, !player.engine.isBuffering, let decoded = player.engine.decodedDuration, decoded > 0 {
-                return lengthsAgree(decoded, previousSeconds)
+            if current, !player.engine.isBuffering, (player.engine.isPlaying || !player.engine.playWhenReady) {
+                let decoded = player.engine.decodedDuration
+                if !hasReference || (decoded ?? 0) > 0 {
+                    if hasReference, let decoded, !lengthsAgree(decoded, previousSeconds) {
+                        return false
+                    }
+                    // Wait briefly (up to 1.5 s) for decoder stats on the new item so the UI badge
+                    // switches directly from "Upgrading quality" to "Lossless" / "Hi-Res Lossless"
+                    // with zero blank gap in between.
+                    if player.engine.stats?.itemID == expectedItemID {
+                        return true
+                    }
+                    if statsGraceDeadline == nil {
+                        statsGraceDeadline = ContinuousClock.now + .milliseconds(1_500)
+                    } else if let grace = statsGraceDeadline, ContinuousClock.now >= grace {
+                        return true
+                    }
+                }
             }
-            guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return true }
+            guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return true }
         }
         return false
     }

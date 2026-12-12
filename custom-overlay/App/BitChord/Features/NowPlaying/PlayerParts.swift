@@ -457,9 +457,11 @@ enum PlayerQuality {
         // A copy opening off the disk isn't waiting on a better one: before it is measured, its
         // load read as "Upgrading quality" over an Atmos copy already kept whole.
         let onDisk = player.currentSong.map { player.sources.playingFromCache(for: $0.videoId) } ?? false
+        let isUpgradingQuality = NerdStats.shared.isRacing(player.currentSong?.videoId)
+            || (player.qualityUpgrade?.isUpgrading == true)
         return PlaybackQualityBadge.resolve(
             isLoading: player.isBuffering && !onDisk,
-            stillRacing: NerdStats.shared.isRacing(player.currentSong?.videoId),
+            stillRacing: isUpgradingQuality,
             effectiveQuality: app.qualityCeiling.effectiveQuality,
             stats: snapshot(player: player),
             canUpgrade: canUpgrade(player: player, app: app)

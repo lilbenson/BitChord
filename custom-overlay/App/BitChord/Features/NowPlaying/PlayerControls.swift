@@ -149,10 +149,15 @@ struct PlayerScrubberView: View {
                 }
                 .font(.caption.weight(.medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.55))
-                if let badge {
-                    PlayerQualityBadgeView(badge: badge)
-                        .padding(.horizontal, 44)
+                ZStack {
+                    if let badge {
+                        PlayerQualityBadgeView(badge: badge)
+                            .id(badge)
+                            .padding(.horizontal, 44)
+                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    }
                 }
+                .animation(.easeInOut(duration: 0.35), value: badge)
             }
             .offset(y: -9)
         }
@@ -184,12 +189,15 @@ struct PlayerQualityBadgeView: View {
             Image(systemName: badge.playerSymbol)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.white.opacity(badge.shimmers ? 0.7 : 0.45))
+                .contentTransition(.opacity)
             if badge.shimmers {
                 PlayerShimmerText(text: badge.playerLabel, font: .caption.weight(.semibold))
+                    .contentTransition(.opacity)
             } else {
                 Text(badge.playerLabel)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white.opacity(0.45))
+                    .contentTransition(.opacity)
             }
         }
         .lineLimit(1)
