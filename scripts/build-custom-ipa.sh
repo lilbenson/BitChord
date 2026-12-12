@@ -92,6 +92,6 @@ fi
 tail -n 20 "$WORK/build.log"
 
 mkdir -p "$ROOT/build"
-rm -f "$ROOT/build/"*.ipa
+find "$ROOT/build" -maxdepth 1 -name '*.ipa' -delete
 cp build/*.ipa "$ROOT/build/"
 ls -lh "$ROOT/build/"
