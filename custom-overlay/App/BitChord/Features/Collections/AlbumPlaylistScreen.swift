@@ -76,7 +76,7 @@ struct AlbumPlaylistScreen: View {
 
     @ViewBuilder
     private func content(page: DetailPage, palette: ArtworkPalette, size: CGSize, topInset: CGFloat, bottomInset: CGFloat) -> some View {
-        let artHeight = detailArtHeight(size: size, isArtist: false)
+        let isLandscape = size.width > size.height && size.width >= 560
         let tracks = trackList.value(for: DetailTrackList.Input(songs: page.songs.value ?? [], suggested: page.suggestedSongs,
                                                                 sort: settings.detailSongSort(for: browseId), query: query),
                                      DetailTrackList.init)
@@ -84,6 +84,20 @@ struct AlbumPlaylistScreen: View {
         // Every row qualifies on a page that is itself a reading of this device, where the badge
         // would say nothing.
         let downloadedTint: Color? = LocalBrowseID.isLocal(browseId) ? nil : palette.accentColor
+
+        if isLandscape {
+            landscapeContent(page: page, palette: palette, size: size, bottomInset: bottomInset,
+                             tracks: tracks, suggested: suggested, downloadedTint: downloadedTint)
+        } else {
+            portraitContent(page: page, palette: palette, size: size, topInset: topInset, bottomInset: bottomInset,
+                            tracks: tracks, suggested: suggested, downloadedTint: downloadedTint)
+        }
+    }
+
+    @ViewBuilder
+    private func portraitContent(page: DetailPage, palette: ArtworkPalette, size: CGSize, topInset: CGFloat, bottomInset: CGFloat,
+                                 tracks: DetailTrackList, suggested: [Song], downloadedTint: Color?) -> some View {
+        let artHeight = detailArtHeight(size: size, isArtist: false)
 
         ScrollViewReader { reader in
             ScrollView {
@@ -137,6 +151,122 @@ struct AlbumPlaylistScreen: View {
                 withAnimation(.easeInOut(duration: 0.3)) { reader.scrollTo("search", anchor: anchor) }
             }
         }
+    }
+
+    /// Native iPadOS / macOS Apple Music split-column layout for landscape: a fixed left pane with
+    /// the full 1:1 rounded artwork, title, metadata and circular actions (~36% width), beside a
+    /// full-height independently scrollable track list on the right (~64% width).
+    @ViewBuilder
+    private func landscapeContent(page: DetailPage, palette: ArtworkPalette, size: CGSize, bottomInset: CGFloat,
+                                  tracks: DetailTrackList, suggested: [Song], downloadedTint: Color?) -> some View {
+        let compact = size.height < 480
+        let leftWidth = min(max(size.width * 0.36, 220), 340)
+        let maxArtFromHeight = max(110, size.height - (compact ? 148 : 196))
+        let artSide = min(leftWidth - 28, maxArtFromHeight)
+        let lines = DetailText.headerLines(subtitle: page.subtitle, type: page.type, trackCount: tracks.sorted.count,
+                                           playtime: tracks.playtime)
+        let credit = lines.credit.isEmpty ? (tracks.sorted.first?.artist ?? "") : lines.credit
+        let artist = tracks.sorted.first
+
+        HStack(alignment: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                landscapeArtwork(page: page, palette: palette, side: artSide)
+                Text(page.title)
+                    .font(compact ? CollectionsType.titleLarge : CollectionsType.headline)
+                    .foregroundStyle(palette.onBackgroundColor)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .padding(.top, compact ? 10 : 14)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("detail.title")
+                if !credit.isEmpty {
+                    creditLine(credit, artist: artist, palette: palette)
+                        .padding(.top, 2)
+                }
+                if !lines.meta.isEmpty {
+                    Text(lines.meta)
+                        .font(CollectionsType.labelSmall)
+                        .tracking(0.6)
+                        .foregroundStyle(palette.onBackgroundVariantColor)
+                        .lineLimit(1)
+                        .padding(.top, 3)
+                }
+                if !tracks.sorted.isEmpty {
+                    actionRow(page: page, songs: tracks.sorted, compact: compact)
+                        .padding(.top, compact ? 10 : 14)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, max(8, bottomInset))
+            .frame(width: leftWidth, maxHeight: .infinity, alignment: .center)
+
+            Rectangle()
+                .fill(palette.dividerColor.opacity(0.6))
+                .frame(width: 0.5)
+                .padding(.vertical, 12)
+
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        if searching {
+                            DetailSearchField(query: $query, focused: $searchFocused, palette: palette, onClose: closeSearch)
+                                .padding(.top, 8)
+                                .id("search")
+                        }
+                        if page.type == .album, let description = page.description, !description.isEmpty {
+                            AboutSection(title: L10n.aboutAlbum, text: description, palette: palette)
+                                .padding(.top, 8)
+                                .padding(.bottom, 12)
+                        }
+                        trackRows(page: page, palette: palette, queue: tracks.rows, numbers: tracks.numbers, downloadedTint: downloadedTint)
+                        if !suggested.isEmpty {
+                            DetailSectionHeading(title: L10n.suggested, palette: palette)
+                            ForEach(Array(suggested.enumerated()), id: \.element.videoId) { index, song in
+                                SuggestedSongRow(song: song, palette: palette) {
+                                    player.play(suggested, startAt: index, source: source(page))
+                                } onMore: {
+                                    openSongMenu(song, page: page)
+                                } onAdd: {
+                                    Task { await store.addSuggestedSong(browseId, song: song) }
+                                }
+                                .prefetchingCovers(after: index, in: suggested) { [$0.thumbnailUrl] }
+                                if index < suggested.count - 1 { RowDivider(color: palette.dividerColor) }
+                            }
+                        }
+                    }
+                    .padding(.top, 4)
+                    .padding(.bottom, max(20, bottomInset + 12))
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: searching) { _, isSearching in
+                    guard isSearching else { return }
+                    searchFocused = true
+                    withAnimation(.easeInOut(duration: 0.25)) { reader.scrollTo("search", anchor: .top) }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onAppear {
+            if bar.scrolled { bar.scrolled = false }
+        }
+    }
+
+    private func landscapeArtwork(page: DetailPage, palette: ArtworkPalette, side: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return ZStack {
+            ArtworkImage(page.thumbnailUrl, pixels: ArtworkSize.header, cornerRadius: 14)
+                .frame(width: side, height: side)
+                .background(palette.elevatedColor)
+            if let canvas {
+                PlayerCanvasView(canvas: canvas, isPlaying: true)
+                    .frame(width: side, height: side)
+                    .accessibilityIdentifier("detail.canvas")
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.32), radius: 14, y: 6)
     }
 
     private func header(page: DetailPage, palette: ArtworkPalette, artHeight: CGFloat, songs: [Song], playtime: String?) -> some View {
@@ -206,12 +336,12 @@ struct AlbumPlaylistScreen: View {
 
     /// Every release action is a circle; five of them come down a size so the row stays inside the
     /// header's gutter.
-    private func actionRow(page: DetailPage, songs: [Song]) -> some View {
+    private func actionRow(page: DetailPage, songs: [Song], compact: Bool = false) -> some View {
         let library = store.service.isSignedIn ? page.library : nil
         let circles = (library == nil ? 0 : 1) + 3
         let full = circles >= 4
-        let size: CGFloat = full ? 46 : 50
-        return HStack(spacing: full ? 8 : 10) {
+        let size: CGFloat = compact ? (full ? 38 : 42) : (full ? 46 : 50)
+        return HStack(spacing: compact ? 6 : (full ? 8 : 10)) {
             if let library {
                 // A tick, not a filled plus: the pair reads "not yet / done", which is the state.
                 CircleIconButton(symbol: library.saved ? AppSymbol.check : AppSymbol.plus,

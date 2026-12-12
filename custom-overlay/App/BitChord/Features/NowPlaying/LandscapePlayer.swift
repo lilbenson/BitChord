@@ -40,7 +40,7 @@ struct LandscapePlayer: View {
                 // Pure artwork column: 1:1 square sized to fill the vertical safe area, vertically
                 // centred and trailing-aligned so its right edge stays close to the centre line.
                 GeometryReader { geo in
-                    let side = min(geo.size.width, geo.size.height * 0.98)
+                    let side = min(geo.size.width, geo.size.height * 0.91)
                     sleeve(side: side)
                         .frame(width: geo.size.width, height: geo.size.height, alignment: .trailing)
                 }
@@ -211,7 +211,7 @@ struct LandscapePlayer: View {
     private func mainPane(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             PlayerCredits(song: song, model: model, staticTitle: true)
-            Spacer().frame(height: compact ? 8 : 14)
+            Spacer().frame(height: compact ? 5 : 11)
             PlayerDeck(
                 song: song,
                 model: model,
@@ -220,9 +220,10 @@ struct LandscapePlayer: View {
                 distributed: false,
                 transportSpacing: compact ? 44 : 50
             )
-            Spacer().frame(height: compact ? 10 : 16)
+            Spacer().frame(height: compact ? 7 : 13)
             PlayerActions(song: song, model: model, showsOutputCaption: false)
         }
+        .padding(.top, compact ? 16 : 18)
         .frame(maxWidth: NowPlayingLayout.maxWidth)
         .frame(maxHeight: .infinity, alignment: .center)
     }
