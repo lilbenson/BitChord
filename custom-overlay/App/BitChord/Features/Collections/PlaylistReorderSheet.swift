@@ -400,10 +400,20 @@ struct AddSongsSheet: View {
     @State private var searching = false
     @State private var addedVideoIds: Set<String> = []
     @State private var addingVideoIds: Set<String> = []
+    @State private var terms: [String] = []
+    @State private var liveTask: Task<Void, Never>?
+    @State private var liveCache: [String: [Song]] = [:]
+    @FocusState private var fieldFocused: Bool
 
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
     private var shown: [Song] {
-        query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? suggested : results
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return suggested.isEmpty ? (store.page(item.browseId)?.suggestedSongs ?? []) : suggested
+        }
+        return results
+    }
+    private var knownExisting: Set<String> {
+        existingVideoIds.union((store.page(item.browseId)?.songs.value ?? []).map(\.videoId))
     }
 
     var body: some View {
@@ -423,8 +433,9 @@ struct AddSongsSheet: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
                 TextField(L10n.search, text: $query)
+                    .focused($fieldFocused)
                     .submitLabel(.search)
-                    .onSubmit { Task { await search() } }
+                    .onSubmit { fieldFocused = false; Task { await search() } }
                     .accessibilityIdentifier("playlistEdit.addSongs.search")
                 if searching { ProgressView().controlSize(.small) }
             }
@@ -433,11 +444,24 @@ struct AddSongsSheet: View {
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.07)))
             .padding(.horizontal, 20)
             .padding(.bottom, 8)
-            if shown.isEmpty {
+            if shown.isEmpty && terms.isEmpty {
                 MessageState(message: query.isEmpty ? L10n.noTracksHere : L10n.searchEmpty)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture { fieldFocused = false }
             } else {
                 List {
+                    ForEach(terms, id: \.self) { term in
+                        HStack(spacing: 12) {
+                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                            Text(term).lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture { query = term }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 20))
+                    }
                     ForEach(Array(shown.enumerated()), id: \.offset) { _, song in
                         addRow(song)
                             .listRowBackground(Color.clear)
@@ -447,8 +471,16 @@ struct AddSongsSheet: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .scrollDismissesKeyboard(.immediately)
             }
         }
+        .simultaneousGesture(
+            SpatialTapGesture()
+                .onEnded { value in
+                    if value.location.y > 130 { fieldFocused = false }
+                }
+        )
+        .onChange(of: query) { _, newValue in scheduleLiveSearch(newValue) }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .accessibilityElement(children: .contain)
@@ -457,7 +489,7 @@ struct AddSongsSheet: View {
     }
 
     private func addRow(_ song: Song) -> some View {
-        let alreadyIn = existingVideoIds.contains(song.videoId) || addedVideoIds.contains(song.videoId)
+        let alreadyIn = knownExisting.contains(song.videoId) || addedVideoIds.contains(song.videoId)
         let adding = addingVideoIds.contains(song.videoId)
         return HStack(spacing: 12) {
             ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: AppTheme.artCorner)
@@ -487,6 +519,42 @@ struct AddSongsSheet: View {
         .accessibilityAddTraits(.isButton)
     }
 
+    /// Live recommendations as you type: debounced, stale requests cancelled, answers
+    /// cached, closest matches ranked first. Suggestions (terms) and songs race in
+    /// parallel so neither waits on the other.
+    private func scheduleLiveSearch(_ newValue: String) {
+        liveTask?.cancel()
+        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            terms = []
+            results = []
+            searching = false
+            return
+        }
+        if let cached = liveCache[trimmed.lowercased()] { results = cached }
+        liveTask = Task {
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled else { return }
+            searching = true
+            async let fetchedTerms = try? model.repository.searchSuggestions(input: trimmed)
+            async let fetchedSongs = try? model.repository.searchTypeahead(input: trimmed)
+            let (termList, page) = await (fetchedTerms, fetchedSongs)
+            guard !Task.isCancelled,
+                  query.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
+            searching = false
+            if let termList {
+                terms = Array(LiveSearchRanking.rankTerms(termList, query: trimmed)
+                    .filter { $0.caseInsensitiveCompare(trimmed) != .orderedSame }.prefix(3))
+            }
+            if let page {
+                let songs = LiveSearchRanking.rankSongs(page.rows.compactMap(\.song), query: trimmed)
+                if liveCache.count > 60 { liveCache.removeAll() }
+                liveCache[trimmed.lowercased()] = songs
+                results = songs
+            }
+        }
+    }
+
     private func search() async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -495,7 +563,7 @@ struct AddSongsSheet: View {
         }
         searching = true
         let found = (try? await model.repository.search(query: trimmed, filter: .songs)) ?? []
-        results = found.compactMap(\.song)
+        results = LiveSearchRanking.rankSongs(found.compactMap(\.song), query: trimmed)
         searching = false
     }
 
