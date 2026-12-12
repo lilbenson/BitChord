@@ -184,6 +184,12 @@ public final class YTMusicRepository: Sendable {
         }
     }
 
+    /// Clears cached localized browse/mood-genre responses when the app language changes so the
+    /// next load fetches fresh titles in the new `hl`/`gl` locale.
+    public func clearLocalizedCaches() async {
+        await caches.clearLocalized()
+    }
+
     /// The playlist shelves behind one mood/genre category. Cached: the result also supplies the
     /// category tile's artwork, so a tap on a category whose cover already appeared costs nothing.
     public func moodGenreShelves(browseId: String, params: String?) async throws -> [HomeShelf] {
@@ -837,6 +843,7 @@ private actor RepositoryCaches {
     func storeMoodGenre(_ shelves: [HomeShelf], for key: String) {
         if moodGenreShelves[key] == nil { moodGenreShelves[key] = shelves }
     }
+    func clearLocalized() { moodGenreShelves.removeAll() }
     func audioVersion(_ id: String) -> Song? { audioVersions[id] }
     func storeAudioVersion(_ song: Song, for id: String) { audioVersions[id] = song }
     func videoVersion(_ id: String) -> VideoLookup? { videoVersions[id] }

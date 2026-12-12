@@ -419,7 +419,7 @@ struct AddSongsSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Add songs")
+                Text(LanguageBundle.isTraditionalChinese ? "新增歌曲" : "Add songs")
                     .font(.title3.bold())
                 Spacer()
                 Button(L10n.done) { dismiss() }

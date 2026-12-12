@@ -142,6 +142,15 @@ final class CollectionsStore {
         librarySnapshots[leaving] = page
     }
 
+    /// Drops cached library snapshots and detail pages when the app language changes so YouTube
+    /// Music data reloads with the newly selected `hl`/`gl` locale.
+    func invalidateForLanguageChange() {
+        librarySnapshots.removeAll()
+        libraryFetched = false
+        libraryStale = true
+        pages.removeAll()
+    }
+
     /// Signing out drops every snapshot: nothing that was on screen survives a
     /// sign-out, and whoever signs in next starts from their own fetch.
     private func clearLibrarySnapshots() {

@@ -140,10 +140,10 @@ struct BrowseActionsSheet: View {
         // the account owns; other playlists keep no edit entry. The manual order is the page's
         // own order, so any sort the page was reading in is put back to default first.
         if playlist != nil {
-            SheetActionRow(symbol: "plus.circle", label: "Add song", identifier: "browseActions.addSong") {
+            SheetActionRow(symbol: "plus.circle", label: LanguageBundle.isTraditionalChinese ? "新增歌曲" : "Add song", identifier: "browseActions.addSong") {
                 addingSongs = true
             }
-            SheetActionRow(symbol: "pencil.and.list.clipboard", label: "Edit", identifier: "browseActions.edit") {
+            SheetActionRow(symbol: "pencil.and.list.clipboard", label: LanguageBundle.isTraditionalChinese ? "編輯" : "Edit", identifier: "browseActions.edit") {
                 settings.setDetailSongSort(.default, for: item.browseId)
                 editing = true
             }

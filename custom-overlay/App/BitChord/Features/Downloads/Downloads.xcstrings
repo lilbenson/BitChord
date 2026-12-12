@@ -1,0 +1,74 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "offline_backup": {
+      "comment": "Library card and page title: songs already whole on the device, playable with no connection.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offline backup"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "離線備份"
+          }
+        }
+      }
+    },
+    "offline_backup_subtitle": {
+      "comment": "Subtitle of the Offline backup card.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plays without a connection"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無需網路連線即可播放"
+          }
+        }
+      }
+    },
+    "offline_backup_empty": {
+      "comment": "The Offline backup page with nothing in it.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Songs you play are kept here, so they still play without a connection."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你播放過的歌曲會儲存在這裡，無需網路連線也能繼續聆聽。"
+          }
+        }
+      }
+    },
+    "no_downloaded_tracks": {
+      "comment": "The Downloads folder with nothing in it. Android hard-coded this in MainViewModel's openDetail (\"No downloaded tracks\").",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No downloaded tracks"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有已下載的曲目"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}
