@@ -456,6 +456,16 @@ final class AppModel {
         })
         // Direct source stream stands aside during a party: every member starts where the host is.
         trackers.append(ChangeTracker.track({ [player] in player.isInParty }) { [qualityCeiling] inParty in qualityCeiling.setInParty(inParty) })
+        // Disabling, editing, or reordering sources drops stale read-ahead lookups and cancels
+        // active upgrade searches when no higher-ranked sources remain active.
+        trackers.append(ChangeTracker.track({ [sourceRegistry] in sourceRegistry.configs }, initial: false) { [weak self] _ in
+            guard let self else { return }
+            self.player.sources.invalidateReadAhead()
+            self.sourceResolver.clearStillLooking()
+            self.player.refreshPrefetch()
+            let canSubstitute = self.sourceResolver.canSubstituteForYouTube(self.qualityCeiling.currentRequest)
+            self.qualityUpgrades.sourcesChanged(canSubstitute: canSubstitute)
+        })
         trackers.append(ChangeTracker.track({ [settings] in settings.automixPerformanceMode }) { [automixBudget] mode in
             automixBudget.value = AutomixAnalysisBudget(mode)
         })

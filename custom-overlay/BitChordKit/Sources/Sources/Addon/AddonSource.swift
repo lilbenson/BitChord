@@ -233,6 +233,7 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
             origin: .addon,
             mimeType: answer.mimeType?.nonBlank,
             format: format,
+            headers: ["User-Agent": BitChordHTTP.UserAgent.addon],
             durationSeconds: duration
         )
 

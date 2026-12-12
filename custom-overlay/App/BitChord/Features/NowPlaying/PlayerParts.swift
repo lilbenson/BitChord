@@ -2,6 +2,7 @@ import BitChordCore
 import Playback
 import PlaybackPolicy
 import PlaybackQueue
+import Sources
 import SwiftUI
 
 // The pieces both layouts of the player share: the "Playing from" strip, the credits with the like
@@ -427,6 +428,30 @@ enum PlayerQuality {
         player.currentSong.map(player.sources.engineItemID(for:))
     }
 
+    /// Whether any configured source above YouTube is currently enabled under the playback ceiling.
+    static func hasUpgradeSources(app: AppModel) -> Bool {
+        // Read the observable config list so SwiftUI updates when sources are toggled or reordered.
+        _ = app.sourceRegistry.configs
+        return app.sourceResolver.canSubstituteForYouTube(app.qualityCeiling.currentRequest)
+    }
+
+    /// Whether an initial load of the current track can still be substituted or upgraded by a
+    /// higher-ranked source.
+    static func canUpgrade(player: PlayerController, app: AppModel) -> Bool {
+        guard let song = player.currentSong,
+              !song.isVideo,
+              song.localUri == nil,
+              PlaybackSourceFactory.localFileURL(of: song) == nil,
+              player.sources.savedFile(song) == nil,
+              player.sources.networkSource(song) == nil,
+              SourceRegistry.parseTrackKey(song.videoId) == nil,
+              !OriginalVersion.shared.isPinned(song.videoId),
+              !player.sources.streamChoice.substitutesRefused(for: song.videoId) else {
+            return false
+        }
+        return hasUpgradeSources(app: app)
+    }
+
     /// The badge between the timestamps, decided by PlaybackPolicy on measured figures.
     static func badge(player: PlayerController, app: AppModel) -> PlaybackQualityBadge? {
         // A copy opening off the disk isn't waiting on a better one: before it is measured, its
@@ -436,7 +461,8 @@ enum PlayerQuality {
             isLoading: player.isBuffering && !onDisk,
             stillRacing: NerdStats.shared.isRacing(player.currentSong?.videoId),
             effectiveQuality: app.qualityCeiling.effectiveQuality,
-            stats: snapshot(player: player)
+            stats: snapshot(player: player),
+            canUpgrade: canUpgrade(player: player, app: app)
         )
     }
 }
