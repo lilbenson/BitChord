@@ -69,6 +69,7 @@ struct SearchScreen: View {
                             .padding(.bottom, 16)
                     }
                     .softTopScrollEdge()
+                    .tabScrollBottomClearance()
                     .scrollDismissesKeyboard(.immediately)
                     .onChange(of: search.scrollResetTrigger) { _, _ in proxy.scrollTo(Self.topAnchor, anchor: .top) }
                 }

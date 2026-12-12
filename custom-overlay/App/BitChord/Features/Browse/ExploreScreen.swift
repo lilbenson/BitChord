@@ -40,6 +40,7 @@ struct ExploreCategoryGrid: View {
             .padding(.bottom, 16)
         }
         .softTopScrollEdge()
+        .tabScrollBottomClearance()
         .refreshable { await explore.refresh(model.repository) }
         #if DEBUG
         .onChange(of: explore.state.value?.first?.items.first) { _, first in

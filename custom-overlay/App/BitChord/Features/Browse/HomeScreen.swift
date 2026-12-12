@@ -66,6 +66,7 @@ struct HomeScreen: View {
                 .padding(.bottom, 16)
             }
             .softTopScrollEdge()
+            .tabScrollBottomClearance()
             .refreshable {
                 async let feedRefresh: Void = feed.refresh(model.repository, listener: model.accounts.listenerKey, signedIn: model.accounts.isSignedIn)
                 if model.accounts.isSignedIn {

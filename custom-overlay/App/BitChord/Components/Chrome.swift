@@ -162,4 +162,31 @@ extension View {
         self
         #endif
     }
+
+    /// Adds comfortable bottom scroll clearance so the final card, row, or button (e.g. Discord
+    /// preview's "Listen on YouTube Music", Settings footer, Home shelves, Explore cards) always
+    /// scrolls fully clear above the floating TabBar + MiniPlayer in portrait, while staying tidy
+    /// in landscape where navigation lives in the leading sidebar rail.
+    func tabScrollBottomClearance(minimumClearance: CGFloat = 28) -> some View {
+        modifier(TabScrollBottomClearance(minimumClearance: minimumClearance))
+    }
+}
+
+struct TabScrollBottomClearance: ViewModifier {
+    var minimumClearance: CGFloat = 28
+    @Environment(PlayerController.self) private var player: PlayerController?
+    @State private var reportedBottom: CGFloat = 0
+    @State private var isLandscape = false
+
+    func body(content: Content) -> some View {
+        let playing = player?.currentSong != nil
+        let targetFloor: CGFloat = playing ? 168 : 112
+        let margin: CGFloat = isLandscape
+            ? minimumClearance
+            : max(minimumClearance, targetFloor - reportedBottom)
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { reportedBottom = $0 }
+            .onGeometryChange(for: Bool.self) { $0.size.width > $0.size.height && $0.size.width >= 600 } action: { isLandscape = $0 }
+            .contentMargins(.bottom, margin, for: .scrollContent)
+    }
 }

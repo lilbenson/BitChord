@@ -90,7 +90,67 @@ struct RootTabView: View {
         #endif
     }
 
+    @ViewBuilder
     private var portraitShell: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            iOS26PortraitShell
+        } else {
+            legacyPortraitShell
+        }
+        #else
+        legacyPortraitShell
+        #endif
+    }
+
+    #if compiler(>=6.2)
+    @available(iOS 26.0, *)
+    private var iOS26PortraitShell: some View {
+        let tabView = TabView(selection: tabSelection) {
+            Tab(AppTab.home.title, systemImage: AppTab.home.symbol, value: AppTab.home) {
+                TabStack(tab: .home, showsBottomAccessory: false, showsQueueNoticeOnly: true)
+            }
+            Tab(AppTab.explore.title, systemImage: AppTab.explore.symbol, value: AppTab.explore) {
+                TabStack(tab: .explore, showsBottomAccessory: false, showsQueueNoticeOnly: true)
+            }
+            Tab(AppTab.library.title, systemImage: AppTab.library.symbol, value: AppTab.library) {
+                TabStack(tab: .library, showsBottomAccessory: false, showsQueueNoticeOnly: true)
+            }
+            Tab(AppTab.search.title, systemImage: AppTab.search.symbol, value: AppTab.search) {
+                TabStack(tab: .search, showsBottomAccessory: false, showsQueueNoticeOnly: true)
+            }
+        }
+        .tabBarMinimizeBehavior(.onScrollDown)
+
+        return applyIOS26BottomAccessory(to: tabView)
+    }
+
+    @available(iOS 26.0, *)
+    @ViewBuilder
+    private func applyIOS26BottomAccessory<Content: View>(to content: Content) -> some View {
+        #if compiler(>=6.2.1)
+        if #available(iOS 26.1, *) {
+            content.tabViewBottomAccessory(isEnabled: player.currentSong != nil) {
+                IOS26MiniPlayerAccessory(tab: router.selectedTab)
+            }
+        } else {
+            content.tabViewBottomAccessory {
+                if player.currentSong != nil {
+                    IOS26MiniPlayerAccessory(tab: router.selectedTab)
+                }
+            }
+        }
+        #else
+        content.tabViewBottomAccessory {
+            if player.currentSong != nil {
+                IOS26MiniPlayerAccessory(tab: router.selectedTab)
+            }
+        }
+        #endif
+    }
+    #endif
+
+    private var legacyPortraitShell: some View {
         TabView(selection: tabSelection) {
             ForEach(AppTab.allCases) { tab in
                 TabStack(tab: tab, showsBottomAccessory: true)
@@ -322,6 +382,7 @@ private struct SidebarArtworkButtonStyle: ButtonStyle {
 struct TabStack: View {
     let tab: AppTab
     var showsBottomAccessory: Bool = true
+    var showsQueueNoticeOnly: Bool = false
     @Environment(AppRouter.self) private var router
 
     var body: some View {
@@ -336,6 +397,11 @@ struct TabStack: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if showsBottomAccessory {
                 BottomAccessory(tab: tab)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if showsQueueNoticeOnly {
+                QueueNoticeOverlay()
             }
         }
     }
@@ -355,7 +421,7 @@ struct TabStack: View {
     }
 }
 
-/// The queue notice and the mini player, stacked above the tab bar.
+/// The queue notice and the mini player, stacked above the tab bar (iOS 17–18 fallback).
 private struct BottomAccessory: View {
     let tab: AppTab
     @Environment(PlayerController.self) private var player
@@ -381,6 +447,46 @@ private struct BottomAccessory: View {
         .animation(.spring(duration: 0.3), value: player.currentSong == nil)
     }
 }
+
+/// Queue toast overlay for iOS 26 portrait tabs (where MiniPlayer lives in `.tabViewBottomAccessory`).
+private struct QueueNoticeOverlay: View {
+    @Environment(PlayerController.self) private var player
+
+    var body: some View {
+        Group {
+            if let notice = player.notice {
+                QueueNoticeView(notice: notice)
+                    .padding(.bottom, 12)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .task(id: notice.id) {
+                        try? await Task.sleep(for: .seconds(2.5))
+                        guard player.notice?.id == notice.id else { return }
+                        withAnimation(.easeOut(duration: 0.25)) { player.notice = nil }
+                    }
+            }
+        }
+        .animation(.spring(duration: 0.3), value: player.notice?.id)
+    }
+}
+
+#if compiler(>=6.2)
+/// Bridges iOS 26's `@Environment(\.tabViewBottomAccessoryPlacement)` into ``MiniPlayer`` so
+/// scrolling down smoothly collapses the mini player to compact inline mode (artwork + title/artist
+/// + play/pause, hiding the Next button) alongside the minimized tab bar.
+@available(iOS 26.0, *)
+private struct IOS26MiniPlayerAccessory: View {
+    let tab: AppTab
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+
+    var body: some View {
+        MiniPlayer(
+            tab: tab,
+            isInline: placement == .inline,
+            usesSystemContainer: true
+        )
+    }
+}
+#endif
 
 /// The screen for a pushed route.
 struct RouteDestination: View {

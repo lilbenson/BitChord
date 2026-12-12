@@ -94,6 +94,7 @@ struct ListenTogetherPage: View {
         }
         .listStyle(.insetGrouped)
         .softTopScrollEdge()
+        .tabScrollBottomClearance(minimumClearance: 36)
         .navigationTitle(L10n.listenTogether)
         .navigationBarTitleDisplayMode(.large)
         .toolbar {

@@ -37,6 +37,7 @@ struct MoodGenreScreen: View {
                 .padding(.bottom, 16)
             }
             .softTopScrollEdge()
+            .tabScrollBottomClearance()
         }
         .navigationTitle(moodGenre.title)
         .navigationBarTitleDisplayMode(.large)
