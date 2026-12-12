@@ -43,9 +43,7 @@ struct SearchScreen: View {
                         .padding(.bottom, 16)
                 }
                 .softTopScrollEdge()
-                // Android keeps the keyboard up while the list under it changes (recent searches
-                // give way to completions as you type); it never drops on a scroll or a content
-                // swap, so neither does this.
+                .scrollDismissesKeyboard(.immediately)
                 .onChange(of: search.scrollResetTrigger) { _, _ in proxy.scrollTo(Self.topAnchor, anchor: .top) }
             }
         }
@@ -73,6 +71,14 @@ struct SearchScreen: View {
             if pendingPlay != query { pendingPlay = nil }
         }
         // A container: without this the screen identifier lands on every child and hides theirs.
+        .simultaneousGesture(
+            SpatialTapGesture()
+                .onEnded { value in
+                    // Below the search field (and its filter pills): any tap dismisses the
+                    // keyboard. Simultaneous, so the tap still reaches rows and buttons.
+                    if value.location.y > 110 { fieldFocused = false }
+                }
+        )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.search")
     }
@@ -230,7 +236,7 @@ struct SearchScreen: View {
 
     /// Search hits are alternatives to each other, not a running order: play the one tapped as a
     /// one-off and let AutoPlay carry on from it.
-    private func playSong(_ song: Song) { BrowseNavigator(app: model).playSearchHit(song) }
+    private func playSong(_ song: Song) { fieldFocused = false; BrowseNavigator(app: model).playSearchHit(song) }
 
     private func openBrowse(_ item: BrowseItem) { BrowseNavigator(app: model).openSearchHit(item) }
 
