@@ -37,7 +37,7 @@ jobs:
         run: xcodebuild -version
 
       - name: Build IPA
-        run: scripts/make-ipa.sh
+        run: zsh scripts/build-custom-ipa.sh
 
       - name: Upload IPA
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
