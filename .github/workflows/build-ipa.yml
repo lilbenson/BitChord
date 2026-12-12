@@ -118,7 +118,8 @@ jobs:
           }
           versions = [
               v for v in app.get("versions", [])
-              if not (v.get("version") == version and str(v.get("buildVersion", "")) == build_version)
+              if v.get("size", 0) > 0
+              and not (v.get("version") == version and str(v.get("buildVersion", "")) == build_version)
           ]
           versions.insert(0, entry)
           app["versions"] = versions[:15]

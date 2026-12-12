@@ -4,9 +4,10 @@
 #
 # This branch carries the newer source tree plus the Build IPA workflow; the workflow runs
 # this script, which checks out the 1.0.2 base from this same (public) repository, overlays
-# the custom files, bumps the version to 1.3.8 (28) so it installs over the previous custom build,
-# and then runs the 1.0.2 tree's own scripts/make-ipa.sh. No secrets are used: the IPA is
-# ad-hoc signed and the sideloader re-signs with the installer's own Apple ID.
+# the custom files, automatically increments the patch MARKETING_VERSION (e.g. 1.3.8 -> 1.3.9
+# -> 1.3.10) and CURRENT_PROJECT_VERSION from custom-source.json so SideStore always detects
+# an update, and then runs the 1.0.2 tree's own scripts/make-ipa.sh. No secrets are used:
+# the IPA is ad-hoc signed and the sideloader re-signs with the installer's own Apple ID.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
@@ -22,10 +23,46 @@ git -C "$WORK/base" checkout --quiet "$BASE_SHA"
 echo "Applying custom overlay"
 cp -R "$ROOT/custom-overlay/." "$WORK/base/"
 
-echo "Bumping version 1.0.2 (9) -> 1.3.8 (28)"
+# Auto-increment patch MARKETING_VERSION (1.3.8 -> 1.3.9 -> 1.3.10) and build number
+# from custom-source.json (with floor 1.3.9 / 29), or honour explicit CUSTOM_VERSION / CUSTOM_BUILD.
+read -r NEXT_VERSION NEXT_BUILD <<< "$(python3 - "$ROOT/custom-source.json" <<'PY'
+import json, os, sys
+
+floor_ver = (1, 3, 9)
+floor_build = 29
+
+cur_ver = (1, 3, 8)
+cur_build = 28
+
+src_path = sys.argv[1]
+if os.path.exists(src_path):
+    with open(src_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    apps = data.get("apps") or []
+    if apps:
+        app = apps[0]
+        latest = (app.get("versions") or [{}])[0]
+        v_str = str(latest.get("version") or app.get("version") or "1.3.8")
+        parts = [int(p) for p in v_str.split(".") if p.isdigit()]
+        if len(parts) >= 3:
+            cur_ver = (parts[0], parts[1], parts[2])
+        elif len(parts) == 2:
+            cur_ver = (parts[0], parts[1], 0)
+        b_str = str(latest.get("buildVersion") or "28")
+        if b_str.isdigit():
+            cur_build = int(b_str)
+
+next_ver_tuple = max((cur_ver[0], cur_ver[1], cur_ver[2] + 1), floor_ver)
+next_ver = os.environ.get("CUSTOM_VERSION") or f"{next_ver_tuple[0]}.{next_ver_tuple[1]}.{next_ver_tuple[2]}"
+next_build = os.environ.get("CUSTOM_BUILD") or str(max(cur_build + 1, floor_build))
+print(f"{next_ver} {next_build}")
+PY
+)"
+
+echo "Bumping version 1.0.2 (9) -> ${NEXT_VERSION} (${NEXT_BUILD})"
 sed -i '' \
-  -e 's/MARKETING_VERSION = 1\.0\.2;/MARKETING_VERSION = 1.3.8;/g' \
-  -e 's/CURRENT_PROJECT_VERSION = 9;/CURRENT_PROJECT_VERSION = 28;/g' \
+  -e "s/MARKETING_VERSION = 1\.0\.2;/MARKETING_VERSION = ${NEXT_VERSION};/g" \
+  -e "s/CURRENT_PROJECT_VERSION = 9;/CURRENT_PROJECT_VERSION = ${NEXT_BUILD};/g" \
   "$WORK/base/App/BitChord.xcodeproj/project.pbxproj"
 grep -m2 -E 'MARKETING_VERSION|CURRENT_PROJECT_VERSION' \
   "$WORK/base/App/BitChord.xcodeproj/project.pbxproj"
@@ -55,5 +92,6 @@ fi
 tail -n 20 "$WORK/build.log"
 
 mkdir -p "$ROOT/build"
+rm -f "$ROOT/build/"*.ipa
 cp build/*.ipa "$ROOT/build/"
 ls -lh "$ROOT/build/"
