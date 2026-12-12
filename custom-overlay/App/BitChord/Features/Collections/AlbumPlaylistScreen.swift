@@ -198,7 +198,8 @@ struct AlbumPlaylistScreen: View {
             }
             .padding(.horizontal, 14)
             .padding(.bottom, max(8, bottomInset))
-            .frame(width: leftWidth, maxHeight: .infinity, alignment: .center)
+            .frame(width: leftWidth)
+            .frame(maxHeight: .infinity, alignment: .center)
 
             Rectangle()
                 .fill(palette.dividerColor.opacity(0.6))
