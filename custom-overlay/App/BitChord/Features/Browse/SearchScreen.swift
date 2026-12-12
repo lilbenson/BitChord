@@ -57,12 +57,8 @@ struct SearchScreen: View {
             if let text = BrowseDebugLaunch.take("typing:") { search.onQueryChange(text) }
             #endif
         }
-        // Only focus when the user explicitly triggers a new search focus request while on the
-        // Search tab — never auto-focus on view appear or orientation change.
-        .onChange(of: model.router.searchFocusRequest) { _, _ in
-            guard model.router.selectedTab == .search else { return }
-            fieldFocused = true
-        }
+        // Never auto-focus on tab switch, appear, or orientation change; only direct tap on the
+        // search field brings up the keyboard.
         .onDisappear { fieldFocused = false }
         .task(id: model.router.pendingSearch) { consumePendingSearch() }
         .onChange(of: search.results) { _, _ in playPendingIfReady() }

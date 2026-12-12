@@ -22,7 +22,6 @@ struct SettingsScreen: View {
     @Environment(AppRouter.self) private var router
     @Environment(PlayerController.self) private var player
 
-    @State private var query = ""
     @State private var metered: Bool?
     @State private var picking: QualityTarget?
     @State private var pickingDownloadQuality = false
@@ -42,55 +41,28 @@ struct SettingsScreen: View {
     @State private var showImporter = false
 
     var body: some View {
-        let search = SettingsSearch(query)
-        let groups = SettingsCatalog.groups(visibility: visibility, search: search)
-        ScrollViewReader { proxy in
-            List {
-                ForEach(groups) { group in
-                    SettingsGroup(header: group.header) {
-                        ForEach(Array(group.rows.enumerated()), id: \.element.id) { index, spec in
-                            let nextIsSub = index + 1 < group.rows.count && group.rows[index + 1].isSubRow
-                            rowView(spec.id)
-                                .id(spec.id)
-                                .listRowSeparator(nextIsSub ? .hidden : .automatic, edges: .bottom)
-                                .listRowSeparator(spec.isSubRow && index > 0 ? .hidden : .automatic, edges: .top)
-                        }
-                    }
-                    .id(group.id)
-                }
-
-                // Read after every group has had its turn at the query, which is what makes this
-                // an accurate "nothing here" rather than a guess.
-                if groups.isEmpty {
-                    Section {
-                        Text(L10n.settingsSearchEmpty(query))
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity)
-                            .multilineTextAlignment(.center)
-                            .padding(.vertical, 24)
-                            .listRowBackground(Color.clear)
+        let groups = SettingsCatalog.groups(visibility: visibility, search: SettingsSearch(""))
+        List {
+            ForEach(groups) { group in
+                SettingsGroup(header: group.header) {
+                    ForEach(Array(group.rows.enumerated()), id: \.element.id) { index, spec in
+                        let nextIsSub = index + 1 < group.rows.count && group.rows[index + 1].isSubRow
+                        rowView(spec.id)
+                            .id(spec.id)
+                            .listRowSeparator(nextIsSub ? .hidden : .automatic, edges: .bottom)
+                            .listRowSeparator(spec.isSubRow && index > 0 ? .hidden : .automatic, edges: .top)
                     }
                 }
-
-                // The version line is the page's colophon, not a setting: it goes when the list is
-                // narrowed to a few rows.
-                if search.isBlank {
-                    Section {
-                        SettingsColophon()
-                            .listRowBackground(Color.clear)
-                    }
-                }
+                .id(group.id)
             }
-            .settingsGroupList()
-            .softTopScrollEdge()
-            // What is left after a keystroke is a different list, and the offset the last one was
-            // scrolled to means nothing in it.
-            .onChange(of: query) { _, _ in
-                if let first = groups.first { proxy.scrollTo(first.id, anchor: .top) }
+
+            Section {
+                SettingsColophon()
+                    .listRowBackground(Color.clear)
             }
         }
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: L10n.settingsSearchHint)
-        .background { SearchFieldRedraw() }
+        .settingsGroupList()
+        .softTopScrollEdge()
         .navigationTitle(L10n.settings)
         .navigationBarTitleDisplayMode(.large)
         .navigationDestination(isPresented: $openingSpotifyCanvas) { SpotifyCanvasSetupScreen() }

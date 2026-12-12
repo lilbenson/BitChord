@@ -53,8 +53,8 @@ struct RootTabView: View {
                 if next {
                     mountedLandscapeTabs.insert(router.selectedTab)
                 }
-                // Dismiss any stray keyboard on orientation change when not actively on Search.
-                if router.selectedTab != .search {
+                // Dismiss any stray keyboard on orientation change when not actively on Search (Explore tab).
+                if router.selectedTab != .explore {
                     dismissKeyboard()
                 }
             }
@@ -63,7 +63,7 @@ struct RootTabView: View {
             if isLandscape {
                 mountedLandscapeTabs.insert(tab)
             }
-            if tab != .search {
+            if tab != .explore {
                 dismissKeyboard()
             }
         }
@@ -342,9 +342,9 @@ struct TabStack: View {
     private var root: some View {
         switch tab {
         case .home: HomeScreen()
-        case .explore: ExploreScreen()
+        case .explore: SearchScreen()
         case .library: LibraryScreen()
-        case .search: SearchScreen()
+        case .search: SettingsScreen()
         }
     }
 }
