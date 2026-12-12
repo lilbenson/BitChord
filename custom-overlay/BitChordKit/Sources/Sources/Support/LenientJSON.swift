@@ -208,17 +208,34 @@ extension String {
 }
 
 /// A compiled regular expression with the few operations the Kotlin code uses.
+///
+/// Compiles without `try!`: if a pattern ever fails to compile on a given ICU version, it logs a
+/// warning and falls back to `fallback` (or safely behaves as a non-matching pattern) instead of
+/// trapping the process.
 struct Pattern: @unchecked Sendable {
-    let regex: NSRegularExpression
+    let regex: NSRegularExpression?
 
-    init(_ pattern: String, caseInsensitive: Bool = false) {
-        // Every pattern here is a literal in this module; a typo is a programming error that the
-        // tests catch on first run.
-        regex = try! NSRegularExpression(pattern: pattern, options: caseInsensitive ? [.caseInsensitive] : [])
+    init(_ pattern: String, caseInsensitive: Bool = false, fallback: String? = nil) {
+        let options: NSRegularExpression.Options = caseInsensitive ? [.caseInsensitive] : []
+        do {
+            regex = try NSRegularExpression(pattern: pattern, options: options)
+        } catch {
+            SourcesLog.w("Pattern failed to compile '\(pattern)': \(error.localizedDescription)")
+            if let fallback, let compiled = try? NSRegularExpression(pattern: fallback, options: options) {
+                regex = compiled
+            } else {
+                regex = nil
+            }
+        }
+    }
+
+    func matches(in text: String) -> [NSTextCheckingResult] {
+        guard let regex else { return [] }
+        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
     }
 
     func firstMatch(in text: String) -> NSTextCheckingResult? {
-        regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
+        regex?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
     }
 
     func contains(in text: String) -> Bool { firstMatch(in: text) != nil }
@@ -230,11 +247,13 @@ struct Pattern: @unchecked Sendable {
     }
 
     func replacing(in text: String, with template: String) -> String {
-        regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
+        guard let regex else { return text }
+        return regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
     }
 
     /// Kotlin's `split(regex)`: pieces between matches, empty ones included.
     func split(_ text: String) -> [String] {
+        guard let regex else { return [text] }
         var pieces: [String] = []
         var cursor = text.startIndex
         for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {

@@ -266,7 +266,7 @@ public enum TrackMatcher {
 
         // Bracketed asides, innermost first: `(From "Satyamev Jayate")`, `[Official Audio]`.
         for _ in 0..<bracketPasses {
-            let matches = bracketed.regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+            let matches = bracketed.matches(in: text)
             if matches.isEmpty { break }
             var rebuilt = ""
             var cursor = text.startIndex
@@ -498,19 +498,28 @@ public enum TrackMatcher {
     private static let dashPasses = 3
 
     private static let traditionalToSimplified = StringTransform(rawValue: "Traditional-Simplified")
-    private static let bracketed = Pattern(#"[(\[（【]([^()\[\]（）【】]*)[)\]）】]"#)
-    private static let dash = Pattern(#"\s+[-–—|]+\s+"#)
-    private static let featuring = Pattern(#"\b(feat|ft|featuring|with)\b.*"#)
+    private static let bracketed = Pattern(
+        #"[(\[（【]([^()\[\]（）【】]*)[)\]）】]"#,
+        fallback: #"[(\[]([^()\[\]]*)[)\]]"#
+    )
+    private static let dash = Pattern(#"\s+[-–—|]+\s+"#, fallback: #"\s+-\s+"#)
+    private static let featuring = Pattern(#"\b(feat|ft|featuring|with)\b.*"#, fallback: #"\bfeat\b.*"#)
     /// Multi-word & CJK YouTube MV / lyric-video labels stripped from titles and bracketed asides
     /// so addon matching always queries the clean track title.
     private static let mvNoise = Pattern(
         #"(?:\bofficial\s+(?:music\s+video|lyrics?\s+video|m/?v|video|audio|visualizer)(?:\s+version)?\b|\b(?:music\s+video|lyrics?\s+video|m/v)\b|官方\s*(?:完整版\s*(?:m/?v)?|音樂錄影帶|音乐录影带|高畫質\s*(?:m/?v)?|高清\s*(?:m/?v)?|歌詞版|歌词版|音訊|音频|中字|試聽|试听|m/?v|版)|完整版\s*m/?v|動態歌詞版?|动态歌词版?|歌詞版|歌词版|純享版|纯享版|高畫質版?|高清版?|中文字幕|中日字幕|中韓字幕|韓中字幕|繁中歌詞|字幕版|無損音質|无损音质|高音質|高音质)"#,
-        caseInsensitive: true
+        caseInsensitive: true,
+        fallback: #"\bofficial\s+(?:music\s+video|mv|video|audio)\b"#
     )
-    private static let wordSplit = Pattern(#"[\s\u{3000}.·・]+"#)
-    private static let nonAlnum = Pattern(#"[^\p{L}\p{N}]"#)
-    private static let artistSeparators =
-        Pattern(#"\s*(?:[,&/;·|、，／＆・]|\band\b|\bx\b|\bvs\.?\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b)\s*"#)
+    /// Splits words on ASCII whitespace, Unicode space separators (including full-width U+3000),
+    /// periods, and middle dots. Uses ICU `\u3000` (4 hex digits, no braces — `\u{3000}` is invalid
+    /// in ICU NSRegularExpression when passed inside a Swift raw string).
+    private static let wordSplit = Pattern(#"[\s\u3000\p{Zs}.·・]+"#, fallback: #"[\s.]+"#)
+    private static let nonAlnum = Pattern(#"[^\p{L}\p{N}]"#, fallback: #"[^a-zA-Z0-9]"#)
+    private static let artistSeparators = Pattern(
+        #"\s*(?:[,&/;·|、，／＆・]|\band\b|\bx\b|\bvs\.?\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b)\s*"#,
+        fallback: #"\s*[,&/;·|]\s*"#
+    )
 
     /// What makes a listing a different recording. On one side only, refused outright.
     private static let versionWords: Set<String> = [
