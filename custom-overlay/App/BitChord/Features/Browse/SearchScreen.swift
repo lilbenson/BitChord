@@ -57,11 +57,13 @@ struct SearchScreen: View {
             if let text = BrowseDebugLaunch.take("typing:") { search.onQueryChange(text) }
             #endif
         }
-        // Tapping the Search tab focuses the field and brings the keyboard up. `.task(id:)` runs
-        // on appear — with the request the tab tap already made — as well as on every later tap,
-        // the way Android's `LaunchedEffect(focusRequested)` does. `.onChange` alone missed the
-        // first tap: the screen is created in the same update, so the request looked unchanged.
-        .task(id: model.router.searchFocusRequest) { fieldFocused = true }
+        // Only focus when the user explicitly triggers a new search focus request while on the
+        // Search tab — never auto-focus on view appear or orientation change.
+        .onChange(of: model.router.searchFocusRequest) { _, _ in
+            guard model.router.selectedTab == .search else { return }
+            fieldFocused = true
+        }
+        .onDisappear { fieldFocused = false }
         .task(id: model.router.pendingSearch) { consumePendingSearch() }
         .onChange(of: search.results) { _, _ in playPendingIfReady() }
         // The real answer can be the very rows already up as a preview, so `results` doesn't change.

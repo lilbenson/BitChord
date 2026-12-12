@@ -62,6 +62,8 @@ struct AlbumPlaylistScreen: View {
         .task {
             guard !opened else { return }
             opened = true
+            // Keep already-loaded tracks intact across orientation changes instead of re-fetching.
+            if store.page(browseId)?.songs.value != nil { return }
             await store.openPage(browseId, seed: seed, type: type)
         }
         .task(id: CanvasQuery(type: page.type, title: page.title, credit: credit(of: page), enabled: canvasAllowed,

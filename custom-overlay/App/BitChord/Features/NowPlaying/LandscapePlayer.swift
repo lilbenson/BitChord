@@ -220,7 +220,7 @@ struct LandscapePlayer: View {
                 distributed: false,
                 transportSpacing: compact ? 44 : 50
             )
-            Spacer().frame(height: compact ? 7 : 13)
+            Spacer().frame(height: compact ? 20 : 26)
             PlayerActions(song: song, model: model, showsOutputCaption: false)
         }
         .padding(.top, compact ? 16 : 18)

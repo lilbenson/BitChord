@@ -560,16 +560,30 @@ final class CollectionsStore {
         pages[browseId] = page
     }
 
+    /// True for both Swift structured-concurrency cancellations and URLSession cancelled requests,
+    /// which occur transiently during orientation changes and must never overwrite loaded content.
+    private static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+    }
+
     /// Opens a page: drawn at once from what the card or row knew, then filled in (MainViewModel's
     /// `openDetail`), and a long track list followed to its end behind the reader (`fillIn`).
     func openPage(_ browseId: String, seed: BrowseItem?, type fallback: BrowseType) async {
         let type = BrowseType.of(browseId: browseId, fallback: seed?.type ?? fallback)
+        let previous = pages[browseId]
         let generation = (pageGeneration[browseId] ?? 0) + 1
         pageGeneration[browseId] = generation
-        let title = seed?.title ?? pages[browseId]?.title ?? ""
-        let subtitle = seed?.subtitle ?? pages[browseId]?.subtitle ?? ""
-        let thumbnail = seed?.thumbnailUrl ?? pages[browseId]?.thumbnailUrl
-        pages[browseId] = DetailPage(browseId: browseId, title: title, subtitle: subtitle, thumbnailUrl: thumbnail, songs: .loading, type: type)
+        let title = seed?.title ?? previous?.title ?? ""
+        let subtitle = seed?.subtitle ?? previous?.subtitle ?? ""
+        let thumbnail = seed?.thumbnailUrl ?? previous?.thumbnailUrl
+        // Only reset to `.loading` if there are no songs loaded yet; prevents rotation rebuilds
+        // from flashing an empty state or wiping loaded tracks.
+        if previous?.songs.value == nil {
+            pages[browseId] = DetailPage(browseId: browseId, title: title, subtitle: subtitle, thumbnailUrl: thumbnail, songs: .loading, type: type)
+        }
 
         var loaded = DetailPage(browseId: browseId, title: title, subtitle: subtitle, thumbnailUrl: thumbnail, songs: .loading, type: type)
         var more: String?
@@ -586,9 +600,11 @@ final class CollectionsStore {
                 loaded.monthlyListenerCount = artist.monthlyListenerCount
                 loaded.subscription = artist.subscription
                 loaded.songs = artist.songs.isEmpty ? .error(L10n.noTracksHere) : .success(artist.songs.withArtwork(thumbnail ?? artist.thumbnailUrl))
-            } catch is CancellationError {
-                return
             } catch {
+                if Self.isCancellation(error) || Task.isCancelled {
+                    if let previous { pages[browseId] = previous }
+                    return
+                }
                 loaded.songs = .error(error.localizedDescription)
             }
         } else {
@@ -615,9 +631,11 @@ final class CollectionsStore {
                     loaded.library = first.library
                     loaded.songs = .success(first.songs.withArtwork(loaded.thumbnailUrl))
                 }
-            } catch is CancellationError {
-                return
             } catch {
+                if Self.isCancellation(error) || Task.isCancelled {
+                    if let previous { pages[browseId] = previous }
+                    return
+                }
                 loaded.songs = .error(error.localizedDescription)
             }
         }

@@ -21,6 +21,9 @@ struct RootTabView: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var downloadsReady = false
     @State private var isLandscape = false
+    /// Tabs the user has actually visited in landscape; avoids eagerly mounting unvisited tabs
+    /// (especially Search) in the background ZStack on rotation.
+    @State private var mountedLandscapeTabs: Set<AppTab> = []
 
     var body: some View {
         @Bindable var router = router
@@ -44,8 +47,25 @@ struct RootTabView: View {
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height + $0.safeAreaInsets.top + $0.safeAreaInsets.bottom }) {
             router.nowPlaying.travel = $0
         }
-        .onGeometryChange(for: Bool.self, of: { $0.size.width > $0.size.height && $0.size.width >= 600 }) {
-            isLandscape = $0
+        .onGeometryChange(for: Bool.self, of: { $0.size.width > $0.size.height && $0.size.width >= 600 }) { next in
+            if next != isLandscape {
+                isLandscape = next
+                if next {
+                    mountedLandscapeTabs.insert(router.selectedTab)
+                }
+                // Dismiss any stray keyboard on orientation change when not actively on Search.
+                if router.selectedTab != .search {
+                    dismissKeyboard()
+                }
+            }
+        }
+        .onChange(of: router.selectedTab) { _, tab in
+            if isLandscape {
+                mountedLandscapeTabs.insert(tab)
+            }
+            if tab != .search {
+                dismissKeyboard()
+            }
         }
         .onChange(of: player.currentSong == nil) { _, nothingLoaded in
             // The queue was cleared under an open player.
@@ -81,14 +101,17 @@ struct RootTabView: View {
     }
 
     private var landscapeShell: some View {
-        HStack(spacing: 0) {
+        let visibleTabs = mountedLandscapeTabs.union([router.selectedTab])
+        return HStack(spacing: 0) {
             LandscapeSidebarRail(selection: tabSelection)
             ZStack {
                 ForEach(AppTab.allCases) { tab in
-                    TabStack(tab: tab, showsBottomAccessory: false)
-                        .opacity(router.selectedTab == tab ? 1 : 0)
-                        .allowsHitTesting(router.selectedTab == tab)
-                        .accessibilityHidden(router.selectedTab != tab)
+                    if visibleTabs.contains(tab) {
+                        TabStack(tab: tab, showsBottomAccessory: false)
+                            .opacity(router.selectedTab == tab ? 1 : 0)
+                            .allowsHitTesting(router.selectedTab == tab)
+                            .accessibilityHidden(router.selectedTab != tab)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -156,6 +179,10 @@ struct RootTabView: View {
                 router.select(tab)
             }
         )
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 }
 
