@@ -342,7 +342,7 @@ struct TabStack: View {
     private var root: some View {
         switch tab {
         case .home: HomeScreen()
-        case .explore: SearchScreen()
+        case .explore: ExploreScreen()
         case .library: LibraryScreen()
         case .search: SettingsScreen()
         }

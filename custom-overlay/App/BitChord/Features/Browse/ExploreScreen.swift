@@ -3,10 +3,18 @@ import SwiftUI
 
 /// Explore (ports ui/screens/ExploreScreen.kt and its place on the Explore tab in MainActivity.kt).
 ///
-/// The page title, then YouTube Music's Moods & Genres: each server-defined section as a heading
-/// over a two-column grid of coloured tiles, a tilted cover tucked into each tile's corner. Tapping
-/// a tile opens its playlists (``MoodGenreScreen``). Pull to refresh.
+/// Hosts the unified Explore + Search experience: a search bar pinned at the top over YouTube
+/// Music's Moods & Genres coloured category tiles (為你精選, 心情和場景, etc.). When the search
+/// bar is idle, the coloured category grid stays visible; typing or tapping into the field
+/// switches smoothly to live suggestions and search results, and cancelling restores the cards.
 struct ExploreScreen: View {
+    var body: some View {
+        SearchScreen(showsExploreWhenIdle: true)
+    }
+}
+
+/// The coloured Moods & Genres category grid shown beneath the Explore search bar when idle.
+struct ExploreCategoryGrid: View {
     @Environment(AppModel.self) private var model
     @State private var explore = ExploreModel()
 
@@ -38,8 +46,6 @@ struct ExploreScreen: View {
             if let first, BrowseDebugLaunch.take("moodGenre") != nil { model.router.open(.moodGenre(first)) }
         }
         #endif
-        .navigationTitle(L10n.explore)
-        .navigationBarTitleDisplayMode(.large)
         .task {
             guard !explore.hasLoaded else { return }
             reload()

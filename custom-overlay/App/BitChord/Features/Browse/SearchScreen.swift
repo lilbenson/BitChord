@@ -19,37 +19,64 @@ import SwiftUI
 /// opens the song menu. An album, playlist or artist opens its page; holding an album or playlist
 /// opens its menu.
 struct SearchScreen: View {
+    /// When embedded on the Explore tab, shows the coloured Explore category cards whenever the
+    /// search bar is idle (not focused, empty query, no active result set).
+    var showsExploreWhenIdle: Bool = false
+
     @Environment(AppModel.self) private var model
     @Environment(SearchHistory.self) private var history
     @State private var search = SearchModel()
     @State private var pendingPlay: String?
     @FocusState private var fieldFocused: Bool
 
+    private var searchActive: Bool {
+        fieldFocused || !search.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || search.results != nil
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
-                SearchField(text: queryBinding, focus: $fieldFocused) { search.submit() }
-                    .padding(.horizontal, BrowseMetrics.gutter)
-                    .padding(.bottom, 4)
+                HStack(spacing: 8) {
+                    SearchField(text: queryBinding, focus: $fieldFocused) { search.submit() }
+                    if showsExploreWhenIdle && searchActive {
+                        Button(L10n.cancel) {
+                            fieldFocused = false
+                            search.onQueryChange("")
+                        }
+                        .font(BrowseFont.title)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(AppTheme.accentRed)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .padding(.horizontal, BrowseMetrics.gutter)
+                .padding(.bottom, 6)
+                .animation(.easeInOut(duration: 0.2), value: searchActive)
                 if search.showsFilters {
                     SearchFilterPills(filter: search.filter) { search.onFilterChange($0) }
                 }
             }
             .padding(.top, 4)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    Color.clear.frame(height: 0).id(Self.topAnchor)
-                    content
-                        .padding(.bottom, 16)
+
+            if showsExploreWhenIdle && !searchActive {
+                ExploreCategoryGrid()
+                    .transition(.opacity)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        Color.clear.frame(height: 0).id(Self.topAnchor)
+                        content
+                            .padding(.bottom, 16)
+                    }
+                    .softTopScrollEdge()
+                    .scrollDismissesKeyboard(.immediately)
+                    .onChange(of: search.scrollResetTrigger) { _, _ in proxy.scrollTo(Self.topAnchor, anchor: .top) }
                 }
-                .softTopScrollEdge()
-                .scrollDismissesKeyboard(.immediately)
-                .onChange(of: search.scrollResetTrigger) { _, _ in proxy.scrollTo(Self.topAnchor, anchor: .top) }
             }
         }
         // Search has no big in-list heading to hand its title to — the field takes that space —
         // so the bar's title is always up, as on Android.
-        .navigationTitle(L10n.search)
+        .navigationTitle(showsExploreWhenIdle ? L10n.explore : L10n.search)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if search.catalog == nil { search.catalog = model.repository }
