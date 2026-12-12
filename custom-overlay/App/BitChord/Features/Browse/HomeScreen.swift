@@ -23,6 +23,8 @@ struct HomeScreen: View {
     /// The shelves on screen (by `feedKey`), so paging only runs while the tail is in view.
     @State private var onScreen: Set<String> = []
 
+    private var collectionsStore: CollectionsStore { CollectionsStore.shared(for: model) }
+
     var body: some View {
         let state = feed.state
         GeometryReader { proxy in
@@ -65,7 +67,12 @@ struct HomeScreen: View {
             }
             .softTopScrollEdge()
             .refreshable {
-                await feed.refresh(model.repository, listener: model.accounts.listenerKey, signedIn: model.accounts.isSignedIn)
+                async let feedRefresh: Void = feed.refresh(model.repository, listener: model.accounts.listenerKey, signedIn: model.accounts.isSignedIn)
+                if model.accounts.isSignedIn {
+                    await collectionsStore.refreshLibrary()
+                    await collectionsStore.loadPlaylists()
+                }
+                await feedRefresh
             }
         }
         .navigationTitle(L10n.listenNow)
@@ -88,6 +95,13 @@ struct HomeScreen: View {
             #endif
         }
         .task(id: model.accounts.listenerKey) {
+            if model.accounts.isSignedIn {
+                collectionsStore.restoreCachedHomePlaylistsIfNeeded()
+                Task {
+                    await collectionsStore.loadLibraryIfNeeded()
+                    await collectionsStore.loadPlaylistsIfNeeded()
+                }
+            }
             // A different listener (sign-in, profile switch, sign-out) gets their own feed.
             guard !feed.isLoaded(for: model.accounts.listenerKey) else { return }
             reload()
@@ -98,9 +112,15 @@ struct HomeScreen: View {
     }
 
     private func shelfList(_ shelves: [HomeShelf], width: CGFloat) -> some View {
-        LazyVStack(alignment: .leading, spacing: 0) {
+        let libraryShelf = homeLibraryPlaylistsShelf()
+        let leadsWithRecents = shelves.first?.title.caseInsensitiveCompare(Self.recentsTitle) == .orderedSame
+        return LazyVStack(alignment: .leading, spacing: 0) {
             if feed.recentlyPlayedLoading {
                 RecentsSkeleton(listLayout: settings.homeRecentsViewType == .list, width: width)
+            }
+            if !leadsWithRecents, let libraryShelf {
+                HomeShelfRow(shelf: libraryShelf, onOpen: openLibraryPlaylist, onMenu: openMenu)
+                    .accessibilityIdentifier("home.libraryPlaylists")
             }
             // Keyed by position and title, like HomeScreen.kt's `shelf.title + index`.
             ForEach(Array(shelves.enumerated()), id: \.element.feedKey) { index, shelf in
@@ -114,6 +134,10 @@ struct HomeScreen: View {
                     }
                     .onDisappear { onScreen.remove(shelf.feedKey) }
                     .prefetchingShelfCovers(after: index, in: shelves)
+                if index == 0, leadsWithRecents, let libraryShelf {
+                    HomeShelfRow(shelf: libraryShelf, onOpen: openLibraryPlaylist, onMenu: openMenu)
+                        .accessibilityIdentifier("home.libraryPlaylists")
+                }
             }
             if feed.loadingMore {
                 ShelfCardsSkeleton()
@@ -124,6 +148,23 @@ struct HomeScreen: View {
             // away (HomeScreen.kt restarts its check on `loadingMore`). Only with the tail in view:
             // asking whenever a page settled would walk the whole feed with the reader at the top.
             if !busy { loadMoreIfNearEnd() }
+        }
+    }
+
+    /// Horizontal "你的媒體庫 / Playlists" shelf sourced from Pinned Playlists + account playlists.
+    private func homeLibraryPlaylistsShelf() -> HomeShelf? {
+        guard model.accounts.isSignedIn else { return nil }
+        let items = collectionsStore.homePlaylistItems(pinnedIds: settings.pinnedPlaylists)
+        guard !items.isEmpty else { return nil }
+        let title = LanguageBundle.isTraditionalChinese ? "你的媒體庫" : L10n.playlists
+        return HomeShelf(title: title, items: items)
+    }
+
+    private func openLibraryPlaylist(_ item: ShelfItem) {
+        if let browse = item.asBrowseItem() {
+            model.router.open(AppRoute.browse(browse.browseId, seed: browse))
+        } else {
+            openItem(item, shelfTitle: L10n.playlists)
         }
     }
 

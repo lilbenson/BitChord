@@ -33,6 +33,8 @@ final class CollectionsStore {
     init(service: CollectionsService, likeState: LikeState) {
         self.service = service
         self.likeState = likeState
+        restoreCachedHistoryIfNeeded()
+        restoreCachedHomePlaylistsIfNeeded()
     }
 
     // MARK: - Registry
@@ -160,6 +162,9 @@ final class CollectionsStore {
         // A write's pending refresh belongs to the listener who left.
         libraryStale = false
         library = .loading
+        historyListener = nil
+        cachedHomePlaylists = []
+        cachedHomePlaylistsListener = nil
     }
 
     /// MainViewModel's `loadLibrary`: the spinner, then the feed.
@@ -210,6 +215,9 @@ final class CollectionsStore {
         library = next
         libraryListener = listener
         libraryFetched = true
+        if case .success(let page) = next {
+            persistHomePlaylistsCache(from: page, listener: listener)
+        }
     }
 
     /// The library feed's Playlists shelf, rewritten by `edit` (MainViewModel's
@@ -286,6 +294,7 @@ final class CollectionsStore {
             if let loaded { playlists = loaded }
             playlistsLoading = false
             playlistsLoad = nil
+            persistHomePlaylistsCache(from: library.value, listener: listener)
         }
         playlistsLoad = load
         await load.value
@@ -760,29 +769,158 @@ final class CollectionsStore {
         replayMemberSince = loaded.memberSince
     }
 
-    // MARK: - History
+    // MARK: - History & persistent caches
 
     private(set) var history: LoadState<[Song]> = .loading
+    @ObservationIgnored private var historyListener: String?
+    /// Persisted library playlist shelf items for instant Home "Your Library" rendering on launch.
+    private(set) var cachedHomePlaylists: [ShelfItem] = []
+    @ObservationIgnored private var cachedHomePlaylistsListener: String?
 
-    /// Loaded on each visit: a page whose subject is what happened most recently must not open on
-    /// the state it was in last time.
-    func loadHistory() async {
+    private static let recentHistoryCachePrefix = "library_recently_played_cache_v1."
+    private static let homePlaylistsCachePrefix = "home_library_playlists_cache_v1."
+
+    private static func cacheKey(prefix: String, listener: String?) -> String {
+        prefix + (listener ?? "default")
+    }
+
+    /// Synchronously restores cached Recently Played tracks for the active listener so Library can
+    /// render the section on frame 0 without jumping when the network refresh lands.
+    func restoreCachedHistoryIfNeeded() {
+        guard service.isSignedIn else { return }
+        let listener = service.listenerKey
+        if historyListener == listener, case .success(let existing) = history, !existing.isEmpty { return }
+        let key = Self.cacheKey(prefix: Self.recentHistoryCachePrefix, listener: listener)
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let songs = try? JSONDecoder().decode([Song].self, from: data),
+              !songs.isEmpty else { return }
+        history = .success(songs)
+        historyListener = listener
+    }
+
+    private func persistRecentHistoryCache(_ songs: [Song], listener: String?) {
+        let key = Self.cacheKey(prefix: Self.recentHistoryCachePrefix, listener: listener)
+        let capped = Array(songs.prefix(20))
+        if let data = try? JSONEncoder().encode(capped) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    func restoreCachedHomePlaylistsIfNeeded() {
         guard service.isSignedIn else {
-            history = .error(L10n.historySignInRequired)
+            cachedHomePlaylists = []
+            cachedHomePlaylistsListener = nil
             return
         }
         let listener = service.listenerKey
-        history = .loading
+        if cachedHomePlaylistsListener == listener, !cachedHomePlaylists.isEmpty { return }
+        let key = Self.cacheKey(prefix: Self.homePlaylistsCachePrefix, listener: listener)
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let items = try? JSONDecoder().decode([ShelfItem].self, from: data),
+              !items.isEmpty else {
+            cachedHomePlaylists = []
+            cachedHomePlaylistsListener = listener
+            return
+        }
+        cachedHomePlaylists = items
+        cachedHomePlaylistsListener = listener
+    }
+
+    private func persistHomePlaylistsCache(from page: LibraryPage?, listener: String?) {
+        guard service.isSignedIn, listener == service.listenerKey else { return }
+        let items = collectLibraryPlaylistItems(from: page)
+        guard !items.isEmpty else { return }
+        cachedHomePlaylists = items
+        cachedHomePlaylistsListener = listener
+        let key = Self.cacheKey(prefix: Self.homePlaylistsCachePrefix, listener: listener)
+        if let data = try? JSONEncoder().encode(Array(items.prefix(20))) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    private func collectLibraryPlaylistItems(from page: LibraryPage?) -> [ShelfItem] {
+        var seen = Set<String>()
+        var result: [ShelfItem] = []
+        if let page {
+            let playlistsTitle = YTMusicRepository.playlistsShelfTitle
+            if let shelf = page.shelves.first(where: { $0.title == playlistsTitle }) {
+                for item in shelf.items {
+                    guard let id = item.browseId, seen.insert(id).inserted else { continue }
+                    result.append(item)
+                }
+            }
+        }
+        for playlist in playlists where seen.insert(playlist.browseId).inserted {
+            result.append(ShelfItem(
+                title: playlist.title,
+                subtitle: playlist.subtitle,
+                thumbnailUrl: playlist.thumbnailUrl,
+                videoId: nil,
+                browseId: playlist.browseId
+            ))
+        }
+        return result
+    }
+
+    /// Playlist cards for the Home screen's horizontal "Your Library / Playlists" shelf:
+    /// Pinned Playlists first (in pin order), followed by recent/account playlists without duplicates.
+    func homePlaylistItems(pinnedIds: [String], limit: Int = 15) -> [ShelfItem] {
+        guard service.isSignedIn else { return [] }
+        let live = collectLibraryPlaylistItems(from: library.value)
+        let pool = live.isEmpty ? (cachedHomePlaylistsListener == service.listenerKey ? cachedHomePlaylists : []) : live
+        guard !pool.isEmpty else { return [] }
+
+        var byId: [String: ShelfItem] = [:]
+        for item in pool {
+            if let id = item.browseId, byId[id] == nil { byId[id] = item }
+        }
+        var ordered: [ShelfItem] = []
+        var used = Set<String>()
+        for id in pinnedIds {
+            if let item = byId[id], used.insert(id).inserted {
+                ordered.append(item)
+            }
+        }
+        for item in pool {
+            guard let id = item.browseId, used.insert(id).inserted else { continue }
+            ordered.append(item)
+        }
+        return Array(ordered.prefix(limit))
+    }
+
+    /// Refreshes listening history while keeping any cached Recently Played tracks visible on screen
+    /// so the Library screen never collapses and jumps while fetching in the background.
+    func loadHistory() async {
+        guard service.isSignedIn else {
+            history = .error(L10n.historySignInRequired)
+            historyListener = nil
+            return
+        }
+        let listener = service.listenerKey
+        restoreCachedHistoryIfNeeded()
+        let hasCached = historyListener == listener && !(history.value?.isEmpty ?? true)
+        if !hasCached {
+            history = .loading
+        }
         let next: LoadState<[Song]>
         do {
             let songs = try await service.history()
-            next = songs.isEmpty ? .error(L10n.historyEmpty) : .success(songs)
+            if !songs.isEmpty {
+                persistRecentHistoryCache(songs, listener: listener)
+                next = .success(songs)
+            } else {
+                next = .error(L10n.historyEmpty)
+            }
         } catch is CancellationError {
             return
         } catch {
+            if hasCached { return }
             next = .error(error.localizedDescription)
         }
-        if listener == service.listenerKey { history = next }
+        if listener == service.listenerKey {
+            history = next
+            historyListener = listener
+        }
     }
 
     // MARK: - Whole releases

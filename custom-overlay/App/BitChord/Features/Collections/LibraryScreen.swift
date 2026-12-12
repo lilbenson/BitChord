@@ -128,39 +128,77 @@ struct LibraryScreen: View {
 
     // MARK: - Recently played & pinned (custom sections at the top)
 
-    /// Recently played first: the account's listening history as sideways cards. Tap plays the
-    /// history from that track; long-press lifts the card so it can be dropped on a playlist
-    /// card below (the song menu for these tracks lives on the History page — a hold cannot be
-    /// both a menu and a drag lift). Hidden signed out or with no history.
+    /// Recently played first: the account's listening history as sideways cards. Hydrates from
+    /// persistent local cache on frame 0 and reserves the same height while loading so Pinned
+    /// Playlists below never jumps when the background refresh lands.
     @ViewBuilder
     private func recentlyPlayedSection(store: CollectionsStore) -> some View {
-        if store.service.isSignedIn, case .success(let songs) = store.history, !songs.isEmpty {
-            let recent = Array(songs.prefix(12))
-            VStack(alignment: .leading, spacing: 0) {
-                CollectionsSectionHeader(title: "Recently Played") {
-                    model.router.open(.history)
-                }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: CollectionsMetrics.gridSpacing) {
-                        ForEach(Array(recent.enumerated()), id: \.offset) { index, song in
-                            RecentlyPlayedCard(song: song)
-                                .onTapGesture {
-                                    Haptics.shared.play(.tap)
-                                    model.player.play(recent, startAt: index,
-                                                      source: QueueSource(title: L10n.history, type: .history))
-                                }
-                                .draggable(SongDragPayload(song: song))
-                                .accessibilityAddTraits(.isButton)
-                                .accessibilityIdentifier("libraryRecentlyPlayedCard")
-                        }
+        let title = LanguageBundle.isTraditionalChinese ? "最近播放" : "Recently Played"
+        if store.service.isSignedIn {
+            switch store.history {
+            case .success(let songs) where !songs.isEmpty:
+                let recent = Array(songs.prefix(12))
+                VStack(alignment: .leading, spacing: 0) {
+                    CollectionsSectionHeader(title: title) {
+                        model.router.open(.history)
                     }
-                    .padding(.horizontal, CollectionsMetrics.gutter)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: CollectionsMetrics.gridSpacing) {
+                            ForEach(Array(recent.enumerated()), id: \.offset) { index, song in
+                                RecentlyPlayedCard(song: song)
+                                    .onTapGesture {
+                                        Haptics.shared.play(.tap)
+                                        model.player.play(recent, startAt: index,
+                                                          source: QueueSource(title: L10n.history, type: .history))
+                                    }
+                                    .draggable(SongDragPayload(song: song))
+                                    .accessibilityAddTraits(.isButton)
+                                    .accessibilityIdentifier("libraryRecentlyPlayedCard")
+                            }
+                        }
+                        .padding(.horizontal, CollectionsMetrics.gutter)
+                    }
+                    .scrollClipDisabled()
                 }
-                .scrollClipDisabled()
+                .padding(.bottom, 26)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("libraryRecentlyPlayed")
+            case .loading:
+                // Reserve matching fixed height on first-ever launch before cache exists so the
+                // sections beneath never shift downward when history finishes loading.
+                VStack(alignment: .leading, spacing: 0) {
+                    CollectionsSectionHeader(title: title) {
+                        model.router.open(.history)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: CollectionsMetrics.gridSpacing) {
+                            ForEach(0..<4, id: \.self) { _ in
+                                VStack(alignment: .leading, spacing: 0) {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(Color(.secondarySystemFill))
+                                        .frame(width: CollectionsMetrics.shelfCardWidth, height: CollectionsMetrics.shelfCardWidth)
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Color(.secondarySystemFill))
+                                        .frame(width: CollectionsMetrics.shelfCardWidth * 0.78, height: 14)
+                                        .padding(.top, 10)
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Color(.tertiarySystemFill))
+                                        .frame(width: CollectionsMetrics.shelfCardWidth * 0.52, height: 12)
+                                        .padding(.top, 4)
+                                }
+                                .frame(width: CollectionsMetrics.shelfCardWidth)
+                            }
+                        }
+                        .padding(.horizontal, CollectionsMetrics.gutter)
+                    }
+                    .disabled(true)
+                }
+                .padding(.bottom, 26)
+                .redacted(reason: .placeholder)
+                .accessibilityHidden(true)
+            default:
+                EmptyView()
             }
-            .padding(.bottom, 26)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("libraryRecentlyPlayed")
         }
     }
 
@@ -171,7 +209,7 @@ struct LibraryScreen: View {
         let items = store.service.isSignedIn ? pinnedShelfItems(store: store) : []
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                CollectionsSectionHeader(title: "Pinned Playlists")
+                CollectionsSectionHeader(title: LanguageBundle.isTraditionalChinese ? "已釘選的播放清單" : "Pinned Playlists")
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: CollectionsMetrics.gridSpacing) {
                         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
@@ -219,7 +257,7 @@ struct LibraryScreen: View {
     private func dropSong(_ song: Song, onto item: ShelfItem) -> Bool {
         guard let browseId = item.browseId,
               let playlist = store.playlists.first(where: { $0.browseId == browseId }) else {
-            store.notify("Only your own playlists can be added to", AppSymbol.error)
+            store.notify(LanguageBundle.isTraditionalChinese ? "只能加入至你自己建立的播放清單" : "Only your own playlists can be added to", AppSymbol.error)
             return false
         }
         Haptics.shared.play(.select)
