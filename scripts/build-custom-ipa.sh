@@ -71,12 +71,11 @@ chmod +x "$WORK/base/scripts/"*.sh
 
 # The 1.0.2 sources use Swift 6.2 syntax (nonisolated(nonsending)), so build with the
 # newest Xcode installed on the runner even if the workflow picked an older default.
-for candidate in /Applications/Xcode_*.app(On); do
-  if [[ -d "$candidate/Contents/Developer" ]]; then
-    export DEVELOPER_DIR="$candidate/Contents/Developer"
-    break
-  fi
-done
+# Written in bash + zsh compatible syntax so both `bash` (Codemagic) and `zsh` (GitHub Actions) work.
+newest_xcode="$(ls -1d /Applications/Xcode_*.app /Applications/Xcode-*.app 2>/dev/null | sort -Vr | head -n 1 || true)"
+if [[ -n "$newest_xcode" && -d "$newest_xcode/Contents/Developer" ]]; then
+  export DEVELOPER_DIR="$newest_xcode/Contents/Developer"
+fi
 echo "::notice::Xcode candidates: $(ls -d /Applications/Xcode*.app 2>/dev/null | tr '\n' ' ')"
 echo "::notice::Using DEVELOPER_DIR=${DEVELOPER_DIR:-default} $(xcodebuild -version 2>/dev/null | head -n 1)"
 cd "$WORK/base"
