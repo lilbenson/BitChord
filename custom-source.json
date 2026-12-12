@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.15",
-      "versionDate": "2026-12-12T20:46:16Z",
-      "versionDescription": "BitChord 1.3.15 (35) — Add StreamChoice.forgetLastSession and harden bilingual canonical lookup typing",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.15-35.ipa",
-      "size": 47312338,
+      "version": "1.3.16",
+      "versionDate": "2026-12-12T21:18:41Z",
+      "versionDescription": "BitChord 1.3.16 (36) — Smooth lossless hot-swap pre-buffering, 150ms micro-crossfade, and continuous animated quality badge",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.16-36.ipa",
+      "size": 47322201,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.16",
+          "buildVersion": "36",
+          "date": "2026-12-12T21:18:41Z",
+          "localizedDescription": "BitChord 1.3.16 (36) — Smooth lossless hot-swap pre-buffering, 150ms micro-crossfade, and continuous animated quality badge",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.16-36.ipa",
+          "size": 47322201,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.15",
           "buildVersion": "35",
