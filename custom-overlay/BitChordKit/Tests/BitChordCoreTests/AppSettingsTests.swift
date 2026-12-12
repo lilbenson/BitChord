@@ -70,7 +70,7 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(s.translationLanguage, "")
         XCTAssertEqual(s.lyricsSources, Set(LyricsSource.allCases))
         XCTAssertEqual(s.lyricsSourceOrder, LyricsSource.allCases)
-        XCTAssertFalse(s.prioritizeSyllableSync)
+        XCTAssertTrue(s.prioritizeSyllableSync)
         XCTAssertEqual(s.paxSenixApiKey, "")
         XCTAssertTrue(s.replayGenres)
         XCTAssertEqual(s.localMusicSort, .titleAsc)
@@ -514,7 +514,7 @@ final class AppSettingsTests: XCTestCase {
         s.resetLyricsSourceSettings()
         XCTAssertEqual(s.lyricsSources, Set(LyricsSource.allCases))
         XCTAssertEqual(s.lyricsSourceOrder, LyricsSource.allCases)
-        XCTAssertFalse(s.prioritizeSyllableSync)
+        XCTAssertTrue(s.prioritizeSyllableSync)
         XCTAssertFalse(s.syncedLyrics)
     }
 

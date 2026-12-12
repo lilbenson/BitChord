@@ -31,6 +31,13 @@ public enum TrackMatcher {
         public var isExplicit: Bool?
         /// Music-video timing includes visual intros/outros that catalogue audio omits.
         public var isVideo: Bool
+        /// Optional YouTube `videoId` so resolvers can look up canonical (`hl=en`) metadata when
+        /// localized (`hl=zh-TW`) display names differ from international catalogues.
+        public var videoId: String?
+        /// Optional canonical (`hl=en` / original) title paired with ``title``.
+        public var alternateTitle: String?
+        /// Optional canonical (`hl=en` / original) artist paired with ``artist``.
+        public var alternateArtist: String?
 
         public init(
             _ title: String,
@@ -38,7 +45,10 @@ public enum TrackMatcher {
             durationSec: Int? = nil,
             album: String? = nil,
             isExplicit: Bool? = nil,
-            isVideo: Bool = false
+            isVideo: Bool = false,
+            videoId: String? = nil,
+            alternateTitle: String? = nil,
+            alternateArtist: String? = nil
         ) {
             self.title = title
             self.artist = artist
@@ -46,6 +56,30 @@ public enum TrackMatcher {
             self.album = album
             self.isExplicit = isExplicit
             self.isVideo = isVideo
+            self.videoId = videoId
+            self.alternateTitle = alternateTitle
+            self.alternateArtist = alternateArtist
+        }
+
+        /// Whether the display title or artist carries non-ASCII characters (e.g., translated
+        /// Chinese/Japanese/Korean artist names from `hl=zh-TW`).
+        public var hasNonASCIIMetadata: Bool {
+            title.unicodeScalars.contains { !$0.isASCII } || artist.unicodeScalars.contains { !$0.isASCII }
+        }
+
+        /// Returns a copy enriched with canonical (`hl=en`) metadata when it adds new information.
+        public func withCanonical(_ canonical: CanonicalTrackInfo) -> Target {
+            var copy = self
+            if canonical.title.nonBlank != nil, canonical.title.caseInsensitiveCompare(title) != .orderedSame {
+                copy.alternateTitle = canonical.title
+            }
+            if canonical.artist.nonBlank != nil, canonical.artist.caseInsensitiveCompare(artist) != .orderedSame {
+                copy.alternateArtist = canonical.artist
+            }
+            if copy.durationSec == nil, let sec = canonical.durationSeconds, sec > 0 {
+                copy.durationSec = sec
+            }
+            return copy
         }
     }
 
@@ -56,7 +90,8 @@ public enum TrackMatcher {
             durationSec: secondsOf(song.durationText),
             album: song.albumName,
             isExplicit: song.isExplicit,
-            isVideo: song.isVideo
+            isVideo: song.isVideo,
+            videoId: song.videoId
         )
     }
 
@@ -65,34 +100,61 @@ public enum TrackMatcher {
     /// What to put to a source's search box, best query first.
     ///
     /// The raw title is deliberately not one of them: a YouTube title carries the packaging —
-    /// `Paniyon Sa (From "Satyamev Jayate")` — and handing that to a catalogue that lists the track
-    /// as `Paniyon Sa` asks it to match on words it has never stored. The second query drops the
-    /// artist, for catalogues that credit the composer or the film rather than the singer.
+    /// `Paniyon Sa (From "Satyamev Jayate")` or `All For You (《蜘蛛人：重返家園》電影中文主題曲)` —
+    /// and handing that to a catalogue that lists the track as `All For You` asks it to match on
+    /// words it has never stored. When canonical (`hl=en`) metadata is available alongside localized
+    /// (`hl=zh-TW`) names, queries for BOTH are emitted so international Hi-Res addons and CJK
+    /// catalogues both hit cleanly.
     public static func queries(_ target: Target) -> [String] {
         let title = searchableTitle(target.title, artist: target.artist)
-        if title.nonBlank == nil { return [] }
+        let altTitle = target.alternateTitle.map { searchableTitle($0, artist: target.alternateArtist ?? target.artist) } ?? ""
         let artist = primaryArtist(target.artist)
+        let altArtist = target.alternateArtist.map { primaryArtist($0) } ?? ""
+
         var list: [String] = []
         func appendUnique(_ query: String) {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty, !list.contains(trimmed) { list.append(trimmed) }
+            if !trimmed.isEmpty, !list.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                list.append(trimmed)
+            }
         }
-        if artist.nonBlank == nil {
-            appendUnique(title)
+        func appendPair(_ t: String, _ a: String) {
+            guard t.nonBlank != nil else { return }
+            if a.nonBlank == nil {
+                appendUnique(t)
+            } else {
+                appendUnique("\(t) \(a)")
+                appendUnique(t)
+            }
+        }
+
+        // Canonical English query first when localized display metadata is CJK/non-ASCII, since
+        // most lossless addons (Tidal/Qobuz/Apple backends) index international tracks by original
+        // English artist/title (e.g., "Human Nature Michael Jackson", "All For You Eric Chou").
+        let canonicalTitle = altTitle.nonBlank ?? title
+        let canonicalArtist = altArtist.nonBlank ?? artist
+        let preferCanonicalFirst = target.hasNonASCIIMetadata && (altTitle.nonBlank != nil || altArtist.nonBlank != nil)
+
+        if preferCanonicalFirst {
+            appendPair(canonicalTitle, canonicalArtist)
+            if altArtist.nonBlank != nil, title.nonBlank != nil, title != canonicalTitle {
+                appendPair(title, altArtist)
+            }
+            appendPair(title, artist)
         } else {
-            appendUnique("\(title) \(artist)")
-            appendUnique(title)
+            appendPair(title, artist)
+            if altTitle.nonBlank != nil || altArtist.nonBlank != nil {
+                appendPair(canonicalTitle, canonicalArtist)
+            }
         }
+
         // When YouTube Music serves Traditional Chinese (hl=zh-TW), some lossless backends index the
         // same recording in Simplified Chinese. Append Simplified fallbacks only when they differ.
-        let simplifiedTitle = normalizeScript(title)
-        let simplifiedArtist = normalizeScript(artist)
-        if simplifiedTitle != title || simplifiedArtist != artist {
-            if simplifiedArtist.nonBlank == nil {
-                appendUnique(simplifiedTitle)
-            } else {
-                appendUnique("\(simplifiedTitle) \(simplifiedArtist)")
-                appendUnique(simplifiedTitle)
+        if title.nonBlank != nil {
+            let simplifiedTitle = normalizeScript(title)
+            let simplifiedArtist = normalizeScript(artist)
+            if simplifiedTitle != title || simplifiedArtist != artist {
+                appendPair(simplifiedTitle, simplifiedArtist)
             }
         }
         return list
@@ -114,6 +176,13 @@ public enum TrackMatcher {
         let want = artistNames(wanted)
         let have = artistNames(got)
         return !want.isEmpty && !have.isEmpty && want.contains { w in have.contains { h in sameArtist(w, h) } }
+    }
+
+    /// Whether `got` matches EITHER the target's localized artist OR its canonical (`hl=en`) artist.
+    public static func sharesArtist(_ target: Target, _ got: String) -> Bool {
+        if sharesArtist(target.artist, got) { return true }
+        if let alt = target.alternateArtist, sharesArtist(alt, got) { return true }
+        return false
     }
 
     // MARK: Judging
@@ -156,22 +225,28 @@ public enum TrackMatcher {
         }
         // A runtime-identical cover is only a last-resort explanation for catalogues crediting the
         // same master differently. If the search also returned anything carrying the requested
-        // artist, the different-artist rows leave contention — which also avoids opening their
-        // stream URLs while a correct result waits.
-        let credited = scored.filter { artistScore(target.artist, $0.0.artist) != nil }
+        // artist (localized or canonical English), the different-artist rows leave contention —
+        // which also avoids opening their stream URLs while a correct result waits.
+        let credited = scored.filter { bestArtistScore(target, $0.0.artist) != nil }
         return stableSortedDescending(credited.isEmpty ? scored : credited).map(\.0)
     }
 
     /// How confident this is the same recording, or nil when it is not one. Nil is the common and
     /// safe answer: it costs a source its turn, and YouTube still plays what was asked for.
     public static func score(_ candidate: Song, _ target: Target) -> Int? {
-        let wanted = parseTitle(target.title, artist: target.artist)
         let got = parseTitle(candidate.title, artist: candidate.artist)
-        guard !wanted.core.isEmpty, !got.core.isEmpty, wanted.core == got.core else { return nil }
-        // Both directions: the album cut must not land on the live take, nor the reverse.
-        guard wanted.versions == got.versions else { return nil }
+        guard !got.core.isEmpty else { return nil }
 
-        let creditedArtist = artistScore(target.artist, candidate.artist)
+        var titleVariants = [parseTitle(target.title, artist: target.artist)]
+        if let altTitle = target.alternateTitle, altTitle.nonBlank != nil {
+            titleVariants.append(parseTitle(altTitle, artist: target.alternateArtist ?? target.artist))
+        }
+        // Match against either the localized display title or the canonical English title.
+        guard let wanted = titleVariants.first(where: { !$0.core.isEmpty && $0.core == got.core && $0.versions == got.versions }) else {
+            return nil
+        }
+
+        let creditedArtist = bestArtistScore(target, candidate.artist)
         // A music video may carry a long visual intro. That drift is credible only when the row
         // names the same artist; duration must never make an unrelated artist into the song.
         guard let duration = durationScore(
@@ -197,6 +272,19 @@ public enum TrackMatcher {
         guard let explicit = explicitScore(target.isExplicit, candidate.isExplicit) else { return nil }
         return base + artist + duration + albumScore(target.album, candidate.albumName) + explicit
             + contextScore(wanted, got)
+    }
+
+    /// Best artist score across both the display artist and any canonical (`hl=en`) alternate artist.
+    private static func bestArtistScore(_ target: Target, _ got: String) -> Int? {
+        let primary = artistScore(target.artist, got)
+        guard let alt = target.alternateArtist, alt.nonBlank != nil else { return primary }
+        let alternate = artistScore(alt, got)
+        switch (primary, alternate) {
+        case (let a?, let b?): return max(a, b)
+        case (let a?, nil): return a
+        case (nil, let b?): return b
+        case (nil, nil): return nil
+        }
     }
 
     /// Whether otherwise valid rows describe more than one release while the requested track gives
@@ -504,10 +592,10 @@ public enum TrackMatcher {
     )
     private static let dash = Pattern(#"\s+[-–—|]+\s+"#, fallback: #"\s+-\s+"#)
     private static let featuring = Pattern(#"\b(feat|ft|featuring|with)\b.*"#, fallback: #"\bfeat\b.*"#)
-    /// Multi-word & CJK YouTube MV / lyric-video labels stripped from titles and bracketed asides
-    /// so addon matching always queries the clean track title.
+    /// Multi-word & CJK YouTube MV / lyric-video / movie-drama theme-song labels stripped from
+    /// titles and bracketed asides so addon matching always queries the clean track title.
     private static let mvNoise = Pattern(
-        #"(?:\bofficial\s+(?:music\s+video|lyrics?\s+video|m/?v|video|audio|visualizer)(?:\s+version)?\b|\b(?:music\s+video|lyrics?\s+video|m/v)\b|官方\s*(?:完整版\s*(?:m/?v)?|音樂錄影帶|音乐录影带|高畫質\s*(?:m/?v)?|高清\s*(?:m/?v)?|歌詞版|歌词版|音訊|音频|中字|試聽|试听|m/?v|版)|完整版\s*m/?v|動態歌詞版?|动态歌词版?|歌詞版|歌词版|純享版|纯享版|高畫質版?|高清版?|中文字幕|中日字幕|中韓字幕|韓中字幕|繁中歌詞|字幕版|無損音質|无损音质|高音質|高音质)"#,
+        #"(?:\bofficial\s+(?:music\s+video|lyrics?\s+video|m/?v|video|audio|visualizer)(?:\s+version)?\b|\b(?:music\s+video|lyrics?\s+video|m/v)\b|\bfrom\s+the\s+(?:motion\s+picture|film|movie|netflix\s+series|original\s+series)[^()\[\]]*|\boriginal\s+motion\s+picture\s+soundtrack\b|《[^》]*》\s*(?:電影|电影|電視劇|电视剧|偶像劇|偶像剧|動畫|动画|影集|劇集|剧集|網路劇|网剧|遊戲|游戏)?\s*(?:中文|華語|华语|國語|国语|全球|官方|電影|电影)?\s*(?:主題曲|主题曲|片尾曲|片頭曲|片头曲|插曲|宣傳曲|宣传曲|推廣曲|推广曲|印象曲|概念曲|原聲帶|原声带)?|(?:電影|电影|電視劇|电视剧|偶像劇|偶像剧|動畫|动画|影集|遊戲|游戏)\s*(?:中文|華語|华语|官方)?\s*(?:主題曲|主题曲|片尾曲|片頭曲|片头曲|插曲|宣傳曲|宣传曲|推廣曲|推广曲|印象曲|原聲帶|原声带)|官方\s*(?:完整版\s*(?:m/?v)?|音樂錄影帶|音乐录影带|高畫質\s*(?:m/?v)?|高清\s*(?:m/?v)?|歌詞版|歌词版|音訊|音频|中字|試聽|试听|m/?v|版)|完整版\s*m/?v|動態歌詞版?|动态歌词版?|歌詞版|歌词版|純享版|纯享版|高畫質版?|高清版?|中文字幕|中日字幕|中韓字幕|韓中字幕|繁中歌詞|字幕版|無損音質|无损音质|高音質|高音质)"#,
         caseInsensitive: true,
         fallback: #"\bofficial\s+(?:music\s+video|mv|video|audio)\b"#
     )
@@ -564,6 +652,7 @@ public enum TrackMatcher {
         "song", "songs", "video", "audio", "lyrics", "lyric", "lyrical", "visualizer",
         "official", "full", "hd", "hq", "4k", "mp3", "mv", "pv", "ost", "soundtrack",
         "官方", "完整版", "高画质", "高清", "动态歌词", "歌词版", "纯享版", "字幕版", "无损", "高音质",
+        "主题曲", "片尾曲", "片头曲", "插曲", "宣传曲", "推广曲", "中文主题曲", "电影主题曲",
     ]
 
     /// Dropped from the core so "Jack and Jill" and "Jack & Jill" are one title.

@@ -2,6 +2,21 @@ import Foundation
 
 // Ports data/model/Models.kt (Song and its helpers).
 
+/// Canonical (original / English `hl=en`) metadata for a YouTube Music track, used alongside
+/// localized (`hl=zh-TW`) display metadata so lossless addons and international lyrics databases
+/// match tracks even when the UI displays translated artist or movie-subtitle names.
+public struct CanonicalTrackInfo: Codable, Hashable, Sendable {
+    public var title: String
+    public var artist: String
+    public var durationSeconds: Int?
+
+    public init(title: String, artist: String, durationSeconds: Int? = nil) {
+        self.title = title
+        self.artist = artist
+        self.durationSeconds = durationSeconds
+    }
+}
+
 /// Tier of an item in the playback queue.
 ///
 /// Raw values are the Android enum names, so persisted queues and backups read the same on both.

@@ -99,11 +99,13 @@ final class AppModel {
     @ObservationIgnored let palettes: ArtworkPaletteCache
     @ObservationIgnored let launch: AppLaunchOptions
 
-    /// Lyrics from the sixteen providers, with InnerTube's signed-in client behind the two YouTube ones.
+    /// Lyrics from the providers (word-synced priority + NetEase YRC), with InnerTube's signed-in
+    /// client behind the two YouTube ones and canonical `hl=en` metadata fallback for translated names.
     @ObservationIgnored private(set) lazy var lyrics = LyricsRepository(
         session: BitChordHTTP.session,
         innerTube: InnerTubeLyricsClient(client: innerTube),
-        store: launch.integratesWithSystem && !launch.isUITest ? .standard : nil
+        store: launch.integratesWithSystem && !launch.isUITest ? .standard : nil,
+        canonicalMetadata: { [innerTube] videoId in await innerTube.canonicalMetadata(for: videoId) }
     )
 
     /// The playing track's lyrics, looked up as the track changes and shared by everything that
@@ -275,7 +277,8 @@ final class AppModel {
         sourceRegistry = SourceRegistry(environment: .live(
             settings: settings,
             youTubeSearch: InnerTubeSongSearch(repository: repository),
-            youTubeStreams: youTubeStreams
+            youTubeStreams: youTubeStreams,
+            canonicalMetadata: { [innerTube] videoId in await innerTube.canonicalMetadata(for: videoId) }
         ))
         sourceResolver = SourceResolver(registry: sourceRegistry)
 
@@ -441,6 +444,18 @@ final class AppModel {
     func start() {
         guard !started else { return }
         started = true
+        if launch.integratesWithSystem, !launch.isUITest {
+            let unlockKey = "bilingual_upgrade_and_lyrics_reset_v1"
+            if !UserDefaults.standard.bool(forKey: unlockKey) {
+                UserDefaults.standard.set(true, forKey: unlockKey)
+                // Clear stale session refusal/pin locks and re-enable syllable-sync priority so
+                // tracks that previously failed under localized artist names upgrade cleanly now.
+                StreamChoice.shared.forgetLastSession()
+                settings.prioritizeSyllableSync = true
+                // Apply updated word-synced-first default order (including NetEase YRC) once.
+                settings.lyricsSourceOrder = LyricsSource.allCases
+            }
+        }
         Self.atmosSetting.value = settings.dolbyAtmos
         trackers.append(ChangeTracker.track({ [settings] in settings.dolbyAtmos }) { on in Self.atmosSetting.value = on })
         if let audioCache { _ = audioCache.followLimit(of: settings) }

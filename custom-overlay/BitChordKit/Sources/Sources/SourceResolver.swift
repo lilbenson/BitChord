@@ -349,7 +349,8 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         guard target.title.nonBlank != nil, !target.isVideo else { return nil }
         let active = registry.activeForPlayback(request)
         guard let youtube = active.first(where: { $0.kind == .youtube }) else { return nil }
-        guard let (source, stream) = try await bestAcross(Self.rankedAbove(youtube.configId, active), target, request.tier, provesFirstBytes: true) else {
+        let enriched = await enrichedTarget(target)
+        guard let (source, stream) = try await bestAcross(Self.rankedAbove(youtube.configId, active), enriched, request.tier, provesFirstBytes: true) else {
             return nil
         }
         SourcesLog.d("substituted: '\(target.title)' served by \(source.displayName) over YouTube at \(stream.format.summary)"
@@ -402,9 +403,10 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         guard target.title.nonBlank != nil, target.durationSec != nil, !target.isVideo else { return nil }
         let active = registry.activeForPlayback(request)
         guard let youtube = active.first(where: { $0.kind == .youtube }) else { return nil }
+        let enriched = await enrichedTarget(target)
         let candidates = Self.rankedAbove(youtube.configId, active).filter { $0.configId != servedBy }
         guard let (source, chosen) = try await bestAcross(
-            candidates, target, request.tier,
+            candidates, enriched, request.tier,
             waitForAll: true, strictLength: true, requireSharedArtist: true, provesFirstBytes: true,
             patience: Self.upgradePatience, firstBytesTimeout: Self.upgradeFirstBytesTimeout,
             accept: { candidate, stream in
@@ -437,6 +439,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     /// a download isn't budgeted by the streaming ceiling.
     public func forDownload(_ target: TrackMatcher.Target, request: StreamRequest = .download(.lossless)) async throws -> ResolvedStream? {
         guard target.title.nonBlank != nil else { return nil }
+        let target = await enrichedTarget(target)
         let wantsLossless: Bool
         switch request.tier {
         case .lossless: wantsLossless = true
@@ -608,6 +611,28 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         }
     }
 
+    /// Enriches a localized (`hl=zh-TW`) target with its canonical (`hl=en`) title and artist via
+    /// the injected `canonicalMetadata` lookup (cached by `videoId`, bounded to 2.5 s so it never
+    /// stalls playback).
+    private func enrichedTarget(_ target: TrackMatcher.Target, force: Bool = false) async -> TrackMatcher.Target {
+        guard target.alternateArtist == nil,
+              let lookup = environment.canonicalMetadata,
+              let videoId = target.videoId?.nonBlank,
+              SourceRegistry.parseTrackKey(videoId) == nil,
+              force || target.hasNonASCIIMetadata else {
+            return target
+        }
+        let found = (try? await withTimeout(Self.canonicalMetadataTimeout) {
+            await lookup(videoId)
+        }) ?? nil
+        guard let canonical = found else { return target }
+        let enriched = target.withCanonical(canonical)
+        if enriched.alternateArtist != nil || enriched.alternateTitle != nil {
+            SourcesLog.d("canonical metadata for '\(target.title)' by '\(target.artist)' → '\(canonical.title)' by '\(canonical.artist)'")
+        }
+        return enriched
+    }
+
     /// Searches `source` for `target` and streams it if an answer really is that recording.
     ///
     /// Each matcher query is tried in turn: the first failing is usually the catalogue disagreeing
@@ -624,34 +649,64 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     ) async throws -> ResolvedStream? {
         let atmos: Bool
         if let atmosWanted { atmos = atmosWanted } else { atmos = await environment.atmosWanted() }
-        for query in TrackMatcher.queries(target) {
-            guard let candidates = try await attempt(source, {
-                try await source.search(query, limit: Self.matchCandidates, waitForAll: waitForAll, tier: tier, target: target)
-            }) else { return nil }
-            var matches = TrackMatcher.ranked(candidates, target)
-            if requireSharedArtist {
-                matches = matches.filter { TrackMatcher.sharesArtist(target.artist, $0.artist) }
-            }
-            // JioSaavn can hold different audio under one title and artist on different releases.
-            // With no album on the requested track there is no honest way to choose; a unique
-            // fullest credit may, otherwise this source is a miss and the known-correct fallback
-            // stands.
-            if source.kind == .jioSaavn, TrackMatcher.hasConflictingAlbums(matches, target) {
-                guard let canonical = TrackMatcher.uniquelyMostCreditedCloseMatch(matches, target) else {
-                    SourcesLog.w("\(source.displayName) returned conflicting albums for '\(target.title)'; refusing to guess")
-                    continue
+        var triedQueries: [String] = []
+        func runQueries(for currentTarget: TrackMatcher.Target) async throws -> ResolvedStream? {
+            for query in TrackMatcher.queries(currentTarget) {
+                if triedQueries.contains(where: { $0.caseInsensitiveCompare(query) == .orderedSame }) { continue }
+                triedQueries.append(query)
+                // Hand addons the best matching title/artist hint (canonical English when the query
+                // targets canonical metadata, else localized display metadata).
+                let queryHint: TrackMatcher.Target
+                if let altTitle = currentTarget.alternateTitle ?? Optional(currentTarget.title),
+                   let altArtist = currentTarget.alternateArtist,
+                   query.lowercased().contains(altArtist.lowercased().split(separator: " ").first.map(String.init) ?? "") {
+                    queryHint = TrackMatcher.Target(
+                        altTitle, altArtist, durationSec: currentTarget.durationSec,
+                        album: currentTarget.album, isExplicit: currentTarget.isExplicit,
+                        isVideo: currentTarget.isVideo, videoId: currentTarget.videoId
+                    )
+                } else {
+                    queryHint = currentTarget
                 }
-                SourcesLog.d("\(source.displayName) resolved conflicting albums for '\(target.title)' using the uniquely fullest credit: '\(canonical.artist)'")
-                matches = [canonical]
+                guard let candidates = try await attempt(source, {
+                    try await source.search(query, limit: Self.matchCandidates, waitForAll: waitForAll, tier: tier, target: queryHint)
+                }) else { return nil }
+                var matches = TrackMatcher.ranked(candidates, currentTarget)
+                if requireSharedArtist {
+                    matches = matches.filter { TrackMatcher.sharesArtist(currentTarget, $0.artist) }
+                }
+                // JioSaavn can hold different audio under one title and artist on different releases.
+                // With no album on the requested track there is no honest way to choose; a unique
+                // fullest credit may, otherwise this source is a miss and the known-correct fallback
+                // stands.
+                if source.kind == .jioSaavn, TrackMatcher.hasConflictingAlbums(matches, currentTarget) {
+                    guard let canonical = TrackMatcher.uniquelyMostCreditedCloseMatch(matches, currentTarget) else {
+                        SourcesLog.w("\(source.displayName) returned conflicting albums for '\(currentTarget.title)'; refusing to guess")
+                        continue
+                    }
+                    SourcesLog.d("\(source.displayName) resolved conflicting albums for '\(currentTarget.title)' using the uniquely fullest credit: '\(canonical.artist)'")
+                    matches = [canonical]
+                }
+                // Standing in for one specific recording: the same length to the second or so.
+                if strictLength {
+                    matches = matches.filter { TrackMatcher.withinSeconds($0, currentTarget, Self.upgradeDriftSec) }
+                } else if !currentTarget.isVideo {
+                    matches = matches.filter { Self.mayStartSongRow($0, currentTarget, from: source) }
+                }
+                if matches.isEmpty { continue }
+                return try await streamBest(source, matches, currentTarget, tier, atmosWanted: atmos)
             }
-            // Standing in for one specific recording: the same length to the second or so.
-            if strictLength {
-                matches = matches.filter { TrackMatcher.withinSeconds($0, target, Self.upgradeDriftSec) }
-            } else if !target.isVideo {
-                matches = matches.filter { Self.mayStartSongRow($0, target, from: source) }
+            return nil
+        }
+
+        if let found = try await runQueries(for: target) { return found }
+        // If first pass missed and canonical metadata was not yet fetched (e.g. ASCII title with
+        // differently formatted artist), try a one-time canonical `hl=en` fallback.
+        if target.alternateArtist == nil, target.videoId != nil, environment.canonicalMetadata != nil {
+            let fallbackTarget = await enrichedTarget(target, force: true)
+            if fallbackTarget.alternateArtist != nil || fallbackTarget.alternateTitle != nil {
+                return try await runQueries(for: fallbackTarget)
             }
-            if matches.isEmpty { continue }
-            return try await streamBest(source, matches, target, tier, atmosWanted: atmos)
         }
         return nil
     }
@@ -894,4 +949,6 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     static let substituteTimeout: TimeInterval = 25
     /// Android `Downloads.SOURCE_LOOKUP_MS`.
     static let downloadLookupTimeout: TimeInterval = 60
+    /// Short cap on the lightweight `hl=en` canonical metadata lookup so it never stalls playback.
+    static let canonicalMetadataTimeout: TimeInterval = 2.5
 }

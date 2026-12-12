@@ -68,6 +68,13 @@ public actor InnerTubeClient {
     /// share one fetch (Android's scope mutex).
     private var scopeFetch: (cookie: String, task: Task<InnerTubeSessionScope?, Never>)?
 
+    /// Cached canonical (`hl=en`) metadata keyed by YouTube `videoId`, shared by lossless source
+    /// resolution and lyrics lookup so translated (`hl=zh-TW`) artist names never block matching.
+    private var canonicalCache: [String: CanonicalTrackInfo?] = [:]
+    private var canonicalOrder: [String] = []
+    private var canonicalInFlight: [String: Task<CanonicalTrackInfo?, Never>] = [:]
+    private static let canonicalCacheLimit = 200
+
     /// - Parameters:
     ///   - session: the HTTP session (tests pass a `URLProtocolStub` session).
     ///   - language: the `hl` to ask in; defaults to the app's language.
@@ -515,12 +522,108 @@ public actor InnerTubeClient {
         return response
     }
 
+    /// Fetches and caches the canonical (`hl=en`, `gl=US`) title and artist for a YouTube `videoId`,
+    /// stripping YouTube's auto-generated `" - Topic"` channel suffix. Shared by lossless source
+    /// matching and lyrics lookup so localized (`hl=zh-TW`) artist names like "麥可傑克森" or "周興哲"
+    /// resolve to "Michael Jackson" / "Eric Chou".
+    public func canonicalMetadata(for videoId: String) async -> CanonicalTrackInfo? {
+        let trimmed = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("src:") else { return nil }
+        if let cached = canonicalCache[trimmed] {
+            return cached
+        }
+        if let running = canonicalInFlight[trimmed] {
+            return await running.value
+        }
+        let task = Task<CanonicalTrackInfo?, Never> { [weak self] in
+            guard let self else { return nil }
+            return await self.fetchCanonicalMetadata(videoId: trimmed)
+        }
+        canonicalInFlight[trimmed] = task
+        let result = await task.value
+        if canonicalInFlight[trimmed] == task { canonicalInFlight[trimmed] = nil }
+        // Cache successful hits (and avoid permanently caching transient network errors as nil).
+        if let result {
+            canonicalCache[trimmed] = result
+            canonicalOrder.removeAll { $0 == trimmed }
+            canonicalOrder.append(trimmed)
+            while canonicalOrder.count > Self.canonicalCacheLimit {
+                let oldest = canonicalOrder.removeFirst()
+                canonicalCache.removeValue(forKey: oldest)
+            }
+        }
+        return result
+    }
+
+    private func fetchCanonicalMetadata(videoId: String) async -> CanonicalTrackInfo? {
+        // 1. Lightweight anonymous `player` call in `hl=en` / `gl=US`: returns `videoDetails.title`
+        //    and `videoDetails.author` (often "Michael Jackson - Topic" or "Eric Chou").
+        if let playerResponse = try? await postMusicAnonymous(
+            "player",
+            languageOverride: "en",
+            regionOverride: "US",
+            body: InnerTubeJSONObject([
+                "videoId": .string(videoId),
+                "contentCheckOk": true,
+                "racyCheckOk": true,
+            ])
+        ), let details = playerResponse.o("videoDetails") {
+            let rawTitle = (details.s("title") ?? "").trimmedText
+            let rawAuthor = Self.stripTopicSuffix(details.s("author") ?? "")
+            let length = details.s("lengthSeconds").flatMap(Int.init)
+            if !rawTitle.isBlankText, !rawAuthor.isBlankText {
+                return CanonicalTrackInfo(title: rawTitle, artist: rawAuthor, durationSeconds: length)
+            }
+        }
+        // 2. Fallback: anonymous `next` call in `hl=en` / `gl=US` to read the watch-panel track row.
+        if let nextResponse = try? await postMusicAnonymous(
+            "next",
+            languageOverride: "en",
+            regionOverride: "US",
+            body: InnerTubeJSONObject([
+                "videoId": .string(videoId),
+                "isAudioOnly": true,
+            ])
+        ) {
+            let tracks = InnerTubeParser.parseWatchQueue(nextResponse)
+            if let match = tracks.first(where: { $0.videoId == videoId }) ?? tracks.first {
+                let rawTitle = match.title.trimmedText
+                let rawAuthor = Self.stripTopicSuffix(match.artist)
+                if !rawTitle.isBlankText, !rawAuthor.isBlankText {
+                    return CanonicalTrackInfo(
+                        title: rawTitle,
+                        artist: rawAuthor,
+                        durationSeconds: match.durationMillis > 0 ? match.durationMillis / 1_000 : nil
+                    )
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func stripTopicSuffix(_ author: String) -> String {
+        var value = author.trimmedText
+        for suffix in [" - Topic", " – Topic", " — Topic", " - 主題", " - 主题", "VEVO"] {
+            if value.count > suffix.count, value.lowercased().hasSuffix(suffix.lowercased()) {
+                let trimmed = String(value.dropLast(suffix.count)).trimmedText
+                if !trimmed.isBlankText { value = trimmed }
+            }
+        }
+        return value
+    }
+
     /// Like ``postMusic(_:query:body:)`` but deliberately without the session, so YouTube Music does
     /// not record the call against any account — for typeahead lookups whose intermediate keystrokes
-    /// must stay anonymous.
-    func postMusicAnonymous(_ endpoint: String, body extras: InnerTubeJSONObject) async throws -> InnerTubeJSON {
+    /// must stay anonymous, and for canonical `hl=en` metadata lookups.
+    func postMusicAnonymous(
+        _ endpoint: String,
+        languageOverride: String? = nil,
+        regionOverride: String? = nil,
+        body extras: InnerTubeJSONObject
+    ) async throws -> InnerTubeJSON {
         let clientVersion = webRemixVersion
-        let language = languageProvider()
+        let language = languageOverride ?? languageProvider()
+        let region = regionOverride ?? InnerTubeLocale.currentRegion(for: language)
         return try await withRetry { () async throws -> InnerTubeJSON in
             var components = URLComponents(string: "\(Self.musicBase)/\(endpoint)")!
             components.queryItems = [URLQueryItem(name: "prettyPrint", value: "false"), URLQueryItem(name: "hl", value: language)]
@@ -536,7 +639,13 @@ public actor InnerTubeClient {
             request.setValue(clientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
             if let visitorData { request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id") }
             // No Cookie / Authorization headers, and no onBehalfOfUser — no account context.
-            request.httpBody = requestBody(clientVersion: clientVersion, language: language, onBehalfOfUser: nil, extras: extras).serialized()
+            request.httpBody = requestBody(
+                clientVersion: clientVersion,
+                language: language,
+                regionOverride: region,
+                onBehalfOfUser: nil,
+                extras: extras
+            ).serialized()
             return try Self.jsonObject(from: try await send(request, label: endpoint).0, label: endpoint)
         }
     }
@@ -544,6 +653,7 @@ public actor InnerTubeClient {
     private func requestBody(
         clientVersion: String,
         language: String,
+        regionOverride: String? = nil,
         onBehalfOfUser: String?,
         extras: InnerTubeJSONObject
     ) -> InnerTubeJSON {
@@ -551,7 +661,7 @@ public actor InnerTubeClient {
             "clientName": "WEB_REMIX",
             "clientVersion": .string(clientVersion),
             "hl": .string(language),
-            "gl": .string(InnerTubeLocale.currentRegion(for: language)),
+            "gl": .string(regionOverride ?? InnerTubeLocale.currentRegion(for: language)),
         ])
         if let visitorData { client["visitorData"] = .string(visitorData) }
         var user = InnerTubeJSONObject(["lockedSafetyMode": false])

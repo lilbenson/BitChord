@@ -58,11 +58,21 @@ final class SourceUpgradeSearch: QualityUpgradeSearching, @unchecked Sendable {
     private let resolver: SourceResolver
     private let registry: SourceRegistry
     private let request: @Sendable () -> StreamRequest
+    private let videoIdLock = NSLock()
+    private var videoIds: [String: String] = [:]
 
     init(resolver: SourceResolver, registry: SourceRegistry, request: @escaping @Sendable () -> StreamRequest) {
         self.resolver = resolver
         self.registry = registry
         self.request = request
+    }
+
+    func noteVideoId(_ videoId: String, title: String, artist: String) {
+        let key = "\(title)\u{1F}\(artist)"
+        videoIdLock.withLock {
+            if videoIds.count > 64 { videoIds.removeAll() }
+            videoIds[key] = videoId
+        }
     }
 
     func clearCompletedAnswers() async {
@@ -83,8 +93,17 @@ final class SourceUpgradeSearch: QualityUpgradeSearching, @unchecked Sendable {
         excluding servedBy: String?,
         isWorthSwapping: @escaping @Sendable (ResolvedStream) -> Bool
     ) async throws -> ResolvedStream? {
-        let matcherTarget = TrackMatcher.Target(target.title, target.artist, durationSec: target.durationSec, album: target.album,
-                                                isExplicit: target.isExplicit, isVideo: target.isVideo)
+        let key = "\(target.title)\u{1F}\(target.artist)"
+        let videoId = videoIdLock.withLock { videoIds[key] }
+        let matcherTarget = TrackMatcher.Target(
+            target.title,
+            target.artist,
+            durationSec: target.durationSec,
+            album: target.album,
+            isExplicit: target.isExplicit,
+            isVideo: target.isVideo,
+            videoId: videoId
+        )
         guard let found = try await resolver.upgradeFor(matcherTarget, playing: format, servedBy: servedBy, request: request()) else { return nil }
         return isWorthSwapping(found) ? found : nil
     }
@@ -551,6 +570,7 @@ final class QualityUpgradeController {
             return
         }
         let searched = ContinuousClock.now
+        search?.noteVideoId(song.videoId, title: song.title, artist: song.artist)
         // A copy shelved on an earlier visit is proved again (mostly from disk) instead of searched for.
         var found = upgrade.shelved(song.videoId)
         if found == nil { found = await upgrade.lookAgain(song.videoId, playingDurationSec: playingSeconds.map { Int($0.rounded()) }) }

@@ -400,7 +400,7 @@ public final class AppSettings {
 
     /// Off: the highest-priority source to answer at all wins. On: a line-synced answer is held as
     /// a fallback while the rest are checked for a word-synced one.
-    public var prioritizeSyllableSync: Bool = false {
+    public var prioritizeSyllableSync: Bool = true {
         didSet { write(.prioritizeSyllableSync, prioritizeSyllableSync) }
     }
 
@@ -738,7 +738,7 @@ public final class AppSettings {
     public func resetLyricsSourceSettings() {
         lyricsSources = Set(LyricsSource.allCases)
         lyricsSourceOrder = LyricsSource.allCases
-        prioritizeSyllableSync = false
+        prioritizeSyllableSync = true
     }
 
     public func detailSongSort(for browseId: String) -> SongSort {
@@ -947,7 +947,7 @@ public final class AppSettings {
         translationLanguage = readString(.translationLanguage) ?? ""
         lyricsSources = readLyricsSources()
         lyricsSourceOrder = Self.completedOrder(Self.parseNames(readString(.lyricsSourceOrder)))
-        prioritizeSyllableSync = readBool(.prioritizeSyllableSync, default: false)
+        prioritizeSyllableSync = readBool(.prioritizeSyllableSync, default: true)
         paxSenixApiKey = readCredential(.paxSenixApiKey)
 
         replayGenres = readBool(.replayGenres, default: true)
