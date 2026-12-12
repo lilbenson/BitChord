@@ -170,7 +170,7 @@ final class TrackMatcherTests: XCTestCase {
         XCTAssertEqual(target.isExplicit, true)
     }
 
-    func testExplicitYouTubeTrackCannotMatchTheCensoredEdition() {
+    func testExplicitYouTubeTrackPrefersUncensoredAndFallsBackToCleanOnlyWhenNeeded() {
         let target = TrackMatcher.Target("Starboy", "The Weeknd", durationSec: 230, album: "Starboy", isExplicit: true)
         var clean = song("Starboy", "The Weeknd", "3:50")
         clean.albumName = "Starboy"
@@ -179,7 +179,45 @@ final class TrackMatcherTests: XCTestCase {
         uncensored.videoId = "uncensored"
         uncensored.isExplicit = true
         XCTAssertEqual(TrackMatcher.best([clean, uncensored], target), uncensored)
-        XCTAssertNil(TrackMatcher.score(clean, target))
+        // Graceful fallback to Clean FLAC when no Explicit edition exists.
+        XCTAssertNotNil(TrackMatcher.score(clean, target))
+    }
+
+    func testCleanAlbumOrTitlePrefersCleanEditionAndUnmarkedFollowsSettingsPreference() {
+        var clean = song("Starboy", "The Weeknd", "3:50")
+        clean.videoId = "clean"
+        clean.albumName = "Starboy"
+        clean.isExplicit = false
+        var explicit = song("Starboy", "The Weeknd", "3:50")
+        explicit.videoId = "explicit"
+        explicit.albumName = "Starboy"
+        explicit.isExplicit = true
+
+        // Clean album (`isExplicit: false`) or `(Clean)` title prefers Clean FLAC.
+        let cleanAlbumTarget = TrackMatcher.Target("Starboy", "The Weeknd", durationSec: 230, album: "Starboy", isExplicit: false)
+        XCTAssertEqual(TrackMatcher.best([explicit, clean], cleanAlbumTarget), clean)
+
+        let cleanTitleTarget = TrackMatcher.Target("Starboy (Clean)", "The Weeknd", durationSec: 230)
+        XCTAssertEqual(TrackMatcher.best([explicit, clean], cleanTitleTarget), clean)
+
+        // Unmarked search row (`isExplicit: nil`) follows Settings -> Audio Quality preference.
+        let explicitPrefTarget = TrackMatcher.Target("Starboy", "The Weeknd", durationSec: 230, editionPreference: .explicitFirst)
+        XCTAssertEqual(TrackMatcher.best([clean, explicit], explicitPrefTarget), explicit)
+
+        let cleanPrefTarget = TrackMatcher.Target("Starboy", "The Weeknd", durationSec: 230, editionPreference: .cleanFirst)
+        XCTAssertEqual(TrackMatcher.best([explicit, clean], cleanPrefTarget), clean)
+    }
+
+    func testStudioMatchAllows3Point5SecondDurationTolerance() {
+        let youtubeAudio = TrackMatcher.Target("Example Song", "Example Artist", durationSec: 202) // 3:22
+        let losslessMaster = song("Example Song", "Example Artist", "3:20") // 200 s (2 s diff)
+        let losslessMaster3s = song("Example Song", "Example Artist", "3:19") // 199 s (3 s diff)
+        XCTAssertTrue(TrackMatcher.isStandardStudioMatch(losslessMaster, youtubeAudio))
+        XCTAssertTrue(TrackMatcher.withinSeconds(losslessMaster, youtubeAudio, 3.5))
+        XCTAssertTrue(TrackMatcher.withinSeconds(losslessMaster3s, youtubeAudio, 3.5))
+        XCTAssertTrue(SourceResolver.sameRecordingAs(200, 202))
+        XCTAssertTrue(SourceResolver.sameRecordingAs(199, 202))
+        XCTAssertFalse(SourceResolver.sameRecordingAs(198, 202))
     }
 
     func testUnknownYouTubeExplicitStateDoesNotRejectTheCreditedJioSaavnTrack() {

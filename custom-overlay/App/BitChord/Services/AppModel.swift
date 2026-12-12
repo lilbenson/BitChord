@@ -579,6 +579,23 @@ final class AppModel {
         languageRevision += 1
     }
 
+    /// Clears remembered `StreamChoice` pins, in-flight quality upgrades, addon search results,
+    /// and cached addon FLAC renditions after switching the Explicit / Clean lossless edition
+    /// preference so replaying a track immediately fetches the newly preferred FLAC edition.
+    func invalidateLosslessEditionCache() {
+        StreamChoice.shared.forgetLastSession()
+        qualityUpgrades.upgrade.forgetLastSession()
+        sourceResolver.clearStillLooking()
+        player.sources.invalidateReadAhead()
+        let registry = sourceRegistry
+        let cache = audioCache
+        Task {
+            await registry.clearCompletedTrackCalls()
+            await cache?.dropAddonRenditions()
+        }
+        player.refreshPrefetch()
+    }
+
     // MARK: - Links
 
     /// A URL opened into the app (`onOpenURL`, a Universal Link, the Share Extension).

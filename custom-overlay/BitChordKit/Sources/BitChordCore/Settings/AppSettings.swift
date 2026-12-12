@@ -74,6 +74,12 @@ public final class AppSettings {
         didSet { write(.audioQualityCellular, audioQualityCellular.rawValue) }
     }
 
+    /// Default lossless FLAC edition preference (Explicit vs Clean) when the playing track does not
+    /// carry an explicit `[E]` badge or Clean edition marker.
+    public var losslessEditionPreference: LosslessEditionPreference = .explicitFirst {
+        didSet { write(.losslessEditionPreference, losslessEditionPreference.rawValue) }
+    }
+
     /// Allowed duration difference, in seconds, when replacing a playing stream with a source's.
     public var upgradeLengthSlackSeconds: Int = AppSettings.defaultUpgradeLengthSlackSeconds {
         didSet {
@@ -887,6 +893,7 @@ public final class AppSettings {
         migrateSingleQuality()
         audioQualityWifi = readEnum(.audioQualityWifi, default: .lossless)
         audioQualityCellular = readEnum(.audioQualityCellular, default: .lossless)
+        losslessEditionPreference = readEnum(.losslessEditionPreference, default: .explicitFirst)
         upgradeLengthSlackSeconds = readInt(.upgradeLengthSlackSeconds, default: Self.defaultUpgradeLengthSlackSeconds)
         migrateDownloadQuality()
         downloadQuality = readEnum(.downloadQuality, default: .lossless)

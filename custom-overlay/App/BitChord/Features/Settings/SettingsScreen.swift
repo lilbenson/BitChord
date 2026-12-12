@@ -27,6 +27,7 @@ struct SettingsScreen: View {
     @State private var pickingDownloadQuality = false
     @State private var pickingAutomixPerformance = false
     @State private var pickingDirectSourceStream = false
+    @State private var pickingLosslessEdition = false
     @State private var pickingLanguage = false
     @State private var openingSpotifyCanvas = false
     // What the last export or import did, shown on the row that did it rather than as a toast: a
@@ -75,6 +76,7 @@ struct SettingsScreen: View {
         .sheet(isPresented: $pickingDownloadQuality) { downloadQualitySheet }
         .sheet(isPresented: $pickingAutomixPerformance) { automixPerformanceSheet }
         .sheet(isPresented: $pickingDirectSourceStream) { directSourceStreamSheet }
+        .sheet(isPresented: $pickingLosslessEdition) { losslessEditionSheet }
         .sheet(isPresented: $pickingLanguage) {
             AppLanguagePicker(selected: AppLanguage.current()) { language in
                 app.setLanguage(language.code)
@@ -171,6 +173,10 @@ struct SettingsScreen: View {
             SettingsRow(symbol: "arrow.triangle.branch", title: L10n.directSourceStream,
                         subtitle: L10n.directSourceStreamSubtitle,
                         value: settings.directSourceStream.settingsLabel) { pickingDirectSourceStream = true }
+        case .losslessEditionPreference:
+            SettingsRow(symbol: "e.square.fill", title: L10n.losslessEditionPreference,
+                        subtitle: L10n.losslessEditionPreferenceSubtitle,
+                        value: settings.losslessEditionPreference.settingsLabel) { pickingLosslessEdition = true }
 
         case .downloadQuality:
             SettingsRow(symbol: "arrow.down.circle", title: L10n.downloadQuality,
@@ -431,6 +437,22 @@ struct SettingsScreen: View {
         ) { settings.directSourceStream = $0 }
     }
 
+    private var losslessEditionSheet: some View {
+        SettingsChoiceSheet(
+            symbol: "e.square.fill",
+            title: L10n.losslessEditionPreference,
+            subtitle: L10n.losslessEditionPreferenceSubtitle,
+            options: LosslessEditionPreference.allCases.map {
+                SettingsChoice(value: $0, label: $0.settingsLabel, detail: $0.settingsDetail)
+            },
+            selected: settings.losslessEditionPreference
+        ) { chosen in
+            guard chosen != settings.losslessEditionPreference else { return }
+            settings.losslessEditionPreference = chosen
+            app.invalidateLosslessEditionCache()
+        }
+    }
+
     private var automixPerformanceSheet: some View {
         SettingsChoiceSheet(
             symbol: "slider.horizontal.3",
@@ -500,6 +522,22 @@ extension DirectSourceStream {
         case .off: return L10n.directSourceStreamOffSubtitle
         case .queueOnly: return L10n.directSourceStreamQueueOnlySubtitle
         case .always: return L10n.directSourceStreamAlwaysSubtitle
+        }
+    }
+}
+
+extension LosslessEditionPreference {
+    var settingsLabel: String {
+        switch self {
+        case .explicitFirst: return L10n.losslessEditionExplicit
+        case .cleanFirst: return L10n.losslessEditionClean
+        }
+    }
+
+    var settingsDetail: String {
+        switch self {
+        case .explicitFirst: return L10n.losslessEditionExplicitSubtitle
+        case .cleanFirst: return L10n.losslessEditionCleanSubtitle
         }
     }
 }

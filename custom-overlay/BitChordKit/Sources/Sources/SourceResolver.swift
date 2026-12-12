@@ -611,10 +611,12 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         }
     }
 
-    /// Enriches a localized (`hl=zh-TW`) target with its canonical (`hl=en`) title and artist via
-    /// the injected `canonicalMetadata` lookup (cached by `videoId`, bounded to 2.5 s so it never
-    /// stalls playback).
+    /// Enriches a target with the listener's current lossless edition preference (Explicit vs Clean)
+    /// and, when localized (`hl=zh-TW`), its canonical (`hl=en`) title and artist via the injected
+    /// `canonicalMetadata` lookup (cached by `videoId`, bounded to 2.5 s so it never stalls playback).
     private func enrichedTarget(_ target: TrackMatcher.Target, force: Bool = false) async -> TrackMatcher.Target {
+        var target = target
+        target.editionPreference = await environment.losslessEditionPreference()
         guard target.alternateArtist == nil,
               let lookup = environment.canonicalMetadata,
               let videoId = target.videoId?.nonBlank,
@@ -654,6 +656,8 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     ) async throws -> ResolvedStream? {
         let atmos: Bool
         if let atmosWanted { atmos = atmosWanted } else { atmos = await environment.atmosWanted() }
+        var target = target
+        target.editionPreference = await environment.losslessEditionPreference()
         var triedQueries: [String] = []
         func runQueries(for currentTarget: TrackMatcher.Target) async throws -> ResolvedStream? {
             for query in TrackMatcher.queries(currentTarget) {
@@ -669,7 +673,8 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                     queryHint = TrackMatcher.Target(
                         altTitle, altArtist, durationSec: currentTarget.durationSec,
                         album: currentTarget.album, isExplicit: currentTarget.isExplicit,
-                        isVideo: currentTarget.isVideo, videoId: currentTarget.videoId
+                        isVideo: currentTarget.isVideo, videoId: currentTarget.videoId,
+                        editionPreference: currentTarget.editionPreference
                     )
                 } else {
                     queryHint = currentTarget
@@ -693,9 +698,16 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                     SourcesLog.d("\(source.displayName) resolved conflicting albums for '\(currentTarget.title)' using the uniquely fullest credit: '\(canonical.artist)'")
                     matches = [canonical]
                 }
-                // Standing in for one specific recording: the same length to the second or so.
+                // Standing in for one specific recording: studio matches allow up to 3.5 s drift
+                // (covering YouTube Official Audio trailing silence), while alternate takes (Live /
+                // Remix / Extended) remain strictly within 2.0 s.
                 if strictLength {
-                    matches = matches.filter { TrackMatcher.withinSeconds($0, currentTarget, Self.upgradeDriftSec) }
+                    matches = matches.filter { candidate in
+                        let limit = TrackMatcher.isStandardStudioMatch(candidate, currentTarget)
+                            ? Self.upgradeDriftSec
+                            : Self.strictVersionUpgradeDriftSec
+                        return TrackMatcher.withinSeconds(candidate, currentTarget, limit)
+                    }
                 } else if !currentTarget.isVideo {
                     matches = matches.filter { Self.mayStartSongRow($0, currentTarget, from: source) }
                 }
@@ -842,14 +854,26 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     public static func preferred(_ matches: [Song], target: TrackMatcher.Target, wantsLossless: Bool, atmosWanted: Bool) -> [Song] {
         let sameLength = matches.filter { TrackMatcher.withinSeconds($0, target, sameRecordingSec) }
         let eligible = sameLength.isEmpty ? matches : sameLength
-        if atmosWanted, let immersive = SourceQuality.immersive {
-            let immersiveFirst = eligible.filter { $0.sourceQuality == immersive } + eligible.filter { $0.sourceQuality != immersive }
-            if immersiveFirst.first?.sourceQuality == immersive { return immersiveFirst }
+        let desired = TrackMatcher.desiredExplicit(for: target)
+        // Order edition-matching rows before unmarked rows, and mismatched rows last as fallback,
+        // while preserving quality hierarchy inside each edition bucket.
+        let matched = eligible.filter { TrackMatcher.effectiveCandidateExplicit($0) == desired.wanted }
+        let unmarked = eligible.filter { TrackMatcher.effectiveCandidateExplicit($0) == nil }
+        let fallback = eligible.filter {
+            guard let got = TrackMatcher.effectiveCandidateExplicit($0) else { return false }
+            return got != desired.wanted
         }
-        guard wantsLossless else { return eligible }
-        return eligible.filter { $0.sourceQuality == SourceQuality.hiResTag }
-            + eligible.filter { $0.sourceQuality == .lossless }
-            + eligible.filter { $0.sourceQuality != SourceQuality.hiResTag && $0.sourceQuality != .lossless }
+        func orderByQuality(_ rows: [Song]) -> [Song] {
+            if atmosWanted, let immersive = SourceQuality.immersive {
+                let immersiveFirst = rows.filter { $0.sourceQuality == immersive } + rows.filter { $0.sourceQuality != immersive }
+                if immersiveFirst.first?.sourceQuality == immersive { return immersiveFirst }
+            }
+            guard wantsLossless else { return rows }
+            return rows.filter { $0.sourceQuality == SourceQuality.hiResTag }
+                + rows.filter { $0.sourceQuality == .lossless }
+                + rows.filter { $0.sourceQuality != SourceQuality.hiResTag && $0.sourceQuality != .lossless }
+        }
+        return orderByQuality(matched) + orderByQuality(unmarked) + orderByQuality(fallback)
     }
 
     /// Whether `candidate` is a better rendition than `current`: immersive first (an Atmos stream
@@ -885,7 +909,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     /// Whether two runtimes are close enough to swap one into the other mid-play. Unknown is a no.
     public static func sameRecordingAs(_ candidateSec: Int?, _ playingSec: Int?) -> Bool {
         guard let candidateSec, let playingSec else { return false }
-        return abs(candidateSec - playingSec) <= upgradeDriftSec
+        return Double(abs(candidateSec - playingSec)) <= upgradeDriftSec
     }
 
     /// Whether a lossy candidate is worth keeping as a file over YouTube's AAC: it must beat the top
@@ -914,15 +938,18 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     static let matchCandidates = 15
     /// Matching rows worth actually opening (each is a round trip).
     static let streamAttempts = 3
-    /// How far a replacement's runtime may sit from the playing track's: rounding, nothing else.
-    static let upgradeDriftSec = 2
+    /// How far a studio replacement's runtime may sit from the playing track's (3.5 s covers
+    /// YouTube Official Audio trailing silence against album lossless masters).
+    static let upgradeDriftSec: Double = 3.5
+    /// Tighter drift cap (2.0 s) retained for Live / Remix / Extended variants.
+    static let strictVersionUpgradeDriftSec: Double = 2.0
     /// How far a copy's stated length may sit from a song row's and still start it. Measured against
     /// the add-ons on 222 tracks: 3 s turned away right masters with no nearer copy, and 4 s turned
     /// away a 3:30 row whose add-on copies run 3:25. The other versions 5 s off sit on rows with a nearer copy the matcher prefers;
     /// from 6 s up what comes in is mostly tributes, covers and other versions.
     static let startDriftSec = 5
     /// How close two runtimes have to be to be the same cut of a song.
-    static let sameRecordingSec = 3
+    static let sameRecordingSec: Double = 3.5
     /// The top of YouTube's AAC ladder (itag 141 at 256 kbps signed in).
     static let youTubeBestAacKbps = 256
     /// Sized off the two rates this decides between: YouTube around 160, a lossy module tier 320.

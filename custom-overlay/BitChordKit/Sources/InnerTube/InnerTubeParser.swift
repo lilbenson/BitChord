@@ -472,11 +472,18 @@ public enum InnerTubeParser {
         var byId: [String: Song] = [:]
         // A release's own rows are credited by its header, not one by one.
         let credit = pageCredit(root)
+        let isReleasePage = isReleaseHeader(root)
         func walk(_ node: InnerTubeJSON) {
             switch node {
             case .object(let object):
                 if let renderer = object["musicResponsiveListItemRenderer"],
-                   let song = parseResponsiveListItem(renderer, fallback: credit) {
+                   var song = parseResponsiveListItem(renderer, fallback: credit) {
+                    // On an Album / EP / Single release page, YouTube Music always displays the
+                    // `[E]` badge on explicit tracks; a track on a release page with no `[E]` badge
+                    // (e.g. a Clean album opened from "Other versions") is explicitly non-explicit.
+                    if isReleasePage, song.isExplicit == nil {
+                        song.isExplicit = false
+                    }
                     if byId.updateValue(song, forKey: song.videoId) == nil { order.append(song.videoId) }
                 }
                 for value in object.values { walk(value) }
@@ -488,6 +495,15 @@ public enum InnerTubeParser {
         }
         walk(root)
         return order.compactMap { byId[$0] }
+    }
+
+    private static func isReleaseHeader(_ root: InnerTubeJSON) -> Bool {
+        guard let header = headerRenderer(root) else { return false }
+        let lines = headerCreditLines.map { header.o($0).a("runs") ?? [] }
+        let parts = lines.flatMap { line in
+            line.map { $0.s("text") ?? "" }.joined().splitText(anyOf: [" • ", " · "]).map(\.trimmedText)
+        }
+        return parts.contains(where: { releaseWords.contains($0.lowercased()) })
     }
 
     /// A playlist page's own tracks, the ones YouTube suggests adding, and the token for the rest.

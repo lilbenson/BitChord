@@ -2,6 +2,7 @@
   "sourceLanguage": "en",
   "strings": {
     "%lld": {},
+    "Explicit": {},
     "about_album": {
       "extractionState": "manual",
       "localizations": {
@@ -29228,7 +29229,6 @@
         }
       }
     },
-    "Explicit": {},
     "explore": {
       "extractionState": "manual",
       "localizations": {
@@ -31686,125 +31686,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "隱藏音量條"
-          }
-        }
-      }
-    },
-    "keep_diagnostic_log": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keep a diagnostic log"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保留診斷日誌"
-          }
-        }
-      }
-    },
-    "keep_diagnostic_log_subtitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Writes what BitChord does to a file on this device, to help find bugs. Turning it off deletes the file."
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "將 BitChord 的運作紀錄寫入本機檔案以協助排錯；關閉時會刪除該檔案。"
-          }
-        }
-      }
-    },
-    "previously_played": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Previously played"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "先前播放"
-          }
-        }
-      }
-    },
-    "share_diagnostic_log": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Share diagnostic log"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "分享診斷日誌"
-          }
-        }
-      }
-    },
-    "share_diagnostic_log_subtitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Send the log file when no Mac is around"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "身邊沒有 Mac 時可透過此處傳送日誌檔案"
-          }
-        }
-      }
-    },
-    "show_queue_history": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show queue history"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "顯示佇列歷史紀錄"
-          }
-        }
-      }
-    },
-    "show_queue_history_subtitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show up to 25 previously played songs above Now playing in the queue"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在播放佇列的「正在播放」上方顯示最多 25 首先前播放的歌曲"
           }
         }
       }
@@ -35629,6 +35510,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "有時可能比對到不同版本的歌曲，請斟酌啟用。"
+          }
+        }
+      }
+    },
+    "keep_diagnostic_log": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep a diagnostic log"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留診斷日誌"
+          }
+        }
+      }
+    },
+    "keep_diagnostic_log_subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Writes what BitChord does to a file on this device, to help find bugs. Turning it off deletes the file."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將 BitChord 的運作紀錄寫入本機檔案以協助排錯；關閉時會刪除該檔案。"
           }
         }
       }
@@ -50771,6 +50686,108 @@
         }
       }
     },
+    "lossless_edition_clean": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clean first"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保護版優先（Clean）"
+          }
+        }
+      }
+    },
+    "lossless_edition_clean_subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prefer Clean / Edited FLAC; fall back to Explicit if unavailable."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "優先匹配消音保護版 FLAC，找不到時自動退回原版。"
+          }
+        }
+      }
+    },
+    "lossless_edition_explicit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Explicit first"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原版優先（Explicit）"
+          }
+        }
+      }
+    },
+    "lossless_edition_explicit_subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prefer uncensored Explicit FLAC; fall back to Clean if unavailable."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "優先匹配未消音原版 FLAC，找不到時自動退回保護版。"
+          }
+        }
+      }
+    },
+    "lossless_edition_preference": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lossless edition preference"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無損版本偏好"
+          }
+        }
+      }
+    },
+    "lossless_edition_preference_subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default FLAC edition when a track doesn't specify Explicit or Clean."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "當來源曲目未區分版本時，預設優先抓取的無損版本。"
+          }
+        }
+      }
+    },
     "lossless_hq_audio": {
       "extractionState": "manual",
       "localizations": {
@@ -53660,142 +53677,6 @@
         }
       }
     },
-    "lyrics_share_description": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The lines you picked, laid out on a card with the cover."
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "將挑選的歌詞與專輯封面排版成分享卡片。"
-          }
-        }
-      }
-    },
-    "lyrics_share_pick_limit": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Card is full"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "卡片已滿"
-          }
-        }
-      }
-    },
-    "lyrics_share_story": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Make it a story"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "做成限時動態"
-          }
-        }
-      }
-    },
-    "lyrics_share_story_revert": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Back to the card"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "回到卡片"
-          }
-        }
-      }
-    },
-    "lyrics_share_title": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Share lyrics"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "分享歌詞"
-          }
-        }
-      }
-    },
-    "saved_bang": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved!"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已儲存！"
-          }
-        }
-      }
-    },
-    "share_your_lyrics": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Send your lyrics card"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "分享你的歌詞卡片"
-          }
-        }
-      }
-    },
-    "your_lyrics_card": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Your lyrics card"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "你的歌詞卡片"
-          }
-        }
-      }
-    },
     "lyrics_saved_with_download": {
       "extractionState": "manual",
       "localizations": {
@@ -53899,6 +53780,91 @@
           "stringUnit": {
             "state": "translated",
             "value": "歌詞已隨此次下載儲存"
+          }
+        }
+      }
+    },
+    "lyrics_share_description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The lines you picked, laid out on a card with the cover."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將挑選的歌詞與專輯封面排版成分享卡片。"
+          }
+        }
+      }
+    },
+    "lyrics_share_pick_limit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Card is full"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卡片已滿"
+          }
+        }
+      }
+    },
+    "lyrics_share_story": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make it a story"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做成限時動態"
+          }
+        }
+      }
+    },
+    "lyrics_share_story_revert": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back to the card"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回到卡片"
+          }
+        }
+      }
+    },
+    "lyrics_share_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share lyrics"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享歌詞"
           }
         }
       }
@@ -68213,6 +68179,23 @@
         }
       }
     },
+    "previously_played": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previously played"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先前播放"
+          }
+        }
+      }
+    },
     "prioritize_spotify_canvas": {
       "extractionState": "manual",
       "localizations": {
@@ -77805,6 +77788,23 @@
         }
       }
     },
+    "saved_bang": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved!"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已儲存！"
+          }
+        }
+      }
+    },
     "saved_to_bitchord_folder": {
       "extractionState": "manual",
       "localizations": {
@@ -80908,6 +80908,40 @@
         }
       }
     },
+    "share_diagnostic_log": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share diagnostic log"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享診斷日誌"
+          }
+        }
+      }
+    },
+    "share_diagnostic_log_subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send the log file when no Mac is around"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "身邊沒有 Mac 時可透過此處傳送日誌檔案"
+          }
+        }
+      }
+    },
     "share_my_replay": {
       "extractionState": "manual",
       "localizations": {
@@ -81011,6 +81045,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "分享我的 Replay"
+          }
+        }
+      }
+    },
+    "share_your_lyrics": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send your lyrics card"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享你的歌詞卡片"
           }
         }
       }
@@ -85933,6 +85984,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "顯示原文歌詞"
+          }
+        }
+      }
+    },
+    "show_queue_history": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show queue history"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顯示佇列歷史紀錄"
+          }
+        }
+      }
+    },
+    "show_queue_history_subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show up to 25 previously played songs above Now playing in the queue"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在播放佇列的「正在播放」上方顯示最多 25 首先前播放的歌曲"
           }
         }
       }
@@ -110760,6 +110845,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "你的聆聽體驗"
+          }
+        }
+      }
+    },
+    "your_lyrics_card": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your lyrics card"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的歌詞卡片"
           }
         }
       }

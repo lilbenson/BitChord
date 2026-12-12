@@ -165,7 +165,8 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
                 albumName: track.album.nonBlank,
                 // Atmos is read before the tier label and not from it: Tidal publishes immersive
                 // rows as `audioQuality: LOW`.
-                sourceQuality: track.isDolbyAtmos ? SourceQuality.immersive : ModuleSource.sourceQuality("\(track.audioQuality) \(track.format)")
+                sourceQuality: track.isDolbyAtmos ? SourceQuality.immersive : ModuleSource.sourceQuality("\(track.audioQuality) \(track.format)"),
+                isExplicit: track.explicit
             )
         })
     }

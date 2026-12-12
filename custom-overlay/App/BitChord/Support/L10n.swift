@@ -344,6 +344,18 @@ enum L10n {
     static var directSourceStreamQueueOnlySubtitle: String { tr("direct_source_stream_queue_only_subtitle") }
     /// Start on a higher priority source; YouTube remains the fallback.
     static var directSourceStreamSubtitle: String { tr("direct_source_stream_subtitle") }
+    /// Lossless edition preference
+    static var losslessEditionPreference: String { tr("lossless_edition_preference") }
+    /// Default FLAC edition when a track doesn't specify Explicit or Clean.
+    static var losslessEditionPreferenceSubtitle: String { tr("lossless_edition_preference_subtitle") }
+    /// Explicit first
+    static var losslessEditionExplicit: String { tr("lossless_edition_explicit") }
+    /// Prefer uncensored Explicit FLAC; fall back to Clean if unavailable.
+    static var losslessEditionExplicitSubtitle: String { tr("lossless_edition_explicit_subtitle") }
+    /// Clean first
+    static var losslessEditionClean: String { tr("lossless_edition_clean") }
+    /// Prefer Clean / Edited FLAC; fall back to Explicit if unavailable.
+    static var losslessEditionCleanSubtitle: String { tr("lossless_edition_clean_subtitle") }
     /// Disconnect
     static var disconnect: String { tr("disconnect") }
     /// Discord

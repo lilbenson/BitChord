@@ -38,6 +38,9 @@ public enum TrackMatcher {
         public var alternateTitle: String?
         /// Optional canonical (`hl=en` / original) artist paired with ``artist``.
         public var alternateArtist: String?
+        /// Preferred lossless edition (Explicit vs Clean) when the source track does not carry an
+        /// authoritative `[E]` badge or Clean marker.
+        public var editionPreference: LosslessEditionPreference
 
         public init(
             _ title: String,
@@ -48,7 +51,8 @@ public enum TrackMatcher {
             isVideo: Bool = false,
             videoId: String? = nil,
             alternateTitle: String? = nil,
-            alternateArtist: String? = nil
+            alternateArtist: String? = nil,
+            editionPreference: LosslessEditionPreference = .explicitFirst
         ) {
             self.title = title
             self.artist = artist
@@ -59,6 +63,7 @@ public enum TrackMatcher {
             self.videoId = videoId
             self.alternateTitle = alternateTitle
             self.alternateArtist = alternateArtist
+            self.editionPreference = editionPreference
         }
 
         /// Whether the display title or artist carries non-ASCII characters (e.g., translated
@@ -247,12 +252,16 @@ public enum TrackMatcher {
         }
 
         let creditedArtist = bestArtistScore(target, candidate.artist)
+        let standardStudio = creditedArtist != nil && wanted.versions.isEmpty && got.versions.isEmpty
         // A music video may carry a long visual intro. That drift is credible only when the row
         // names the same artist; duration must never make an unrelated artist into the song.
+        // High-confidence studio matches (non-Live/Remix/Extended) allow up to 3.5 s tight drift
+        // so YouTube Official Audio trailing silence never costs a lossless master.
         guard let duration = durationScore(
             target.durationSec,
             secondsOf(candidate.durationText),
-            allowVideoDrift: creditedArtist != nil
+            allowVideoDrift: creditedArtist != nil,
+            tightLimit: standardStudio ? Self.losslessTightDriftSec : Double(durationTightSec)
         ) else { return nil }
 
         let artist: Int
@@ -269,7 +278,7 @@ public enum TrackMatcher {
         } else {
             return nil
         }
-        guard let explicit = explicitScore(target.isExplicit, candidate.isExplicit) else { return nil }
+        let explicit = explicitScore(target: target, candidate: candidate)
         return base + artist + duration + albumScore(target.album, candidate.albumName) + explicit
             + contextScore(wanted, got)
     }
@@ -317,8 +326,53 @@ public enum TrackMatcher {
     /// Whether `candidate` states a runtime within `seconds` of `target`'s. Both halves are
     /// requirements: an unstated runtime is not a near miss, it is a candidate that can't be checked.
     public static func withinSeconds(_ candidate: Song, _ target: Target, _ seconds: Int) -> Bool {
+        withinSeconds(candidate, target, Double(seconds))
+    }
+
+    /// Fractional-second variant of ``withinSeconds(_:_:_:)`` (used for the 3.5 s studio master
+    /// tolerance when title & artist strongly match).
+    public static func withinSeconds(_ candidate: Song, _ target: Target, _ seconds: Double) -> Bool {
         guard let wanted = target.durationSec, let got = secondsOf(candidate.durationText) else { return false }
-        return abs(wanted - got) <= seconds
+        return Double(abs(wanted - got)) <= seconds
+    }
+
+    /// Whether `candidate` and `target` are a high-confidence match on a standard studio recording
+    /// (shared artist + matching core title, with neither carrying Live / Remix / Extended version
+    /// markers). Such matches qualify for the relaxed 3.5 s duration tolerance.
+    public static func isStandardStudioMatch(_ candidate: Song, _ target: Target) -> Bool {
+        let got = parseTitle(candidate.title, artist: candidate.artist)
+        guard !got.core.isEmpty, got.versions.isEmpty else { return false }
+        var variants = [parseTitle(target.title, artist: target.artist)]
+        if let altTitle = target.alternateTitle, altTitle.nonBlank != nil {
+            variants.append(parseTitle(altTitle, artist: target.alternateArtist ?? target.artist))
+        }
+        guard variants.contains(where: { !$0.core.isEmpty && $0.core == got.core && $0.versions.isEmpty }) else {
+            return false
+        }
+        return bestArtistScore(target, candidate.artist) != nil
+    }
+
+    /// Effective Explicit/Clean edition of a candidate row: inspects explicit title/album markers
+    /// such as `(Clean)` / `(Edited)` / `(Explicit)` first, then falls back to `candidate.isExplicit`.
+    public static func effectiveCandidateExplicit(_ candidate: Song) -> Bool? {
+        let combined = [candidate.title, candidate.albumName ?? ""].joined(separator: " ")
+        if cleanEditionMarker.contains(in: combined) { return false }
+        if explicitEditionMarker.contains(in: combined) { return true }
+        return candidate.isExplicit
+    }
+
+    /// Resolves the desired explicit flag (`true` = Explicit, `false` = Clean) and whether it
+    /// originated from an authoritative source cue (`[E]` badge, Clean album page, or `(Clean)` /
+    /// `(Edited)` title/album marker) versus the user's Settings -> Audio Quality preference.
+    public static func desiredExplicit(for target: Target) -> (wanted: Bool, strongSourceCue: Bool) {
+        let combined = [target.title, target.alternateTitle ?? "", target.album ?? ""].joined(separator: " ")
+        if target.isExplicit == true || explicitEditionMarker.contains(in: combined) {
+            return (true, true)
+        }
+        if cleanEditionMarker.contains(in: combined) || target.isExplicit == false {
+            return (false, true)
+        }
+        return (target.editionPreference.prefersExplicit, false)
     }
 
     /// Yes/no, for the YouTube seed lookup behind autoplay and for tests.
@@ -491,12 +545,12 @@ public enum TrackMatcher {
 
     /// Points for the runtimes agreeing, nil when too far apart to be the same recording. The
     /// strongest signal there is: it catches the ten-minute loop, the album-side upload, the snippet.
-    private static func durationScore(_ wanted: Int?, _ got: Int?, allowVideoDrift: Bool) -> Int? {
+    private static func durationScore(_ wanted: Int?, _ got: Int?, allowVideoDrift: Bool, tightLimit: Double) -> Int? {
         guard let wanted, let got else { return 0 }
-        let drift = abs(wanted - got)
-        if drift > durationLimitSec, allowVideoDrift, drift <= videoDurationLimitSec { return 0 }
-        if drift > durationLimitSec { return nil }
-        return drift <= durationTightSec ? durationTight : durationLoose
+        let drift = Double(abs(wanted - got))
+        if drift > Double(durationLimitSec), allowVideoDrift, drift <= Double(videoDurationLimitSec) { return 0 }
+        if drift > Double(durationLimitSec) { return nil }
+        return drift <= tightLimit ? durationTight : durationLoose
     }
 
     /// Exact release agreement outweighs a tight-versus-loose runtime, so the known album beats a
@@ -506,11 +560,16 @@ public enum TrackMatcher {
         return want == have ? albumExact : 0
     }
 
-    /// Clean and uncensored editions can be otherwise identical. When both catalogues state the flag
-    /// they must agree; an unknown side made no contradictory claim.
-    private static func explicitScore(_ wanted: Bool?, _ got: Bool?) -> Int? {
-        guard let wanted, let got else { return 0 }
-        return wanted == got ? explicitExact : nil
+    /// Soft-prioritizes the matching Explicit / Clean lossless edition (following authoritative
+    /// source cues first, then Settings -> Audio Quality preference) while still allowing a
+    /// graceful fallback to the other edition when only one exists on the lossless catalogue.
+    private static func explicitScore(target: Target, candidate: Song) -> Int {
+        let desired = desiredExplicit(for: target)
+        guard let got = effectiveCandidateExplicit(candidate) else { return 0 }
+        if got == desired.wanted {
+            return desired.strongSourceCue ? explicitExactStrong : explicitExactPreference
+        }
+        return desired.strongSourceCue ? explicitMismatchStrong : explicitMismatchPreference
     }
 
     /// Punctuation, spacing and a trailing edition label are formatting, not release identity.
@@ -574,10 +633,16 @@ public enum TrackMatcher {
     private static let durationTight = 40
     private static let durationLoose = 15
     private static let albumExact = 35
-    private static let explicitExact = 20
+    private static let explicitExactStrong = 45
+    private static let explicitExactPreference = 40
+    private static let explicitMismatchStrong = -25
+    private static let explicitMismatchPreference = -20
     private static let contextShared = 20
     /// Within this many seconds is the same master, allowing for trimmed silence.
     private static let durationTightSec = 3
+    /// Relaxed tight tolerance (3.5 s) for high-confidence studio matches (non-Live/Remix/Extended)
+    /// so YouTube Official Audio trailing silence doesn't cost a lossless album master.
+    public static let losslessTightDriftSec: Double = 3.5
     /// Past this, two tracks sharing a title are not sharing a recording.
     public static let durationLimitSec = 30
     /// Visual intros/outros can make a video substantially longer than its audio master.
@@ -608,6 +673,18 @@ public enum TrackMatcher {
         #"\s*(?:[,&/;·|、，／＆・]|\band\b|\bx\b|\bvs\.?\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b)\s*"#,
         fallback: #"\s*[,&/;·|]\s*"#
     )
+    /// Detects Clean / Edited edition markers in titles or album names without throwing.
+    private static let cleanEditionMarker = Pattern(
+        #"(?:[(\[（【][^)\]）】]*\b(?:clean|edited|censored|radio\s+clean)\b[^)\]）】]*[)\]）】]|\b(?:clean\s+(?:version|edit)|edited\s+version|censored\s+version)\b)"#,
+        caseInsensitive: true,
+        fallback: #"\bclean\b"#
+    )
+    /// Detects Explicit / Uncensored edition markers in titles or album names without throwing.
+    private static let explicitEditionMarker = Pattern(
+        #"(?:[(\[（【][^)\]）】]*\b(?:explicit|uncensored|dirty)\b[^)\]）】]*[)\]）】]|\b(?:explicit\s+(?:version|edit)|uncensored\s+version)\b)"#,
+        caseInsensitive: true,
+        fallback: #"\bexplicit\b"#
+    )
 
     /// What makes a listing a different recording. On one side only, refused outright.
     private static let versionWords: Set<String> = [
@@ -626,6 +703,8 @@ public enum TrackMatcher {
         "albumversion", "originalversion", "originalmix", "singleversion",
         "radioversion", "radioedit", "stereoversion", "monoversion",
         "studioversion", "fullversion", "standardversion", "explicitversion",
+        "explicitedit", "explicit", "uncensored", "uncensoredversion", "dirtyversion",
+        "cleanversion", "cleanedit", "clean", "editedversion", "edited", "censoredversion", "censored",
         "deluxeversion", "originaltrack", "officialmusicvideo", "officialmv",
         "officialvideo", "officialvideoversion", "musicvideo", "musicvideoversion",
         "lyricsvideo", "lyricvideo", "officiallyricsvideo", "officiallyricvideo",
@@ -637,14 +716,15 @@ public enum TrackMatcher {
         "official", "video", "audio", "lyrics", "lyric", "lyrical", "visualizer",
         "song", "songs", "full", "music", "the", "and", "from", "feat", "ft",
         "featuring", "with", "new", "latest", "free", "download", "remaster",
-        "remastered", "explicit", "clean", "bonus", "track", "deluxe", "original",
+        "remastered", "explicit", "clean", "edited", "censored", "uncensored",
+        "bonus", "track", "deluxe", "original",
         "album", "single", "hd", "hq", "4k", "mp3", "mv", "pv",
         "官方", "完整版", "高画质", "高清", "动态歌词", "歌词版", "纯享版", "字幕版", "无损", "高音质",
     ]
 
     private static let albumNoiseWords: Set<String> = [
         "album", "deluxe", "edition", "expanded", "remaster", "remastered",
-        "version", "explicit", "clean", "bonus", "anniversary",
+        "version", "explicit", "clean", "edited", "censored", "uncensored", "bonus", "anniversary",
     ]
 
     /// Trailing labels an upload hangs on a title with no brackets to hold them.

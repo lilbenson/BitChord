@@ -24,6 +24,9 @@ public struct SourceEnvironment: Sendable {
     /// Lightweight canonical (`hl=en`) metadata lookup by YouTube `videoId`, used to pair
     /// translated (`hl=zh-TW`) display names with original English artist/title metadata.
     public var canonicalMetadata: (@Sendable (_ videoId: String) async -> CanonicalTrackInfo?)?
+    /// The listener's lossless edition preference (Explicit vs Clean) when a source track does not
+    /// state an `[E]` badge or Clean marker, read per request from ``AppSettings``.
+    public var losslessEditionPreference: @Sendable () async -> LosslessEditionPreference
 
     public init(
         session: URLSession = BitChordHTTP.session,
@@ -32,7 +35,8 @@ public struct SourceEnvironment: Sendable {
         manifestFiles: SourceManifestFiles = .standard,
         youTubeSearch: YouTubeSongSearching? = nil,
         youTubeStreams: StreamResolving? = nil,
-        canonicalMetadata: (@Sendable (_ videoId: String) async -> CanonicalTrackInfo?)? = nil
+        canonicalMetadata: (@Sendable (_ videoId: String) async -> CanonicalTrackInfo?)? = nil,
+        losslessEditionPreference: @escaping @Sendable () async -> LosslessEditionPreference = { .explicitFirst }
     ) {
         self.session = session
         self.deviceCodecs = deviceCodecs
@@ -41,6 +45,7 @@ public struct SourceEnvironment: Sendable {
         self.youTubeSearch = youTubeSearch
         self.youTubeStreams = youTubeStreams
         self.canonicalMetadata = canonicalMetadata
+        self.losslessEditionPreference = losslessEditionPreference
     }
 
     /// The app's wiring: the shared session, this device's decoders, and `settings.dolbyAtmos`.
@@ -54,7 +59,8 @@ public struct SourceEnvironment: Sendable {
             dolbyAtmosEnabled: { await settings.dolbyAtmos },
             youTubeSearch: youTubeSearch,
             youTubeStreams: youTubeStreams,
-            canonicalMetadata: canonicalMetadata
+            canonicalMetadata: canonicalMetadata,
+            losslessEditionPreference: { await settings.losslessEditionPreference }
         )
     }
 

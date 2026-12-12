@@ -134,6 +134,9 @@ struct AddonTrack: Decodable, Hashable, Sendable {
     var audioMode: String?
     var audioModes: [String]
     var atmos: Bool?
+    /// Explicit / Clean advisory flag reported by the addon, when stated (`explicit`, `isExplicit`,
+    /// `explicitLyrics`, `contentAdvisory`, etc.).
+    var explicit: Bool?
     /// A stream URL for the row itself; the fallback when `/stream` has nothing.
     var streamURL: String?
 
@@ -151,12 +154,32 @@ struct AddonTrack: Decodable, Hashable, Sendable {
         audioMode = c.lenientString("audioMode")
         audioModes = c.lenientStrings("audioModes")
         atmos = c.lenientBool("atmos")
+        if let flag = c.lenientBool("explicit")
+            ?? c.lenientBool("isExplicit")
+            ?? c.lenientBool("is_explicit")
+            ?? c.lenientBool("explicitLyrics")
+            ?? c.lenientBool("explicit_lyrics") {
+            explicit = flag
+        } else if let advisory = (c.lenientString("contentAdvisory")
+            ?? c.lenientString("advisory")
+            ?? c.lenientString("parentalAdvisory")
+            ?? c.lenientString("edition"))?.lowercased() {
+            if advisory.contains("explicit") {
+                explicit = true
+            } else if advisory.contains("clean") || advisory.contains("edited") || advisory.contains("censored") {
+                explicit = false
+            } else {
+                explicit = nil
+            }
+        } else {
+            explicit = nil
+        }
         streamURL = c.lenientString("streamURL")
     }
 
     var durationSec: Int? {
         guard let duration, duration > 0, duration.isFinite else { return nil }
-        return Int(duration)
+        return Int(duration.rounded())
     }
 
     /// Whichever artwork the addon filled in.
