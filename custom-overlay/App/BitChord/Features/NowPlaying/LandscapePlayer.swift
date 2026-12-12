@@ -5,11 +5,12 @@ import SwiftUI
 /// The player in a landscape window — a phone on its side, or a tablet (ports
 /// ui/player/LandscapePlayer.kt).
 ///
-/// Two columns of equal width. The left one is the same in every state: the sleeve, and under it
-/// the lyrics / output / queue row — the controls for which of three things the right column
-/// shows. The right one is that thing: the credits and transport, the lyrics, or the queue, turned
-/// like a page. Nothing is drawn twice and nothing moves between columns. The whole screen stands
-/// on one blurred copy of the cover: there is no artwork edge here for a mesh to continue from.
+/// Two columns of equal width. The left one holds only the square sleeve, sized as large as the
+/// safe area allows and aligned toward the centre gap (Apple Music's landscape proportions). The
+/// right one holds the active pane — the credits, deck and bottom action row in `.main`, or the
+/// lyrics / queue panel with the action row anchored beneath it. Nothing is drawn twice and nothing
+/// moves between columns. The whole screen stands on one blurred copy of the cover: there is no
+/// artwork edge here for a mesh to continue from.
 struct LandscapePlayer: View {
     let song: Song
     let model: NowPlayingModel
@@ -30,48 +31,50 @@ struct LandscapePlayer: View {
 
     var body: some View {
         let compact = size.height < NowPlayingLayout.landscapeCompactHeight
-        let gutter: CGFloat = compact ? 20 : NowPlayingLayout.gutter
+        let outerGutter: CGFloat = compact ? 16 : NowPlayingLayout.gutter
+        let columnGap: CGFloat = compact ? 20 : 28
         ZStack(alignment: .top) {
             PlayerArtworkBlurBackdrop(url: PlayerArtworkLoader.url(for: song), palettes: app.palettes)
                 .dockFade()
-            HStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    // Artwork vertically centred in the space above the action row (Apple
-                    // Music), capped so it never crowds the top edge or the actions.
-                    GeometryReader { geo in
-                        let side = min(geo.size.width, geo.size.height * 0.92)
-                        sleeve(side: side)
-                            .frame(width: geo.size.width, height: geo.size.height, alignment: .center)
-                    }
-                    Spacer().frame(height: compact ? 10 : 18)
-                    PlayerActions(song: song, model: model, showsOutputCaption: false)
+            HStack(spacing: columnGap) {
+                // Pure artwork column: 1:1 square sized to fill the vertical safe area, vertically
+                // centred and trailing-aligned so its right edge stays close to the centre line.
+                GeometryReader { geo in
+                    let side = min(geo.size.width, geo.size.height * 0.98)
+                    sleeve(side: side)
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .trailing)
                 }
-                .padding(.horizontal, gutter)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 ZStack {
                     switch model.panes.pane {
                     case .main:
                         mainPane(compact: compact)
-                            .padding(.horizontal, gutter)
                             .transition(.opacity)
                     case .lyrics:
-                        LyricsPanel()
-                            .padding(.horizontal, NowPlayingLayout.gutter)
-                            .transition(.opacity)
+                        VStack(spacing: compact ? 8 : 12) {
+                            LyricsPanel()
+                            PlayerActions(song: song, model: model, showsOutputCaption: false)
+                        }
+                        .frame(maxWidth: NowPlayingLayout.maxWidth, maxHeight: .infinity)
+                        .transition(.opacity)
                     case .queue:
-                        QueuePanel()
-                            .padding(.horizontal, NowPlayingLayout.gutter)
-                            .transition(.opacity)
+                        VStack(spacing: compact ? 8 : 12) {
+                            QueuePanel()
+                            PlayerActions(song: song, model: model, showsOutputCaption: false)
+                        }
+                        .frame(maxWidth: NowPlayingLayout.maxWidth, maxHeight: .infinity)
+                        .transition(.opacity)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
                 .animation(.easeInOut(duration: 0.22), value: model.panes.pane)
             }
+            .padding(.horizontal, outerGutter)
             .frame(maxWidth: Self.maxWidth)
-            .padding(.top, 24)
-            .padding(.bottom, compact ? 8 : 20)
+            .padding(.top, compact ? 22 : 26)
+            .padding(.bottom, compact ? 10 : 20)
             .dockFade()
 
             Button {
@@ -201,24 +204,26 @@ struct LandscapePlayer: View {
         .allowsHitTesting(false)
     }
 
-    /// The credits, the scrubber, the transport and the volume — the portrait deck less the row
-    /// the left column already has. No "Playing from …" line: not rendered at all, so a stored
-    /// hideSongStatus=false from an older install can't bring it back. The credits stand below
-    /// the top edge and the flexible gaps (this spacer and the deck's own) distribute the rest
-    /// evenly down to the volume row at the foot, Apple Music's landscape proportions, instead
-    /// of the column huddling in the upper half.
+    /// The credits, scrubber, transport, volume and bottom actions grouped tightly and centred
+    /// vertically in the right column so their top and bottom align visually with the large cover
+    /// opposite them (Apple Music's landscape proportions). No "Playing from …" line: not rendered
+    /// at all, so a stored hideSongStatus=false from an older install can't bring it back.
     private func mainPane(compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: compact ? 8 : 14) {
-            Spacer(minLength: compact ? 2 : 10)
+        VStack(alignment: .leading, spacing: 0) {
             PlayerCredits(song: song, model: model, staticTitle: true)
-            PlayerDeck(song: song, model: model, showsActions: false, compact: compact, distributed: true)
-                .frame(maxHeight: .infinity)
+            Spacer().frame(height: compact ? 8 : 14)
+            PlayerDeck(
+                song: song,
+                model: model,
+                showsActions: false,
+                compact: compact,
+                distributed: false,
+                transportSpacing: compact ? 44 : 50
+            )
+            Spacer().frame(height: compact ? 10 : 16)
+            PlayerActions(song: song, model: model, showsOutputCaption: false)
         }
-        // Half the height difference between the left action row (44) and the volume row (32):
-        // the volume slider's centre then sits on the same line as the lyrics / output / queue
-        // row opposite it (which carries no caption in landscape).
-        .padding(.bottom, 6)
         .frame(maxWidth: NowPlayingLayout.maxWidth)
-        .frame(maxHeight: .infinity)
+        .frame(maxHeight: .infinity, alignment: .center)
     }
 }

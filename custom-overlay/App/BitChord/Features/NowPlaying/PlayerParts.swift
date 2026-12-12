@@ -145,6 +145,7 @@ struct PlayerCredits: View {
                     .accessibilityAddTraits(song.artistId == nil ? [] : .isLink)
                     .accessibilityIdentifier("nowPlaying.artist")
             }
+            .padding(.trailing, staticTitle ? 12 : 0)
             .id("\(song.title)\u{1F}\(song.artist)")
             .transition(.opacity)
             .animation(.easeInOut(duration: 0.3), value: "\(song.title)\u{1F}\(song.artist)")
@@ -270,6 +271,9 @@ struct PlayerDeck: View {
     /// distribute evenly down the right side and the volume row is pinned to the foot, level
     /// with the left column's action row, instead of the whole deck huddling at the top.
     var distributed = false
+    /// Optional fixed horizontal spacing between the transport buttons when centred (landscape).
+    /// Leaving this `nil` preserves portrait's evenly distributed transport row.
+    var transportSpacing: CGFloat? = nil
 
     @Environment(PlayerController.self) private var player
     @Environment(AppModel.self) private var app
@@ -293,7 +297,7 @@ struct PlayerDeck: View {
             } else {
                 Spacer().frame(height: (compact ? 0 : 10) + spread / 2)
             }
-            PlayerTransport(compact: compact)
+            PlayerTransport(compact: compact, buttonSpacing: transportSpacing)
             if distributed {
                 Spacer(minLength: compact ? 6 : 14)
             } else {
@@ -317,6 +321,7 @@ struct PlayerDeck: View {
 /// enough in to restart, and that check ticks with the position.
 struct PlayerTransport: View {
     var compact = false
+    var buttonSpacing: CGFloat? = nil
 
     @Environment(PlayerController.self) private var player
 
@@ -328,6 +333,7 @@ struct PlayerTransport: View {
             previousEnabled: PlayerTransportState.previousEnabled(controlsLocked: locked, hasPrevious: player.hasPrevious, position: player.position),
             nextEnabled: PlayerTransportState.nextEnabled(controlsLocked: locked, hasNext: player.hasNext),
             compact: compact,
+            buttonSpacing: buttonSpacing,
             onPrevious: { player.previous() },
             onPlayPause: { player.togglePlayPause() },
             onNext: { player.next() }
