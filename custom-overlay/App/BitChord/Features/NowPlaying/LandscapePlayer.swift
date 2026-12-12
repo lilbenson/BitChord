@@ -15,6 +15,7 @@ struct LandscapePlayer: View {
     let song: Song
     let model: NowPlayingModel
     let size: CGSize
+    var insets: EdgeInsets = EdgeInsets()
 
     @Environment(PlayerController.self) private var player
     @Environment(AppRouter.self) private var router
@@ -73,8 +74,10 @@ struct LandscapePlayer: View {
             }
             .padding(.horizontal, outerGutter)
             .frame(maxWidth: Self.maxWidth)
-            .padding(.top, compact ? 22 : 26)
-            .padding(.bottom, compact ? 10 : 20)
+            .padding(.top, insets.top + (compact ? 22 : 26))
+            .padding(.bottom, insets.bottom + (compact ? 10 : 20))
+            .padding(.leading, insets.leading)
+            .padding(.trailing, insets.trailing)
             .dockFade()
 
             Button {
@@ -87,7 +90,7 @@ struct LandscapePlayer: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.top, 2)
+            .padding(.top, insets.top + 2)
             .accessibilityLabel(L10n.close)
             .accessibilityIdentifier("nowPlaying.close")
             .dockFade()
@@ -100,7 +103,7 @@ struct LandscapePlayer: View {
             artworkOverlay(slots)
         }
         .gesture(
-            DragGesture(minimumDistance: 20, coordinateSpace: .global)
+            DragGesture(minimumDistance: 8, coordinateSpace: .global)
                 .updating($dragging) { _, state, _ in state = true }
                 .onChanged { value in
                     let down = value.translation.height > 0 && abs(value.translation.width) < value.translation.height
@@ -109,7 +112,13 @@ struct LandscapePlayer: View {
                     dock.hold(offset: down ? reach : 0)
                 }
                 .onEnded { value in
-                    if value.translation.height > 120, abs(value.translation.width) < value.translation.height {
+                    let isVerticalDown = value.translation.height > 0 && abs(value.translation.width) < value.translation.height
+                    let shouldDismiss = isVerticalDown && PlayerVerticalDrag.outcome(
+                        translation: value.translation.height,
+                        predictedEnd: value.predictedEndTranslation.height,
+                        queueTravel: 0
+                    ) == .dismiss
+                    if shouldDismiss {
                         router.nowPlaying.close(velocity: value.velocity.height)
                     } else {
                         router.nowPlaying.open(velocity: value.velocity.height)

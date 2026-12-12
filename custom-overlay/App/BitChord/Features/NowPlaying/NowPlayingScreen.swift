@@ -38,8 +38,7 @@ struct NowPlayingScreen: View {
             ZStack {
                 if let song = player.currentSong {
                     if NowPlayingLayout.isLandscape(proxy.size) {
-                        LandscapePlayer(song: song, model: model, size: proxy.size)
-                            .safeAreaPadding(proxy.safeAreaInsets)
+                        LandscapePlayer(song: song, model: model, size: proxy.size, insets: proxy.safeAreaInsets)
                     } else {
                         PortraitPlayer(song: song, model: model, size: proxy.size, insets: proxy.safeAreaInsets)
                     }

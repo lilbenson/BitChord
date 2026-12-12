@@ -186,8 +186,8 @@ struct RootTabView: View {
     }
 }
 
-/// Vertical navigation rail on the leading edge in landscape, integrating the four top-level tabs
-/// and a compact MiniPlayer dock at the bottom so no floating bars cover the right-hand lists.
+/// Vertical navigation rail on the leading edge in landscape, distributing the four top-level
+/// tabs evenly across the available height above the compact album-cover mini player dock.
 private struct LandscapeSidebarRail: View {
     @Binding var selection: AppTab
 
@@ -196,44 +196,25 @@ private struct LandscapeSidebarRail: View {
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
-        VStack(spacing: 4) {
-            ForEach(AppTab.allCases) { tab in
-                let active = selection == tab
-                Button {
-                    selection = tab
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: tab.symbol)
-                            .font(.system(size: 18, weight: active ? .semibold : .regular))
-                            .frame(height: 20)
-                        Text(tab.title)
-                            .font(.system(size: 10, weight: active ? .semibold : .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-                    .foregroundStyle(active ? AppTheme.accentRed : Color.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(active ? AppTheme.accentRed.opacity(0.14) : Color.clear)
-                    )
-                    .contentShape(Rectangle())
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                ForEach(AppTab.allCases) { tab in
+                    Spacer(minLength: 4)
+                    sidebarTabButton(tab)
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier(tab.accessibilityID)
+                Spacer(minLength: 4)
             }
-
-            Spacer(minLength: 8)
+            .frame(maxHeight: .infinity)
 
             if let song = player.currentSong {
                 LandscapeMiniPlayerDock(song: song, tab: selection)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .padding(.top, 6)
+                    .transition(.scale(scale: 0.88).combined(with: .opacity))
             }
         }
         .padding(.horizontal, 6)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
         .frame(width: 74)
         .frame(maxHeight: .infinity)
         .background {
@@ -246,68 +227,93 @@ private struct LandscapeSidebarRail: View {
                 .frame(width: 0.5)
                 .ignoresSafeArea(edges: .vertical)
         }
-        .animation(.spring(duration: 0.3), value: player.currentSong == nil)
+        .animation(.spring(response: 0.35, dampingFraction: 0.88), value: player.currentSong == nil)
+    }
+
+    private func sidebarTabButton(_ tab: AppTab) -> some View {
+        let active = selection == tab
+        return Button {
+            selection = tab
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: tab.symbol)
+                    .font(.system(size: 18, weight: active ? .semibold : .regular))
+                    .frame(height: 20)
+                Text(tab.title)
+                    .font(.system(size: 10, weight: active ? .semibold : .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(active ? AppTheme.accentRed : Color.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(active ? AppTheme.accentRed.opacity(0.14) : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(tab.accessibilityID)
     }
 }
 
-/// Compact vertical MiniPlayer embedded at the foot of ``LandscapeSidebarRail``: artwork opens
-/// Now Playing (and reports its frame to the dock transition), with play/pause directly beneath.
+/// Minimal rounded-square album artwork docked at the foot of ``LandscapeSidebarRail``.
+/// Tapping opens Now Playing, and reports its window frame for all tabs so the dock transition
+/// always launches from and lands directly on the bottom-left artwork regardless of active tab.
 private struct LandscapeMiniPlayerDock: View {
     let song: Song
     let tab: AppTab
 
-    @Environment(PlayerController.self) private var player
     @Environment(AppRouter.self) private var router
+    @State private var lastRect: CGRect = .zero
+
+    private static let corner: CGFloat = 10
 
     var body: some View {
-        VStack(spacing: 4) {
-            Button {
-                router.nowPlaying.open()
-            } label: {
-                ArtworkImage(song: song, pixels: ArtworkSize.row)
-                    .frame(width: 44, height: 44)
-                    .clipShape(RoundedRectangle(cornerRadius: AppTheme.artCorner, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: AppTheme.artCorner, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
-                    )
-                    .opacity(router.nowPlaying.coversMiniArt ? 0 : 1)
-                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { rect in
-                        router.nowPlaying.reportMiniArt(MiniArt(rect: rect, corner: AppTheme.artCorner), on: tab)
-                    }
+        Button {
+            if lastRect != .zero {
+                reportForAllTabs(lastRect)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(song.title), \(song.artist)")
-            .accessibilityHint(L10n.nowPlaying)
-            .accessibilityIdentifier("miniPlayer")
-
-            if player.isBuffering && player.playWhenReady {
-                ProgressView()
-                    .controlSize(.small)
-                    .frame(width: 34, height: 32)
-                    .accessibilityIdentifier("miniPlayer.loading")
-            } else {
-                Button {
-                    Haptics.shared.play(player.playWhenReady ? .pause : .resume)
-                    player.togglePlayPause()
-                } label: {
-                    Image(systemName: player.playWhenReady ? AppSymbol.pause : AppSymbol.play)
-                        .font(.system(size: 18, weight: .semibold))
-                        .frame(width: 34, height: 32)
-                        .contentShape(Rectangle())
+            router.nowPlaying.open()
+        } label: {
+            ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: Self.corner)
+                .frame(width: 46, height: 46)
+                .clipShape(RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                )
+                .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
+                .opacity(router.nowPlaying.coversMiniArt ? 0 : 1)
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { rect in
+                    guard rect.width > 0, rect.height > 0 else { return }
+                    lastRect = rect
+                    reportForAllTabs(rect)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(player.playWhenReady ? L10n.pause : L10n.play)
-                .accessibilityIdentifier("miniPlayer.playPause")
-            }
         }
-        .padding(.vertical, 6)
-        .padding(.horizontal, 6)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-        )
+        .buttonStyle(SidebarArtworkButtonStyle())
+        .onChange(of: tab) { _, _ in
+            if lastRect != .zero { reportForAllTabs(lastRect) }
+        }
+        .accessibilityLabel("\(song.title), \(song.artist)")
+        .accessibilityHint(L10n.nowPlaying)
+        .accessibilityIdentifier("miniPlayer")
+    }
+
+    private func reportForAllTabs(_ rect: CGRect) {
+        let art = MiniArt(rect: rect, corner: Self.corner)
+        for eachTab in AppTab.allCases {
+            router.nowPlaying.reportMiniArt(art, on: eachTab)
+        }
+    }
+}
+
+private struct SidebarArtworkButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.92 : 1.0)
+            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: configuration.isPressed)
     }
 }
 
