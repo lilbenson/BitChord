@@ -36,12 +36,14 @@ struct LandscapePlayer: View {
                 .dockFade()
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
+                    // Artwork vertically centred in the space above the action row (Apple
+                    // Music), capped so it never crowds the top edge or the actions.
                     GeometryReader { geo in
-                        let side = min(geo.size.width, geo.size.height)
+                        let side = min(geo.size.width, geo.size.height * 0.92)
                         sleeve(side: side)
-                            .frame(width: geo.size.width, height: geo.size.height)
+                            .frame(width: geo.size.width, height: geo.size.height, alignment: .center)
                     }
-                    Spacer().frame(height: compact ? 10 : 22)
+                    Spacer().frame(height: compact ? 10 : 18)
                     PlayerActions(song: song, model: model, showsOutputCaption: false)
                 }
                 .padding(.horizontal, gutter)
@@ -207,8 +209,8 @@ struct LandscapePlayer: View {
     /// of the column huddling in the upper half.
     private func mainPane(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 14) {
-            Spacer(minLength: compact ? 4 : 20)
-            PlayerCredits(song: song, model: model)
+            Spacer(minLength: compact ? 2 : 10)
+            PlayerCredits(song: song, model: model, staticTitle: true)
             PlayerDeck(song: song, model: model, showsActions: false, compact: compact, distributed: true)
                 .frame(maxHeight: .infinity)
         }
