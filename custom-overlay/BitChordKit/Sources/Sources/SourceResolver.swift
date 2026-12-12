@@ -622,9 +622,14 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
               force || target.hasNonASCIIMetadata else {
             return target
         }
-        let found = (try? await withTimeout(Self.canonicalMetadataTimeout) {
-            await lookup(videoId)
-        }) ?? nil
+        let found: CanonicalTrackInfo?
+        do {
+            found = (try await withTimeout(Self.canonicalMetadataTimeout) {
+                await lookup(videoId)
+            }) ?? nil
+        } catch {
+            found = nil
+        }
         guard let canonical = found else { return target }
         let enriched = target.withCanonical(canonical)
         if enriched.alternateArtist != nil || enriched.alternateTitle != nil {
@@ -655,11 +660,12 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                 if triedQueries.contains(where: { $0.caseInsensitiveCompare(query) == .orderedSame }) { continue }
                 triedQueries.append(query)
                 // Hand addons the best matching title/artist hint (canonical English when the query
-                // targets canonical metadata, else localized display metadata).
+                // is ASCII or targets canonical metadata, else localized display metadata).
                 let queryHint: TrackMatcher.Target
-                if let altTitle = currentTarget.alternateTitle ?? Optional(currentTarget.title),
-                   let altArtist = currentTarget.alternateArtist,
-                   query.lowercased().contains(altArtist.lowercased().split(separator: " ").first.map(String.init) ?? "") {
+                let altTitle = currentTarget.alternateTitle?.nonBlank ?? currentTarget.title
+                if let altArtist = currentTarget.alternateArtist?.nonBlank,
+                   (currentTarget.hasNonASCIIMetadata && !query.unicodeScalars.contains(where: { !$0.isASCII }))
+                    || query.localizedCaseInsensitiveContains(altArtist) {
                     queryHint = TrackMatcher.Target(
                         altTitle, altArtist, durationSec: currentTarget.durationSec,
                         album: currentTarget.album, isExplicit: currentTarget.isExplicit,

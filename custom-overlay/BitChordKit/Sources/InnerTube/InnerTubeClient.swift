@@ -70,7 +70,7 @@ public actor InnerTubeClient {
 
     /// Cached canonical (`hl=en`) metadata keyed by YouTube `videoId`, shared by lossless source
     /// resolution and lyrics lookup so translated (`hl=zh-TW`) artist names never block matching.
-    private var canonicalCache: [String: CanonicalTrackInfo?] = [:]
+    private var canonicalCache: [String: CanonicalTrackInfo] = [:]
     private var canonicalOrder: [String] = []
     private var canonicalInFlight: [String: Task<CanonicalTrackInfo?, Never>] = [:]
     private static let canonicalCacheLimit = 200

@@ -180,8 +180,9 @@ public final class LyricsRepository: Sendable {
         let hasNonASCII = cleanedLocalTitle.unicodeScalars.contains { !$0.isASCII }
             || cleanedLocalArtist.unicodeScalars.contains { !$0.isASCII }
         if hasNonASCII, let lookup = canonicalMetadata, !track.videoId.kIsBlank, !track.videoId.hasPrefix("src:") {
-            let canonical = (try? await withLyricsDeadline(Self.identifyTimeout) {
-                await lookup(track.videoId)
+            let videoId = track.videoId
+            let canonical: CanonicalTrackInfo? = (try? await withLyricsDeadline(Self.identifyTimeout) {
+                await lookup(videoId)
             }) ?? nil
             if let canonical {
                 let canonTitle = canonical.title.forLyricsSearch
