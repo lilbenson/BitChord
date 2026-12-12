@@ -31,6 +31,17 @@ grep -m2 -E 'MARKETING_VERSION|CURRENT_PROJECT_VERSION' \
   "$WORK/base/App/BitChord.xcodeproj/project.pbxproj"
 
 chmod +x "$WORK/base/scripts/"*.sh
+
+# The 1.0.2 sources use Swift 6.2 syntax (nonisolated(nonsending)), so build with the
+# newest Xcode installed on the runner even if the workflow picked an older default.
+for candidate in /Applications/Xcode_*.app(On); do
+  if [[ -d "$candidate/Contents/Developer" ]]; then
+    export DEVELOPER_DIR="$candidate/Contents/Developer"
+    break
+  fi
+done
+echo "::notice::Xcode candidates: $(ls -d /Applications/Xcode*.app 2>/dev/null | tr '\n' ' ')"
+echo "::notice::Using DEVELOPER_DIR=${DEVELOPER_DIR:-default} $(xcodebuild -version 2>/dev/null | head -n 1)"
 cd "$WORK/base"
 if ! scripts/make-ipa.sh > "$WORK/build.log" 2>&1; then
   echo "Build failed; last log lines:"
