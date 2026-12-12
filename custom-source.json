@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.12",
-      "versionDate": "2026-12-12T18:35:51Z",
-      "versionDescription": "BitChord 1.3.12 (32) — Evenly space landscape sidebar tabs, simplify mini dock to cover art, and smooth Now Playing transitions",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.12-32.ipa",
-      "size": 47161117,
+      "version": "1.3.13",
+      "versionDate": "2026-12-12T19:25:30Z",
+      "versionDescription": "BitChord 1.3.13 (33) — Fix CJK track matching, port lossless upgrade/cache fixes, and add addon User-Agent headers",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.13-33.ipa",
+      "size": 47195268,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.13",
+          "buildVersion": "33",
+          "date": "2026-12-12T19:25:30Z",
+          "localizedDescription": "BitChord 1.3.13 (33) — Fix CJK track matching, port lossless upgrade/cache fixes, and add addon User-Agent headers",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.13-33.ipa",
+          "size": 47195268,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.12",
           "buildVersion": "32",
