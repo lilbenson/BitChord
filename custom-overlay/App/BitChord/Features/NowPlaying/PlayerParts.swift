@@ -89,6 +89,10 @@ struct PlayerCredits: View {
     let model: NowPlayingModel
     /// The collapsed header over the lyrics or the queue: smaller, and it doesn't crawl.
     var compact = false
+    /// Landscape: one static line, tail-truncated like Apple Music. The marquee draws two
+    /// copies of a long title; in the narrow right column both copies are visible at once
+    /// mid-scroll and read as two overlapping titles, so landscape never marquees.
+    var staticTitle = false
 
     @Environment(PlayerController.self) private var player
     @Environment(AppModel.self) private var app
@@ -99,9 +103,19 @@ struct PlayerCredits: View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: compact ? 0 : 1) {
                 HStack(spacing: 6) {
-                    PlayerMarqueeText(text: song.title, font: compact ? .headline : .title3.weight(.bold), enabled: !compact,
-                                onOverflowChange: { titleOverflowing = $0 })
-                        .accessibilityIdentifier("nowPlaying.title")
+                    if staticTitle {
+                        Text(song.title)
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("nowPlaying.title")
+                    } else {
+                        PlayerMarqueeText(text: song.title, font: compact ? .headline : .title3.weight(.bold), enabled: !compact,
+                                    onOverflowChange: { titleOverflowing = $0 })
+                            .accessibilityIdentifier("nowPlaying.title")
+                    }
                     if song.isExplicit == true {
                         Image(systemName: AppSymbol.explicit)
                             .font(.caption)
@@ -112,9 +126,20 @@ struct PlayerCredits: View {
                 .contentShape(Rectangle())
                 .onTapGesture { open(song.albumId) }
                 .accessibilityAddTraits(song.albumId == nil ? [] : .isLink)
-                PlayerMarqueeText(text: song.artist, font: compact ? .subheadline.weight(.medium) : .title3.weight(.medium),
-                            color: .white.opacity(0.55), enabled: !compact,
-                            startDelay: titleOverflowing ? PlayerMarqueeText.artistStagger : 0)
+                Group {
+                    if staticTitle {
+                        Text(song.artist)
+                            .font(.title3.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        PlayerMarqueeText(text: song.artist, font: compact ? .subheadline.weight(.medium) : .title3.weight(.medium),
+                                    color: .white.opacity(0.55), enabled: !compact,
+                                    startDelay: titleOverflowing ? PlayerMarqueeText.artistStagger : 0)
+                    }
+                }
                     .contentShape(Rectangle())
                     .onTapGesture { open(song.artistId) }
                     .accessibilityAddTraits(song.artistId == nil ? [] : .isLink)
