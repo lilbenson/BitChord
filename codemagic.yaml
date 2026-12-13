@@ -125,57 +125,16 @@ workflows:
           git remote set-url origin "$AUTH_URL"
           git fetch origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
           git reset --hard "refs/remotes/origin/${BRANCH}"
-          COMMIT_MSG=$(git log -1 --pretty=%s)
 
-          export VERSION BUILD_VERSION IPA_SIZE DOWNLOAD_URL RELEASE_DATE COMMIT_MSG
-          python3 - <<'PY'
-          import json, os
-
-          path = "custom-source.json"
-          with open(path, "r", encoding="utf-8") as f:
-              data = json.load(f)
-
-          version = os.environ["VERSION"]
-          build_version = os.environ["BUILD_VERSION"]
-          size = int(os.environ["IPA_SIZE"])
-          download_url = os.environ["DOWNLOAD_URL"]
-          date = os.environ["RELEASE_DATE"]
-          desc = f"BitChord {version} ({build_version}) — {os.environ['COMMIT_MSG']}"
-
-          app = data["apps"][0]
-          app["version"] = version
-          app["versionDate"] = date
-          app["versionDescription"] = desc
-          app["downloadURL"] = download_url
-          app["size"] = size
-
-          entry = {
-              "version": version,
-              "buildVersion": build_version,
-              "date": date,
-              "localizedDescription": desc,
-              "downloadURL": download_url,
-              "size": size,
-              "minOSVersion": "17.0",
-          }
-          versions = [
-              v for v in app.get("versions", [])
-              if v.get("size", 0) > 0
-              and not (v.get("version") == version and str(v.get("buildVersion", "")) == build_version)
-          ]
-          versions.insert(0, entry)
-          app["versions"] = versions[:15]
-
-          with open(path, "w", encoding="utf-8") as f:
-              json.dump(data, f, indent=2, ensure_ascii=False)
-              f.write("\n")
-          PY
+          export VERSION BUILD_VERSION IPA_SIZE DOWNLOAD_URL RELEASE_DATE
+          export MIN_OS_VERSION="17.0"
+          python3 scripts/update_custom_source.py
 
           git config user.name "codemagic-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add custom-source.json
+          git add custom-source.json CHANGELOG.md
           if ! git diff --cached --quiet; then
-            git commit -m "Update custom-source.json [skip ci]"
+            git commit -m "Update custom-source.json and CHANGELOG.md [skip ci]"
             git push origin "HEAD:refs/heads/${BRANCH}"
           fi
     artifacts:

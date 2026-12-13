@@ -1,8 +1,8 @@
 {
   "name": "BitChord (Custom UI)",
   "identifier": "com.music.bitchord.custom-source",
-  "subtitle": "BitChord custom UI builds (custom-ui-1.3.4)",
-  "description": "Automated unsigned IPA builds for BitChord custom UI branch (landscape Now Playing, split-column playlist layout, and sidebar rail).",
+  "subtitle": "BitChord 繁體中文客製介面與無損音質版",
+  "description": "BitChord 專屬客製版本（custom-ui-1.3.4），包含 Apple Music 風格直向動態底欄、橫向雙欄歌單與播放器、完整繁體中文化、無損／Hi-Res 音軌熱切換與高精度逐字同步歌詞。",
   "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
   "website": "https://github.com/lilbenson/BitChord",
   "tintColor": "#FA2D48",
@@ -14,14 +14,14 @@
       "name": "BitChord (Custom UI)",
       "bundleIdentifier": "com.music.bitchord",
       "developerName": "lilbenson",
-      "subtitle": "Custom landscape & UI build for BitChord",
-      "localizedDescription": "BitChord custom UI build based on 1.0.2 with landscape Now Playing refactor, split-column playlist detail, and landscape sidebar rail.",
+      "subtitle": "繁體中文客製介面・無損音質・橫向雙欄",
+      "localizedDescription": "BitChord 客製介面版（基於 1.0.2），針對 iPhone 打造 Apple Music 風格直向動態底欄與橫向雙欄歌單／播放器，內建繁體中文介面、雙語無損音軌升級與高精度逐字同步歌詞。",
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
       "version": "1.3.21",
       "versionDate": "2026-12-13T11:18:38Z",
-      "versionDescription": "BitChord 1.3.21 (41) — Tighten bottom Glass Bar layout, eliminate 120Hz scroll-tracker redraw stalls, and offload lossless swap probing off MainActor [skip ci]",
+      "versionDescription": "- 調整底部毛玻璃導覽列與 MiniPlayer 高度並貼近 Home 橫條（移除雙重安全區留白）\n- 根治列表滑動卡頓凍結問題（改用零重繪捲動追蹤器並加入防抖遲滯門檻）\n- 將無損音質探測與熱切換緩衝全面背景化，升級音質時不卡 UI 手勢",
       "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.21-41.ipa",
       "size": 47460378,
       "appPermissions": {
@@ -33,7 +33,7 @@
           "version": "1.3.21",
           "buildVersion": "41",
           "date": "2026-12-13T11:18:38Z",
-          "localizedDescription": "BitChord 1.3.21 (41) — Tighten bottom Glass Bar layout, eliminate 120Hz scroll-tracker redraw stalls, and offload lossless swap probing off MainActor [skip ci]",
+          "localizedDescription": "- 調整底部毛玻璃導覽列與 MiniPlayer 高度並貼近 Home 橫條（移除雙重安全區留白）\n- 根治列表滑動卡頓凍結問題（改用零重繪捲動追蹤器並加入防抖遲滯門檻）\n- 將無損音質探測與熱切換緩衝全面背景化，升級音質時不卡 UI 手勢",
           "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.21-41.ipa",
           "size": 47460378,
           "minOSVersion": "17.0"
@@ -42,7 +42,7 @@
           "version": "1.3.20",
           "buildVersion": "40",
           "date": "2026-12-13T10:57:48Z",
-          "localizedDescription": "BitChord 1.3.20 (40) — Fix MiniPlayer play button drift on expand and lock Home-Explore-Library-Settings tab order [skip ci]",
+          "localizedDescription": "- 修正上滑展開時 MiniPlayer 播放鍵飄移重疊歌名的動畫異常\n- 鎖定直向底部導覽列順序為「首頁 ➔ 探索 ➔ 音樂庫 ➔ 設定」，並維持下滑三段式對稱收合",
           "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.20-40.ipa",
           "size": 47455412,
           "minOSVersion": "17.0"
@@ -51,7 +51,7 @@
           "version": "1.3.19",
           "buildVersion": "39",
           "date": "2026-12-13T10:35:06Z",
-          "localizedDescription": "BitChord 1.3.19 (39) — Polish iOS 26 3-segment search tab bar, inline MiniPlayer contrast, and soft bottom scroll edge [skip ci]",
+          "localizedDescription": "- 強化底部毛玻璃材質對比、細亮描邊與柔和捲動霧化邊緣，解決底圖與密集文字透字問題\n- 優化精簡版 MiniPlayer 佈局與截斷保護",
           "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.19-39.ipa",
           "size": 47423292,
           "minOSVersion": "17.0"
@@ -60,7 +60,7 @@
           "version": "1.3.18",
           "buildVersion": "38",
           "date": "2026-12-12T22:17:12Z",
-          "localizedDescription": "BitChord 1.3.18 (38) — Add iOS 26 scroll-down tab bar minimize with inline MiniPlayer and bottom scroll clearance [skip ci]",
+          "localizedDescription": "- 新增直向下滑自動收合底部導覽列與 MiniPlayer 為單排的動態效果\n- 補齊設定頁與各列表底部的捲動安全留白，避免最底端卡片與按鈕被底欄遮擋",
           "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.18-38.ipa",
           "size": 47390584,
           "minOSVersion": "17.0"
@@ -69,7 +69,7 @@
           "version": "1.3.17",
           "buildVersion": "37",
           "date": "2026-12-12T21:49:46Z",
-          "localizedDescription": "BitChord 1.3.17 (37) — Add Codemagic auto-cancel build script and permanent AI workflow rules [skip ci]",
+          "localizedDescription": "- 新增無損版本偏好設定（原版 Explicit 優先／保護版 Clean 優先）並智慧跟隨來源曲目屬性\n- 放寬高信賴度無損曲目時長容錯至 3.5 秒，減少因片尾空白差異錯失無損串流",
           "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.17-37.ipa",
           "size": 47360093,
           "minOSVersion": "17.0"
@@ -78,7 +78,7 @@
           "version": "1.3.16",
           "buildVersion": "36",
           "date": "2026-12-12T21:18:41Z",
-          "localizedDescription": "BitChord 1.3.16 (36) — Smooth lossless hot-swap pre-buffering, 150ms micro-crossfade, and continuous animated quality badge",
+          "localizedDescription": "- 優化無損熱切換預緩衝（至少預載 1.8 秒）與 150ms 微交叉淡入淡出，消除切軌爆音與卡頓\n- 讓「正在升級音質 ➔ 無損／Hi-Res 無損」狀態標籤全程銜接並加入平滑淡入淡出動畫",
           "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.16-36.ipa",
           "size": 47322201,
           "minOSVersion": "17.0"
@@ -87,7 +87,7 @@
           "version": "1.3.15",
           "buildVersion": "35",
           "date": "2026-12-12T20:46:16Z",
-          "localizedDescription": "BitChord 1.3.15 (35) — Add StreamChoice.forgetLastSession and harden bilingual canonical lookup typing",
+          "localizedDescription": "- 新增雙語原版中繼資料補完（解決繁中譯名導致熱門英文／華語歌無法升級無損的問題）\n- 升級高精度逐字同步歌詞引擎，強化歌名電影副標清洗與歌手／時長防呆驗證",
           "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.15-35.ipa",
           "size": 47312338,
           "minOSVersion": "17.0"
@@ -96,7 +96,7 @@
           "version": "1.3.14",
           "buildVersion": "34",
           "date": "2026-12-12T19:51:39Z",
-          "localizedDescription": "BitChord 1.3.14 (34) — Fix TrackMatcher wordSplit ICU regex crash and make Pattern/TextPattern non-trapping",
+          "localizedDescription": "- 修復 TrackMatcher 正規表達式初始化崩潰問題，全面改採非閃退安全建構\n- 搜尋結果與曲目解析優先採用 1:1 正方形專輯純音軌並過濾 MV 標題雜訊",
           "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.14-34.ipa",
           "size": 47231904,
           "minOSVersion": "17.0"
@@ -105,7 +105,7 @@
           "version": "1.3.13",
           "buildVersion": "33",
           "date": "2026-12-12T19:25:30Z",
-          "localizedDescription": "BitChord 1.3.13 (33) — Fix CJK track matching, port lossless upgrade/cache fixes, and add addon User-Agent headers",
+          "localizedDescription": "- 修復中／日／韓文歌名與歌手比對規則，讓多語系曲目正常觸發無損 Addon 升級\n- 移植上游無損升級與快取修復，補齊 Addon 串流 User-Agent 請求標頭",
           "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.13-33.ipa",
           "size": 47195268,
           "minOSVersion": "17.0"
@@ -114,7 +114,7 @@
           "version": "1.3.12",
           "buildVersion": "32",
           "date": "2026-12-12T18:35:51Z",
-          "localizedDescription": "BitChord 1.3.12 (32) — Evenly space landscape sidebar tabs, simplify mini dock to cover art, and smooth Now Playing transitions",
+          "localizedDescription": "- 橫向左側邊欄四個分頁改為平均垂直分佈，左下角迷你播放器精簡為純專輯封面\n- 優化迷你播放器展開／收合全螢幕播放器的阻尼彈簧轉場動畫",
           "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.12-32.ipa",
           "size": 47161117,
           "minOSVersion": "17.0"
@@ -123,7 +123,7 @@
           "version": "1.3.11",
           "buildVersion": "31",
           "date": "2026-12-12T18:14:05Z",
-          "localizedDescription": "BitChord 1.3.11 (31) — Publish IPA to GitHub Releases and update custom-source.json from Codemagic",
+          "localizedDescription": "- 導入 Codemagic 雲端建置並自動發佈 GitHub Releases 與更新 SideStore 軟體源",
           "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.11-31.ipa",
           "size": 47180597,
           "minOSVersion": "17.0"
@@ -132,7 +132,7 @@
           "version": "1.3.10",
           "buildVersion": "30",
           "date": "2026-12-12T06:25:32Z",
-          "localizedDescription": "BitChord 1.3.10 (30) — Update custom-source.json [skip ci]",
+          "localizedDescription": "- 新增音樂庫 Recently Played 本機持久化快取，消除進頁版面閃跳\n- 首頁新增橫向「你的媒體庫」播放清單卡片列，並補齊全 App 繁體中文介面與 YouTube Music `hl=zh-TW` 語系",
           "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.10-30.ipa",
           "size": 33807392,
           "minOSVersion": "17.0"
@@ -141,7 +141,7 @@
           "version": "1.3.9",
           "buildVersion": "29",
           "date": "2026-12-12T05:56:01Z",
-          "localizedDescription": "BitChord 1.3.9 (29) — Fix zsh nomatch error when build directory has no prior IPA",
+          "localizedDescription": "- 恢復 Explore 探索頁彩色曲風分類卡片並整合頂部搜尋欄\n- 建立每次發佈自動遞增主版本號機制，讓 SideStore 正確辨識更新",
           "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.9-29.ipa",
           "size": 33672860,
           "minOSVersion": "17.0"
@@ -150,7 +150,7 @@
           "version": "1.3.8",
           "buildVersion": "28",
           "date": "2026-12-12T05:30:16Z",
-          "localizedDescription": "BitChord 1.3.8 (28) — Remove Settings search bar, reorganize tabs, add Traditional Chinese, bump build to 28",
+          "localizedDescription": "- 移除設定頁頂部懸浮搜尋欄、重組四大主分頁並新增繁體中文語系支援\n- 建立 SideStore / AltStore 專屬軟體源（`custom-source.json`）與自動更新流程",
           "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.8-28.ipa",
           "size": 33674008,
           "minOSVersion": "17.0"
@@ -159,7 +159,7 @@
           "version": "1.3.8",
           "buildVersion": "27",
           "date": "2026-12-12T04:56:54Z",
-          "localizedDescription": "BitChord 1.3.8 (27) — Fix custom-source.json git sync ref and bump build number to 27",
+          "localizedDescription": "- 移除設定頁頂部懸浮搜尋欄、重組四大主分頁並新增繁體中文語系支援\n- 建立 SideStore / AltStore 專屬軟體源（`custom-source.json`）與自動更新流程",
           "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.8-27.ipa",
           "size": 33736513,
           "minOSVersion": "17.0"

@@ -5,7 +5,8 @@
    - 所有 Swift、UI、邏輯、資源或測試修改，一律同步寫入 `custom-overlay/` 內對應的完整路徑。
    - **嚴禁使用 `try! NSRegularExpression`**（亦禁止以 `preconditionFailure` 初始化正則表達式），所有正則必須採安全建構並提供安全 fallback，且使用 ICU 合法語法（不可在 Swift raw string 內寫 `\u{...}`）。
 
-2. **預設推送不觸發 Codemagic 編譯：**
+2. **預設推送不觸發 Codemagic 編譯（並同步更新 `CHANGELOG.md`）：**
+   - 每次修改功能或修復 Bug 時，順手將當次改動以簡潔的繁體中文條列寫入根目錄 `CHANGELOG.md` 最上方的 `## [Unreleased]` 區塊，供下次打包自動生成 SideStore 更新說明並歸檔。
    - 每次完成程式碼修改後，自動 `git add`、`git commit`（commit 訊息結尾加上 `[skip ci]`）並執行：
      ```bash
      git fetch origin refs/heads/custom-ui-1.3.4:refs/remotes/origin/custom-ui-1.3.4

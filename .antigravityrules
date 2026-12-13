@@ -4,7 +4,8 @@
    - All Swift / UI / logic / localization changes MUST be written to the corresponding path inside `custom-overlay/`.
    - Strictly NEVER use `try! NSRegularExpression` or `preconditionFailure` for regex initialization. All regular expressions must use safe fallbacks and valid ICU syntax (never `\u{...}` inside Swift raw strings).
 
-2. **Auto-commit & push without triggering Codemagic by default:**
+2. **Auto-commit & push without triggering Codemagic by default (and update `CHANGELOG.md`):**
+   - On every feature or bugfix change, append concise Traditional Chinese bullet points under `## [Unreleased]` in `CHANGELOG.md` so the next Codemagic build automatically populates SideStore release notes and archives them.
    - After every code modification, automatically commit (appending `[skip ci]` to the commit message so pushes do NOT trigger Codemagic/CI builds automatically) and push via `git push origin HEAD:refs/heads/custom-ui-1.3.4` (fetching/rebasing `refs/heads/custom-ui-1.3.4` first to avoid tag-name collisions).
    - NEVER stage, commit, or push `.env`, `.cm_last_build`, or any API tokens.
 
