@@ -322,7 +322,7 @@ private struct PortraitPlayer: View {
                     PlayerDeck(song: song, model: model, spread: spread)
                         .frame(maxWidth: NowPlayingLayout.maxWidth)
                         .padding(.horizontal, NowPlayingLayout.gutter)
-                        .padding(.top, 8)
+                        .padding(.top, 10)
                         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
                             let base = (height - spread).rounded()
                             if abs(base - deckBase) > 0.5 { deckBase = base }
@@ -344,7 +344,7 @@ private struct PortraitPlayer: View {
                 }
             }
             .padding(.top, insets.top)
-            .padding(.bottom, max(insets.bottom, 12) + 4)
+            .padding(.bottom, max(insets.bottom, 12) + 8)
             .dockFade()
             .zIndex(2)
             // On the backdrop, under the banner and the artwork overlay: the artwork stays sharp, and
@@ -417,18 +417,27 @@ private struct PortraitPlayer: View {
         )
     }
 
-    /// Height the artwork block doesn't need, handed to the two gaps around the transport, where a
-    /// tall screen should do its breathing — at most 24 pt (12 either side of the transport, on
-    /// top of the deck's own gaps). More than that read as a hole in the middle of the player;
-    /// the rest stays in the artwork block, whose two spacers split it above the sleeve and
-    /// below the credits, so the card sits centred rather than crowding the status bar.
+    /// Dynamic artwork height ceiling (~37.5% of screen height) so portrait Now Playing always
+    /// keeps Apple Music's breathable dark margin above and below the sleeve instead of crowding
+    /// the lower half's controls.
+    private var portraitArtCap: CGFloat {
+        size.height * 0.375
+    }
+
+    /// Proportional gap between the artwork and the title/artist credits row.
+    private var portraitArtTitleGap: CGFloat {
+        min(max(size.height * 0.032, 22), 30)
+    }
+
+    /// Extra vertical room distributed evenly across the deck (scrubber ↔ transport ↔ volume ↔
+    /// actions) on taller displays so every control band breathes uniformly without crowding.
     private var spread: CGFloat {
         let width = min(size.width - NowPlayingLayout.gutter * 2, NowPlayingLayout.maxWidth)
-        let middle = size.height - Self.topStrip - deckBase - 8 - max(insets.bottom, 12) - 4 + insets.bottom
-        let block = NowPlayingLayout.artTitleGap + NowPlayingLayout.headerHeight
-        let wantArt = min(width, middle - block)
-        let slack = max(middle - wantArt - block, 0)
-        return (min(slack, 24) / 2).rounded(.down) * 2
+        let middle = size.height - Self.topStrip - deckBase - 10 - max(insets.bottom, 12) - 8 + insets.bottom
+        let block = portraitArtTitleGap + NowPlayingLayout.headerHeight
+        let wantArt = min(width, portraitArtCap, max(middle - block, NowPlayingLayout.thumbSize))
+        let slack = max(middle - wantArt - block - 28, 0)
+        return (min(slack, 44) / 2).rounded(.down) * 2
     }
 
     // MARK: Backdrop
@@ -478,15 +487,18 @@ private struct PortraitPlayer: View {
     // MARK: Main block
 
     private func mainBlock() -> some View {
-        GeometryReader { geo in
-            let side = NowPlayingLayout.sleeveSide(width: geo.size.width, height: geo.size.height)
+        let gap = portraitArtTitleGap
+        let artCap = portraitArtCap
+        return GeometryReader { geo in
+            let availableForArt = geo.size.height - gap - NowPlayingLayout.headerHeight - 16
+            let side = max(min(geo.size.width - 4, artCap, availableForArt), NowPlayingLayout.thumbSize)
             VStack(spacing: 0) {
-                Spacer(minLength: 0)
+                Spacer(minLength: 12)
                 sleeve(side: side)
-                Spacer().frame(height: NowPlayingLayout.artTitleGap)
+                Spacer().frame(height: gap)
                 PlayerCredits(song: song, model: model)
                     .matchedGeometryEffect(id: "credits", in: namespace)
-                Spacer(minLength: 0)
+                Spacer(minLength: 6)
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }

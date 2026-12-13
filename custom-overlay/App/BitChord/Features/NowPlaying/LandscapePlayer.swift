@@ -34,18 +34,19 @@ struct LandscapePlayer: View {
 
     var body: some View {
         let compact = size.height < NowPlayingLayout.landscapeCompactHeight
-        let outerGutter: CGFloat = compact ? 16 : NowPlayingLayout.gutter
-        let columnGap: CGFloat = compact ? 20 : 28
+        let outerGutter: CGFloat = compact ? 20 : 32
+        let columnGap: CGFloat = compact ? 24 : 32
         ZStack(alignment: .top) {
             PlayerArtworkBlurBackdrop(url: PlayerArtworkLoader.url(for: song), palettes: app.palettes)
                 .dockFade()
             HStack(spacing: columnGap) {
-                // Pure artwork column: 1:1 square sized to fill the vertical safe area, vertically
-                // centred and trailing-aligned so its right edge stays close to the centre line.
+                // Pure artwork column: 1:1 square locked to 78% of available safe-area height so
+                // top, bottom, and leading margins stay symmetric and visually level with the
+                // vertically centred right control stack.
                 GeometryReader { geo in
-                    let side = min(geo.size.width, geo.size.height * 0.91)
+                    let side = min(geo.size.width * 0.92, geo.size.height * 0.78)
                     sleeve(side: side)
-                        .frame(width: geo.size.width, height: geo.size.height, alignment: .trailing)
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .center)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -77,8 +78,8 @@ struct LandscapePlayer: View {
             }
             .padding(.horizontal, outerGutter)
             .frame(maxWidth: Self.maxWidth)
-            .padding(.top, insets.top + (compact ? 22 : 26))
-            .padding(.bottom, insets.bottom + (compact ? 10 : 20))
+            .padding(.top, insets.top + (compact ? 24 : 28))
+            .padding(.bottom, insets.bottom + (compact ? 14 : 22))
             .padding(.leading, insets.leading)
             .padding(.trailing, insets.trailing)
             .dockFade()
@@ -271,7 +272,7 @@ struct LandscapePlayer: View {
     private func mainPane(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             PlayerCredits(song: song, model: model, staticTitle: true)
-            Spacer().frame(height: compact ? 5 : 11)
+            Spacer().frame(height: compact ? 8 : 12)
             PlayerDeck(
                 song: song,
                 model: model,
@@ -280,10 +281,9 @@ struct LandscapePlayer: View {
                 distributed: false,
                 transportSpacing: compact ? 44 : 50
             )
-            Spacer().frame(height: compact ? 20 : 26)
+            Spacer().frame(height: compact ? 12 : 18)
             PlayerActions(song: song, model: model, showsOutputCaption: false)
         }
-        .padding(.top, compact ? 16 : 18)
         .frame(maxWidth: NowPlayingLayout.maxWidth)
         .frame(maxHeight: .infinity, alignment: .center)
     }

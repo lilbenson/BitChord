@@ -291,18 +291,19 @@ struct PlayerDeck: View {
                 }
             }
             PlayerScrubberView(scrub: model.scrub, loading: player.isSwappingVersion, badge: PlayerQuality.badge(player: player, app: app))
-            // Portrait gaps (before spread): 10 above the transport, 14 below it, 10 above
-            // the action row — Apple Music's even, compact rhythm, neither crowded nor loose.
+            // Balanced vertical rhythm across scrubber, transport, volume, and bottom actions:
+            // distributes portrait `spread` smoothly across all three gaps while keeping compact
+            // landscape controls cleanly separated with zero overlap.
             if distributed {
                 Spacer(minLength: compact ? 6 : 14)
             } else {
-                Spacer().frame(height: (compact ? 0 : 10) + spread / 2)
+                Spacer().frame(height: (compact ? 6 : 14) + spread * 0.38)
             }
             PlayerTransport(compact: compact, buttonSpacing: transportSpacing)
             if distributed {
                 Spacer(minLength: compact ? 6 : 14)
             } else {
-                Spacer().frame(height: (compact ? 0 : 14) + spread / 2)
+                Spacer().frame(height: (compact ? 8 : 16) + spread * 0.38)
             }
             if settings.hideVolumeBar {
                 // The slot keeps its footprint: a display preference shouldn't move the controls.
@@ -311,7 +312,7 @@ struct PlayerDeck: View {
                 PlayerVolumeRow { model.volumeDragging = $0 }
             }
             if showsActions {
-                Spacer().frame(height: 10)
+                Spacer().frame(height: 14 + spread * 0.24)
                 PlayerActions(song: song, model: model)
             }
         }
