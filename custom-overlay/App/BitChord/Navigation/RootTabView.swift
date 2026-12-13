@@ -21,6 +21,7 @@ struct RootTabView: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var downloadsReady = false
     @State private var isLandscape = false
+    @State private var bottomSafeInset: CGFloat = 0
     /// Tabs the user has actually visited; avoids eagerly mounting unvisited tabs (especially
     /// Explore/Search) on launch or rotation while keeping NavigationStacks alive across portrait
     /// and landscape transitions.
@@ -46,9 +47,9 @@ struct RootTabView: View {
             if !isLandscape {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
-                    FloatingPortraitBottomChrome(selection: tabSelection)
+                    FloatingPortraitBottomChrome(selection: tabSelection, bottomSafeInset: bottomSafeInset)
                 }
-                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .ignoresSafeArea([.container, .keyboard], edges: .bottom)
             }
         }
         .environment(bottomChrome)
@@ -64,6 +65,11 @@ struct RootTabView: View {
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height + $0.safeAreaInsets.top + $0.safeAreaInsets.bottom }) {
             router.nowPlaying.travel = $0
+        }
+        .onGeometryChange(for: CGFloat.self, of: { $0.safeAreaInsets.bottom }) { inset in
+            if abs(inset - bottomSafeInset) > 0.5 {
+                bottomSafeInset = inset
+            }
         }
         .onGeometryChange(for: Bool.self, of: { $0.size.width > $0.size.height && $0.size.width >= 600 }) { next in
             if next != isLandscape {
@@ -405,27 +411,36 @@ private struct QueueNoticeOverlay: View {
 }
 
 /// Portrait floating bottom chrome matching Apple Music (iOS 26):
-/// - Expanded: two stacked frosted capsules — full MiniPlayer above the 4-tab bar strictly
-///   ordered Home -> Explore -> Library -> Settings.
-/// - Collapsed (on scroll down): single symmetric 50pt row of
+/// - Expanded: two compact stacked frosted capsules hugged cleanly above the Home Indicator —
+///   52pt MiniPlayer (6pt gap) above the 52pt 4-tab bar strictly ordered Home -> Explore -> Library -> Settings.
+/// - Collapsed (on scroll down): single symmetric 48pt row of
 ///   `[Active Tab Circle] + [Compact MiniPlayer] + [Search Circle]`, driven by one unified spring
 ///   and a single persistent MiniPlayer instance so Play/Pause never drifts or overlaps text.
 private struct FloatingPortraitBottomChrome: View {
     @Binding var selection: AppTab
+    let bottomSafeInset: CGFloat
 
     @Environment(PlayerController.self) private var player
     @Environment(AppSettings.self) private var settings
     @Environment(BottomChromeState.self) private var bottomChrome
 
-    private static let barHeight: CGFloat = 58
-    private static let compactHeight: CGFloat = 50
-    private static let gap: CGFloat = 8
+    private static let barHeight: CGFloat = 52
+    private static let compactHeight: CGFloat = 48
+    private static let verticalGap: CGFloat = 6
+    private static let horizontalGap: CGFloat = 8
+
+    /// Places the bottom edge of the chrome ~5pt above the Home Indicator pill (which occupies the
+    /// bottom ~13pt of the 34pt safe area on Face ID iPhones) instead of stacking on top of the
+    /// full 34pt safe-area inset.
+    private var bottomEdgePadding: CGFloat {
+        bottomSafeInset > 0 ? max(17, bottomSafeInset - 16) : 8
+    }
 
     var body: some View {
         let collapsed = bottomChrome.isCollapsed
         let hasSong = player.currentSong != nil
-        let bottomOffset: CGFloat = collapsed ? 0 : (Self.barHeight + Self.gap)
-        let horizontalInset: CGFloat = collapsed ? (Self.compactHeight + Self.gap) : 0
+        let bottomOffset: CGFloat = collapsed ? 0 : (Self.barHeight + Self.verticalGap)
+        let horizontalInset: CGFloat = collapsed ? (Self.compactHeight + Self.horizontalGap) : 0
 
         VStack(spacing: 8) {
             QueueNoticeOverlay(bottomPadding: 0)
@@ -456,10 +471,10 @@ private struct FloatingPortraitBottomChrome: View {
             }
             .padding(.horizontal, AppTheme.gutter)
             .frame(maxWidth: AppTheme.floatingBarMaxWidth)
-            .padding(.bottom, 6)
+            .padding(.bottom, bottomEdgePadding)
         }
         .background(alignment: .bottom) {
-            BottomFadeScrim(height: collapsed ? 84 : (hasSong ? 148 : 96))
+            BottomFadeScrim(height: collapsed ? 76 : (hasSong ? 136 : 86))
                 .ignoresSafeArea(edges: .bottom)
         }
         .animation(BottomChromeState.spring, value: collapsed)
@@ -474,10 +489,10 @@ private struct FloatingPortraitBottomChrome: View {
                 Button {
                     selection = tab
                 } label: {
-                    VStack(spacing: 2) {
+                    VStack(spacing: 1) {
                         Image(systemName: tab.symbol)
-                            .font(.system(size: 18, weight: active ? .semibold : .regular))
-                            .frame(height: 21)
+                            .font(.system(size: 17, weight: active ? .semibold : .regular))
+                            .frame(height: 19)
                         Text(tab.title)
                             .font(.system(size: 10, weight: active ? .semibold : .medium))
                             .lineLimit(1)
@@ -517,7 +532,7 @@ private struct FloatingPortraitBottomChrome: View {
             bottomChrome.expand()
         } label: {
             Image(systemName: iconTab.symbol)
-                .font(.system(size: 19, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: Self.compactHeight, height: Self.compactHeight)
                 .contentShape(Circle())
@@ -538,7 +553,7 @@ private struct FloatingPortraitBottomChrome: View {
             bottomChrome.expand()
         } label: {
             Image(systemName: AppSymbol.search)
-                .font(.system(size: 19, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(isSearch ? AppTheme.accentRed : Color.primary)
                 .frame(width: Self.compactHeight, height: Self.compactHeight)
                 .contentShape(Circle())

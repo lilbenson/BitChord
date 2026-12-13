@@ -202,6 +202,8 @@ extension View {
 }
 
 /// Shared scroll-collapse controller for the portrait floating bottom chrome.
+/// Observed ONLY by ``FloatingPortraitBottomChrome`` so state flips never invalidate or re-layout
+/// underlying ``ScrollView`` / ``List`` trees.
 @MainActor
 @Observable
 final class BottomChromeState {
@@ -209,18 +211,19 @@ final class BottomChromeState {
 
     var isCollapsed: Bool = false
 
-    func collapse() {
-        guard !isCollapsed else { return }
+    func setCollapsed(_ collapsed: Bool) {
+        guard collapsed != isCollapsed else { return }
         withAnimation(Self.spring) {
-            isCollapsed = true
+            isCollapsed = collapsed
         }
     }
 
+    func collapse() {
+        setCollapsed(true)
+    }
+
     func expand() {
-        guard isCollapsed else { return }
-        withAnimation(Self.spring) {
-            isCollapsed = false
-        }
+        setCollapsed(false)
     }
 }
 
@@ -270,6 +273,101 @@ struct FloatingChromeSurface<S: InsettableShape>: View {
     }
 }
 
+/// Non-observable mutable reference box for ``BottomChromeScrollTracker``. Storing per-tick scroll
+/// math outside `@State` guarantees ZERO SwiftUI body invalidations while scrolling at 120 Hz.
+@available(iOS 18.0, *)
+@MainActor
+private final class ScrollTrackerBox {
+    var phase: ScrollPhase = .idle
+    var lastOffset: CGFloat?
+    var accumulator: CGFloat = 0
+    var lastToggle: ContinuousClock.Instant?
+
+    static let collapseThreshold: CGFloat = 28
+    static let expandThreshold: CGFloat = 20
+    static let cooldown: Duration = .milliseconds(180)
+
+    func reset() {
+        accumulator = 0
+        lastOffset = nil
+    }
+
+    func updatePhase(_ newPhase: ScrollPhase) {
+        phase = newPhase
+        if newPhase == .idle || newPhase == .tracking {
+            accumulator = 0
+        }
+    }
+
+    /// Evaluates scroll geometry and returns a new target collapse boolean ONLY when the target
+    /// genuinely needs to flip from `currentlyCollapsed`; returns `nil` on every no-op tick.
+    func nextCollapseState(offset: CGFloat, maxOffset: CGFloat, currentlyCollapsed: Bool) -> Bool? {
+        // Short pages that barely scroll never collapse.
+        guard maxOffset > 96 else {
+            lastOffset = offset
+            accumulator = 0
+            return currentlyCollapsed ? false : nil
+        }
+
+        // Reaching or animating back to the top always expands the bar immediately.
+        if offset <= 8 {
+            lastOffset = offset
+            accumulator = 0
+            if currentlyCollapsed {
+                lastToggle = .now
+                return false
+            }
+            return nil
+        }
+
+        // Only actual user dragging or momentum deceleration flips collapse state; programmatic
+        // layout updates or async loads simply resync the baseline offset without triggering UI.
+        guard phase == .interacting || phase == .decelerating else {
+            lastOffset = offset
+            return nil
+        }
+
+        // Ignore bottom rubber-band overscroll so bouncing never inverts state.
+        if offset > maxOffset + 4 {
+            lastOffset = offset
+            return nil
+        }
+
+        guard let prev = lastOffset else {
+            lastOffset = offset
+            return nil
+        }
+        let delta = offset - prev
+        lastOffset = offset
+
+        // Filter sub-pixel jitter and abrupt layout jumps.
+        guard abs(delta) >= 0.5, abs(delta) < 140 else { return nil }
+
+        // Reset accumulated travel whenever vertical scroll direction reverses.
+        if (delta > 0 && accumulator < 0) || (delta < 0 && accumulator > 0) {
+            accumulator = 0
+        }
+        accumulator += delta
+
+        let now = ContinuousClock.now
+        if let lastToggle, now - lastToggle < Self.cooldown {
+            return nil
+        }
+
+        if !currentlyCollapsed && accumulator >= Self.collapseThreshold {
+            accumulator = 0
+            lastToggle = now
+            return true
+        }
+        if currentlyCollapsed && accumulator <= -Self.expandThreshold {
+            accumulator = 0
+            lastToggle = now
+            return false
+        }
+        return nil
+    }
+}
+
 @available(iOS 18.0, *)
 private struct BottomChromeScrollTracker: ViewModifier {
     private struct Metrics: Equatable {
@@ -280,79 +378,36 @@ private struct BottomChromeScrollTracker: ViewModifier {
     @Environment(BottomChromeState.self) private var chrome: BottomChromeState?
     @Environment(\.isActiveBottomChromeTab) private var isActiveTab
 
-    @State private var phase: ScrollPhase = .idle
-    @State private var lastOffset: CGFloat?
-    @State private var accumulator: CGFloat = 0
+    // Reference box is allocated once and never reassigned, so scroll ticks cause zero SwiftUI
+    // state invalidations or List/ScrollView re-layouts.
+    @State private var box = ScrollTrackerBox()
 
     func body(content: Content) -> some View {
         content
             .onScrollPhaseChange { _, newPhase in
-                phase = newPhase
-                if newPhase == .idle || newPhase == .tracking {
-                    accumulator = 0
-                }
+                box.updatePhase(newPhase)
             }
             .onScrollGeometryChange(for: Metrics.self) { geo in
-                let offset = geo.contentOffset.y + geo.contentInsets.top
-                let maxOffset = max(0, geo.contentSize.height - geo.containerSize.height + geo.contentInsets.top + geo.contentInsets.bottom)
+                // Quantize to whole points so sub-pixel momentum steps don't fire redundant callbacks.
+                let offset = (geo.contentOffset.y + geo.contentInsets.top).rounded()
+                let maxOffset = max(0, geo.contentSize.height - geo.containerSize.height + geo.contentInsets.top + geo.contentInsets.bottom).rounded()
                 return Metrics(offset: offset, maxOffset: maxOffset)
             } action: { _, next in
                 guard isActiveTab, let chrome else {
-                    lastOffset = next.offset
-                    accumulator = 0
+                    box.lastOffset = next.offset
+                    box.accumulator = 0
                     return
                 }
-                // Short pages that barely scroll never collapse.
-                guard next.maxOffset > 80 else {
-                    lastOffset = next.offset
-                    accumulator = 0
-                    if chrome.isCollapsed { chrome.expand() }
-                    return
-                }
-                // Reaching or animating back to the top always expands the bar.
-                if next.offset <= 8 {
-                    lastOffset = next.offset
-                    accumulator = 0
-                    if chrome.isCollapsed { chrome.expand() }
-                    return
-                }
-                // Only actual user dragging/coasting flips collapse state; programmatic layout
-                // updates or async loads simply resync the baseline offset.
-                guard phase == .interacting || phase == .decelerating else {
-                    lastOffset = next.offset
-                    return
-                }
-                // Ignore bottom rubber-band overscroll so bouncing does not invert state.
-                if next.offset > next.maxOffset + 4 {
-                    lastOffset = next.offset
-                    return
-                }
-                guard let prev = lastOffset else {
-                    lastOffset = next.offset
-                    return
-                }
-                let delta = next.offset - prev
-                lastOffset = next.offset
-                guard abs(delta) >= 0.5, abs(delta) < 140 else { return }
-
-                if (delta > 0 && accumulator < 0) || (delta < 0 && accumulator > 0) {
-                    accumulator = 0
-                }
-                accumulator += delta
-
-                if !chrome.isCollapsed && accumulator >= 20 {
-                    accumulator = 0
-                    chrome.collapse()
-                } else if chrome.isCollapsed && accumulator <= -14 {
-                    accumulator = 0
-                    chrome.expand()
+                if let target = box.nextCollapseState(
+                    offset: next.offset,
+                    maxOffset: next.maxOffset,
+                    currentlyCollapsed: chrome.isCollapsed
+                ) {
+                    chrome.setCollapsed(target)
                 }
             }
             .onChange(of: isActiveTab) { _, active in
-                if !active {
-                    accumulator = 0
-                    lastOffset = nil
-                }
+                if !active { box.reset() }
             }
     }
 }
@@ -365,7 +420,7 @@ struct TabScrollBottomClearance: ViewModifier {
 
     func body(content: Content) -> some View {
         let playing = player?.currentSong != nil
-        let targetFloor: CGFloat = playing ? 182 : 116
+        let targetFloor: CGFloat = playing ? 150 : 92
         let margin: CGFloat = isLandscape
             ? minimumClearance
             : max(minimumClearance, targetFloor - reportedBottom)

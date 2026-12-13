@@ -632,17 +632,24 @@ final class QualityUpgradeController {
         let engine = player.engine
         let warming = ContinuousClock.now
         let warmed = await withDeadline(Self.proveTimeout) { @Sendable () async -> WarmedHead? in
-            let layout = await sources.warmUpgradeHead(for: song, stream: found, tag: tag)
-            QualityUpgradeController.log("upgrade warm: header " + (layout.map { "of \($0.headerRange.upperBound) bytes" } ?? "unread (fixed opening)")
-                + " in \(TrackLog.ms(since: warming))ms", song)
-            guard let layout, let reference else { return WarmedHead(layout: nil) }
-            // Where the playhead is once the header is in, not before it: the window has to hold
-            // the swap, and the swap lands wherever the playhead has got to.
-            let position = await engine.position
-            let window = await sources.warmUpgradeSwapPoint(for: song, stream: found, tag: tag, layout: layout, position: position, duration: reference)
-            QualityUpgradeController.log("upgrade warm: swap window " + (window.map { "[\($0.lowerBound), \($0.upperBound))" } ?? "none")
-                + " for \(String(format: "%.1f", position)) s, done at \(TrackLog.ms(since: warming))ms", song)
-            return WarmedHead(layout: layout)
+            let work = Task.detached(priority: .utility) { () async -> WarmedHead in
+                let layout = await sources.warmUpgradeHead(for: song, stream: found, tag: tag)
+                QualityUpgradeController.log("upgrade warm: header " + (layout.map { "of \($0.headerRange.upperBound) bytes" } ?? "unread (fixed opening)")
+                    + " in \(TrackLog.ms(since: warming))ms", song)
+                guard let layout, let reference else { return WarmedHead(layout: nil) }
+                // Where the playhead is once the header is in, not before it: the window has to hold
+                // the swap, and the swap lands wherever the playhead has got to.
+                let position = await engine.position
+                let window = await sources.warmUpgradeSwapPoint(for: song, stream: found, tag: tag, layout: layout, position: position, duration: reference)
+                QualityUpgradeController.log("upgrade warm: swap window " + (window.map { "[\($0.lowerBound), \($0.upperBound))" } ?? "none")
+                    + " for \(String(format: "%.1f", position)) s, done at \(TrackLog.ms(since: warming))ms", song)
+                return WarmedHead(layout: layout)
+            }
+            return await withTaskCancellationHandler {
+                await work.value
+            } onCancel: {
+                work.cancel()
+            }
         }
         guard !Task.isCancelled else {
             upgrade.endAudition(song.videoId)
@@ -685,12 +692,19 @@ final class QualityUpgradeController {
             let cache = player.sources.cache
             let key = AudioCacheKey(trackID: song.videoId, rendition: tag)
             let ready = await withDeadline(Self.proveTimeout) { @Sendable () async -> Bool? in
-                let position = await engine.position
-                guard let window = await sources.warmUpgradeSwapPoint(for: song, stream: found, tag: tag, layout: layout,
-                                                                      position: position, duration: reference),
-                      let cache else { return true }
-                let ranges = await cache.cachedRanges(of: key)
-                return UpgradeWarm.covers(ranges, window)
+                let work = Task.detached(priority: .utility) { () async -> Bool in
+                    let position = await engine.position
+                    guard let window = await sources.warmUpgradeSwapPoint(for: song, stream: found, tag: tag, layout: layout,
+                                                                          position: position, duration: reference),
+                          let cache else { return true }
+                    let ranges = await cache.cachedRanges(of: key)
+                    return UpgradeWarm.covers(ranges, window)
+                }
+                return await withTaskCancellationHandler {
+                    await work.value
+                } onCancel: {
+                    work.cancel()
+                }
             }
             guard !Task.isCancelled else { return }
             guard ready == true else {
@@ -1069,7 +1083,7 @@ final class QualityUpgradeController {
                     }
                 }
             }
-            guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return true }
+            guard (try? await Task.sleep(for: .milliseconds(120))) != nil else { return true }
         }
         return false
     }

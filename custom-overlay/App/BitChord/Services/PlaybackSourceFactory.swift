@@ -462,7 +462,7 @@ final class PlaybackSourceFactory {
     /// The entry is the one ``forcedAssetFactory(for:stream:tag:silent:)`` fills. The first read is
     /// the size of HTTPAudioSource's length probe: an upgrade's URL never states its length, so
     /// those bytes are on the wire before anything else, and keeping all of them costs nothing.
-    func warmUpgradeHead(for song: Song, stream: ResolvedStream, tag: String) async -> UpgradeWarm.Layout? {
+    nonisolated func warmUpgradeHead(for song: Song, stream: ResolvedStream, tag: String) async -> UpgradeWarm.Layout? {
         guard let cache, let source = upgradeSource(for: stream) else { return nil }
         let key = AudioCacheKey(trackID: song.videoId, rendition: tag)
         var through = HTTPAudioSource.probeBytes
@@ -494,7 +494,7 @@ final class PlaybackSourceFactory {
     /// The copy replaces one already playing, so after its header the swap's first read lands
     /// here, not at the copy's start.
     @discardableResult
-    func warmUpgradeSwapPoint(for song: Song, stream: ResolvedStream, tag: String, layout: UpgradeWarm.Layout,
+    nonisolated func warmUpgradeSwapPoint(for song: Song, stream: ResolvedStream, tag: String, layout: UpgradeWarm.Layout,
                               position: TimeInterval, duration: TimeInterval) async -> Range<Int64>? {
         guard let cache, let source = upgradeSource(for: stream),
               let window = UpgradeWarm.window(layout, position: position, duration: duration) else { return nil }
@@ -507,7 +507,7 @@ final class PlaybackSourceFactory {
     /// loader answers itself. No re-mint on refusal, as in ``forcedAssetFactory(for:stream:tag:silent:)``:
     /// a fresh URL could splice another file into the rendition entry, and a dead one fails the
     /// proof that follows.
-    private func upgradeSource(for stream: ResolvedStream) -> HTTPAudioSource? {
+    nonisolated private func upgradeSource(for stream: ResolvedStream) -> HTTPAudioSource? {
         guard !stream.url.isFileURL, !stream.isHLS, !SourcePlaylistLoader.handles(stream.url) else { return nil }
         return HTTPAudioSource(stream: stream, session: session, onRefused: onRefused)
     }

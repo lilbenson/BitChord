@@ -140,6 +140,7 @@ extension AudioPlayerEngine {
             // A deck told to play is heard this long after, in the track's own seconds; and no less
             // than the time a synchronized start needs to be scheduled in (see `handOver`).
             let latency = max(crossfade.startLatency, Self.swapSyncLead) * Double(rate)
+            var pollInterval: Duration = .milliseconds(80)
             if let target = cue, deck.current === entry, target - at <= lead + 1 {
                 let late = at - (target - latency)
                 let ready = deck.isReadyForSwap(at: target, minimumBuffer: Self.swapMinBuffer)
@@ -151,6 +152,11 @@ extension AudioPlayerEngine {
                 }
                 if late >= 0, ready, playWhenReady {
                     return await handOver(to: entry, on: deck, at: target, from: session, replacing: replacing)
+                }
+                // Only tighten MainActor polling right before the scheduled handover; while still
+                // pre-buffering remotely, stay at 80 ms so UI scroll gestures remain 120 Hz smooth.
+                if ready, (target - latency) - at <= 0.6 {
+                    pollInterval = .milliseconds(15)
                 }
             } else {
                 // Not cued yet, or a seek moved the playhead away from the cue.
@@ -165,7 +171,7 @@ extension AudioPlayerEngine {
                 if deck.current === entry { deck.seek(to: next) } else { deck.setCurrent(entry, at: next) }
                 deck.preroll()
             }
-            guard (try? await Task.sleep(for: .milliseconds(10))) != nil else { return false }
+            guard (try? await Task.sleep(for: pollInterval)) != nil else { return false }
         }
         return false
     }
@@ -196,13 +202,13 @@ extension AudioPlayerEngine {
             let measured = max(crossfade.startLatency, Self.swapPreSeekLead) * Double(rate)
             let due = ContinuousClock.now + .seconds(1) + .seconds(max(cue - session.position, 0) / Double(rate))
             while session.position < cue - measured {
-                guard ContinuousClock.now < due, stillOn(), (try? await Task.sleep(for: .milliseconds(5))) != nil else { return false }
+                guard ContinuousClock.now < due, stillOn(), (try? await Task.sleep(for: .milliseconds(12))) != nil else { return false }
             }
             deck.play()
         }
         let sounding = ContinuousClock.now + .seconds(1) + .seconds(max(cue - session.position, 0) / Double(rate))
         while !(deck.isPlaying && deck.position > cue) {
-            guard ContinuousClock.now < sounding, stillOn(), (try? await Task.sleep(for: .milliseconds(5))) != nil else {
+            guard ContinuousClock.now < sounding, stillOn(), (try? await Task.sleep(for: .milliseconds(12))) != nil else {
                 deck.pause()
                 return false
             }

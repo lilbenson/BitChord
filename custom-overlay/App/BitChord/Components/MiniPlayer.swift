@@ -57,11 +57,11 @@ struct MiniPlayer: View {
     @GestureState private var dragging = false
 
     private var artworkSize: CGFloat {
-        isInline ? 32 : 40
+        isInline ? 30 : 36
     }
 
     private var artworkCorner: CGFloat {
-        isInline ? 7 : AppTheme.artCorner
+        isInline ? 6 : AppTheme.artCorner
     }
 
     var body: some View {
@@ -73,8 +73,8 @@ struct MiniPlayer: View {
     @ViewBuilder
     private func content(_ song: Song) -> some View {
         let shape = Capsule(style: .continuous)
-        let playDim: CGFloat = isInline ? 34 : 38
-        let nextDim: CGFloat = 36
+        let playDim: CGFloat = isInline ? 32 : 36
+        let nextDim: CGFloat = 34
 
         let bar = HStack(spacing: isInline ? 8 : 10) {
             ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: artworkCorner)
@@ -117,8 +117,8 @@ struct MiniPlayer: View {
             // High layout priority + fixed intrinsic width + geometryGroup() ensure Play/Pause
             // rides along the right edge smoothly and never lags over the song title on expand.
             HStack(spacing: 0) {
-                playPauseButton(buttonDim: playDim, iconSize: isInline ? 18 : 21)
-                nextButton(buttonDim: nextDim, iconSize: 20)
+                playPauseButton(buttonDim: playDim, iconSize: isInline ? 17 : 20)
+                nextButton(buttonDim: nextDim, iconSize: 19)
                     .frame(width: isInline ? 0 : nextDim, height: nextDim)
                     .opacity(isInline ? 0 : 1)
                     .allowsHitTesting(!isInline)
@@ -131,7 +131,7 @@ struct MiniPlayer: View {
         }
         .padding(.horizontal, isInline ? 10 : 12)
         .frame(maxWidth: .infinity)
-        .frame(height: isInline ? 50 : 56)
+        .frame(height: isInline ? 48 : 52)
         .geometryGroup()
         .overlay(alignment: .bottom) {
             MiniPlayerProgress()
