@@ -28,6 +28,7 @@ protocol CollectionsService: AnyObject {
     func browseSongs(_ browseId: String) async throws -> YTMusicRepository.SongPage
     func moreSongs(_ token: String) async throws -> YTMusicRepository.SongPage
     func artistPage(_ browseId: String) async throws -> ArtistPage
+    func searchArtists(_ query: String) async throws -> [BrowseItem]
     func allSongs(_ browseId: String) async throws -> [Song]
     func shelfItems(_ browseId: String) async throws -> [ShelfItem]
     func playlistOwned(_ browseId: String) async throws -> Bool?
@@ -74,6 +75,10 @@ protocol CollectionsService: AnyObject {
     func releaseIsDownloading(_ browseId: String) -> Bool
 }
 
+extension CollectionsService {
+    func searchArtists(_ query: String) async throws -> [BrowseItem] { [] }
+}
+
 /// The app's service: the shared repository, the account manager and the download library.
 @MainActor
 final class LiveCollectionsService: CollectionsService {
@@ -117,6 +122,14 @@ final class LiveCollectionsService: CollectionsService {
     func browseSongs(_ browseId: String) async throws -> YTMusicRepository.SongPage { try await repository.browseSongs(browseId: browseId) }
     func moreSongs(_ token: String) async throws -> YTMusicRepository.SongPage { try await repository.moreSongs(token: token) }
     func artistPage(_ browseId: String) async throws -> ArtistPage { try await repository.artistPage(browseId: browseId) }
+    func searchArtists(_ query: String) async throws -> [BrowseItem] {
+        try await repository.search(query: query, filter: .artists).compactMap { result -> BrowseItem? in
+            if case .browse(let item) = result, item.type == .artist, !item.browseId.isEmpty {
+                return item
+            }
+            return nil
+        }
+    }
     func allSongs(_ browseId: String) async throws -> [Song] { try await repository.allSongs(browseId: browseId) }
     func shelfItems(_ browseId: String) async throws -> [ShelfItem] { try await repository.shelfItems(browseId: browseId) }
     func playlistOwned(_ browseId: String) async throws -> Bool? { try await repository.playlistOwned(browseId: browseId) }

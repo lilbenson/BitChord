@@ -412,7 +412,9 @@ public final class YTMusicRepository: Sendable {
             let shelves = await withTaskGroup(of: (Int, HomeShelf).self) { group -> [HomeShelf] in
                 for (index, feed) in Self.libraryFeeds.enumerated() {
                     group.addTask {
-                        (index, HomeShelf(title: feed.title, items: (try? await self.itemsPaged(feed.browseId)) ?? []))
+                        let rawItems = (try? await self.itemsPaged(feed.browseId)) ?? []
+                        let items = feed.title == "Artists" ? Self.deduplicateArtistShelfItems(rawItems) : rawItems
+                        return (index, HomeShelf(title: feed.title, items: items))
                     }
                 }
                 var collected: [(Int, HomeShelf)] = []
@@ -432,6 +434,29 @@ public final class YTMusicRepository: Sendable {
                 likedContinuation: likedPage?.continuation
             )
         }
+    }
+
+    /// Deduplicates `Library -> Artists` cards by normalized display name (stripped of `" - Topic"`
+    /// and case/width-folded) so duplicate or abnormal YouTube Music `artistId` entries never split
+    /// or pollute the user's artist list.
+    private static func deduplicateArtistShelfItems(_ items: [ShelfItem]) -> [ShelfItem] {
+        var seen = Set<String>()
+        var result: [ShelfItem] = []
+        result.reserveCapacity(items.count)
+        for item in items {
+            var name = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            for suffix in [" - Topic", " - topic", " – Topic", " — Topic"] where name.hasSuffix(suffix) {
+                name = String(name.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let key = name.split(whereSeparator: \.isWhitespace)
+                .joined(separator: " ")
+                .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+            let dedupKey = key.isEmpty ? (item.browseId ?? item.title) : key
+            if seen.insert(dedupKey).inserted {
+                result.append(item)
+            }
+        }
+        return result
     }
 
     /// Finishes syncing the liked collection into ``LikeState``, following `firstToken` page by page

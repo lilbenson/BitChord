@@ -1,5 +1,6 @@
 import BitChordCore
 import SwiftUI
+import UIKit
 
 // Ports the scaffold of MainActivity.kt: four tabs (FloatingBottomBar), each with its own page
 // stack, the mini player riding above the tab bar, the queue-action toast, sheets over everything,
@@ -424,6 +425,13 @@ private struct FloatingPortraitBottomChrome: View {
     @Environment(PlayerController.self) private var player
     @Environment(AppSettings.self) private var settings
     @Environment(BottomChromeState.self) private var bottomChrome
+    @Environment(\.colorScheme) private var colorScheme
+
+    @State private var tabBarWidth: CGFloat = 0
+    @State private var isDraggingTabBar = false
+    @State private var dragTabX: CGFloat = 0
+    @State private var hoveredTab: AppTab?
+    @GestureState private var tabBarDragActive = false
 
     private static let barHeight: CGFloat = 52
     private static let compactHeight: CGFloat = 48
@@ -484,44 +492,134 @@ private struct FloatingPortraitBottomChrome: View {
 
     private func expandedTabBar(collapsed: Bool) -> some View {
         let shape = Capsule(style: .continuous)
-        return HStack(spacing: 2) {
-            ForEach(AppTab.allCases) { tab in
-                let active = selection == tab
-                Button {
-                    selection = tab
-                } label: {
-                    VStack(spacing: 1) {
-                        Image(systemName: tab.symbol)
-                            .font(.system(size: 17, weight: active ? .semibold : .regular))
-                            .frame(height: 19)
-                        Text(tab.title)
-                            .font(.system(size: 10, weight: active ? .semibold : .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                            // Drop tab labels immediately as collapse begins so 4 titles never overlap.
-                            .opacity(collapsed ? 0 : 1)
-                            .animation(.easeOut(duration: 0.10), value: collapsed)
+        let tabs = AppTab.allCases
+        let count = max(tabs.count, 1)
+        let inset: CGFloat = 4
+        let trackWidth = max(tabBarWidth - inset * 2, 1)
+        let slotWidth = trackWidth / CGFloat(count)
+        let activeTab = hoveredTab ?? selection
+        let selectedIndex = tabs.firstIndex(of: selection) ?? 0
+        let indicatorWidth = isDraggingTabBar ? min(slotWidth * 1.06, trackWidth) : slotWidth
+        let restingX = CGFloat(selectedIndex) * slotWidth
+        let draggedX = min(max(dragTabX - indicatorWidth / 2, 0), max(trackWidth - indicatorWidth, 0))
+        let indicatorX = isDraggingTabBar ? draggedX : restingX
+
+        return ZStack(alignment: .leading) {
+            // Sliding iOS 26 Liquid Glass selection pill: follows finger 1:1 on horizontal drag
+            // with subtle swell & specular rim, snapping smoothly to the chosen tab on release.
+            if tabBarWidth > inset * 2 {
+                Capsule(style: .continuous)
+                    .fill(
+                        isDraggingTabBar
+                            ? (colorScheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.10))
+                            : AppTheme.accentRed.opacity(0.15)
+                    )
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .fill(AppTheme.accentRed.opacity(isDraggingTabBar ? 0.16 : 0))
                     }
-                    .foregroundStyle(active ? AppTheme.accentRed : Color.primary.opacity(0.72))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: Self.barHeight - 8)
-                    .background {
-                        if active {
-                            Capsule(style: .continuous)
-                                .fill(AppTheme.accentRed.opacity(0.14))
-                        }
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                Color.white.opacity(isDraggingTabBar ? (colorScheme == .dark ? 0.34 : 0.45) : (colorScheme == .dark ? 0.10 : 0.0)),
+                                lineWidth: isDraggingTabBar ? 0.75 : 0.5
+                            )
                     }
-                    .contentShape(Capsule(style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier(tab.accessibilityID)
+                    .shadow(
+                        color: .black.opacity(isDraggingTabBar ? 0.22 : 0),
+                        radius: isDraggingTabBar ? 8 : 0,
+                        y: isDraggingTabBar ? 2 : 0
+                    )
+                    .frame(width: indicatorWidth, height: Self.barHeight - (isDraggingTabBar ? 4 : 8))
+                    .scaleEffect(isDraggingTabBar ? 1.03 : 1.0)
+                    .offset(x: inset + indicatorX)
+                    .animation(
+                        isDraggingTabBar
+                            ? .interactiveSpring(response: 0.16, dampingFraction: 0.86)
+                            : .spring(response: 0.32, dampingFraction: 0.82),
+                        value: indicatorX
+                    )
+                    .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isDraggingTabBar)
+                    .allowsHitTesting(false)
             }
+
+            HStack(spacing: 0) {
+                ForEach(tabs) { tab in
+                    let highlighted = activeTab == tab
+                    Button {
+                        selection = tab
+                    } label: {
+                        VStack(spacing: 1) {
+                            Image(systemName: tab.symbol)
+                                .font(.system(size: 17, weight: highlighted ? .semibold : .regular))
+                                .frame(height: 19)
+                            Text(tab.title)
+                                .font(.system(size: 10, weight: highlighted ? .semibold : .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                // Drop tab labels immediately as collapse begins so 4 titles never overlap.
+                                .opacity(collapsed ? 0 : 1)
+                                .animation(.easeOut(duration: 0.10), value: collapsed)
+                        }
+                        .foregroundStyle(highlighted ? AppTheme.accentRed : Color.primary.opacity(0.72))
+                        .scaleEffect(isDraggingTabBar && highlighted ? 1.05 : 1.0)
+                        .animation(.spring(response: 0.22, dampingFraction: 0.78), value: highlighted)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: Self.barHeight - 8)
+                        .contentShape(Capsule(style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier(tab.accessibilityID)
+                }
+            }
+            .padding(.horizontal, inset)
         }
-        .padding(.horizontal, 4)
         .frame(height: Self.barHeight)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+            if abs(width - tabBarWidth) > 0.5 { tabBarWidth = width }
+        }
         .geometryGroup()
         .background {
             FloatingChromeSurface(shape: shape, reduceBlur: settings.reduceDynamicBlur)
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 8, coordinateSpace: .local)
+                .updating($tabBarDragActive) { _, state, _ in state = true }
+                .onChanged { value in
+                    guard !collapsed, tabBarWidth > inset * 2 else { return }
+                    if !isDraggingTabBar {
+                        guard abs(value.translation.width) >= abs(value.translation.height) else { return }
+                        isDraggingTabBar = true
+                    }
+                    let innerX = min(max(value.location.x - inset, 0), trackWidth)
+                    dragTabX = innerX
+                    let index = min(max(Int(innerX / slotWidth), 0), count - 1)
+                    let target = tabs[index]
+                    if hoveredTab != target {
+                        hoveredTab = target
+                        let feedback = UISelectionFeedbackGenerator()
+                        feedback.selectionChanged()
+                    }
+                }
+                .onEnded { _ in
+                    guard isDraggingTabBar else { return }
+                    let target = hoveredTab
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                        isDraggingTabBar = false
+                        hoveredTab = nil
+                    }
+                    if let target, target != selection {
+                        selection = target
+                    }
+                }
+        )
+        .onChange(of: tabBarDragActive) { _, active in
+            if !active && isDraggingTabBar {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                    isDraggingTabBar = false
+                    hoveredTab = nil
+                }
+            }
         }
     }
 

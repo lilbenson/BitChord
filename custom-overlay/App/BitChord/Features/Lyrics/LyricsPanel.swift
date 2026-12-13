@@ -212,6 +212,7 @@ struct LyricsPanelContent: View {
 
     var body: some View {
         let picking = share?.picking ?? false
+        let showsDiscs = chrome.active && chrome.controlsOpen && !picking
         ZStack(alignment: .bottom) {
             if lines.isEmpty {
                 emptyState
@@ -228,6 +229,7 @@ struct LyricsPanelContent: View {
                     reduceMotion: reduceMotion,
                     systemReduceMotion: systemReduceMotion,
                     particleTrigger: reduceMotion ? 0 : translation.transition,
+                    showsBottomDiscs: showsDiscs,
                     picking: picking,
                     picks: share?.picks ?? [],
                     canPick: share != nil,
@@ -237,7 +239,8 @@ struct LyricsPanelContent: View {
                 )
             }
             LyricsTranslationDiscs(translation: translation, hasLyrics: !lines.isEmpty,
-                                   shown: chrome.active && chrome.controlsOpen && !picking)
+                                   shown: showsDiscs)
+                .padding(.bottom, 2)
             // The bar arrives and leaves without a transition of its own: it is an instruction over
             // the words, and one that has to be legible the instant it is on.
             if let share, share.picking {
@@ -310,6 +313,7 @@ private struct LyricsList: View {
     let reduceMotion: Bool
     let systemReduceMotion: Bool
     let particleTrigger: Int
+    let showsBottomDiscs: Bool
     /// A pick is open: the page holds still, the lower-half tap stands down, and the rows light up
     /// rather than seek.
     let picking: Bool
@@ -371,14 +375,15 @@ private struct LyricsList: View {
                             }
                     }
                 }
-                .padding(.horizontal, max(chrome.bleed - LyricsPanelMetrics.glowRoom, 0))
-                // Room to scroll the last line up to the top of the page.
-                .padding(.bottom, viewportHeight * 0.8)
+                .padding(.horizontal, max(chrome.bleed - LyricsPanelMetrics.glowRoom, 4) + 6)
+                // Room to scroll the last line cleanly above the bottom translate/romanize discs.
+                .padding(.bottom, max(viewportHeight * 0.8, 120))
                 .animation(reduceMotion ? nil : LyricMotion.easing(milliseconds: 460), value: subLines == nil)
             }
             .scrollBounceBehavior(.basedOnSize)
             // The followed line rests at this margin, whatever its height: see followAnchor.
             .contentMargins(.top, LyricsPanelMetrics.followTop, for: .scrollContent)
+            .contentMargins(.bottom, showsBottomDiscs ? 58 : 20, for: .scrollContent)
             .coordinateSpace(name: Self.space)
             // Masked before bleeding out: a mask applied after the negative padding is sized to the
             // panel's own column, which shaved the bloom and every start-aligned line's first
@@ -551,8 +556,18 @@ private struct LyricsList: View {
             LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
                 .frame(height: LyricsPanelMetrics.edgeFade)
             Color.black
-            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                .frame(height: LyricsPanelMetrics.edgeFade)
+            // Deeper smooth bottom mask so scrolled lyrics dissolve cleanly before reaching the
+            // floating romanize / translate discs and never overlap those icons.
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0),
+                    .init(color: .black.opacity(0.42), location: 0.48),
+                    .init(color: .clear, location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: showsBottomDiscs ? 72 : 44)
         }
     }
 

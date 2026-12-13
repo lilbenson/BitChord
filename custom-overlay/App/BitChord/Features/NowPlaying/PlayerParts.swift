@@ -142,7 +142,7 @@ struct PlayerCredits: View {
                     }
                 }
                     .contentShape(Rectangle())
-                    .onTapGesture { open(song.artistId) }
+                    .onTapGesture { openArtist(song.artistId, name: song.artist) }
                     .accessibilityAddTraits(song.artistId == nil ? [] : .isLink)
                     .accessibilityIdentifier("nowPlaying.artist")
             }
@@ -172,6 +172,14 @@ struct PlayerCredits: View {
         Haptics.shared.play(.tap)
         router.nowPlaying.close()
         router.open(AppRoute.browse(browseId))
+    }
+
+    private func openArtist(_ browseId: String?, name: String) {
+        guard let browseId, !browseId.isEmpty else { return }
+        Haptics.shared.play(.tap)
+        router.nowPlaying.close()
+        let seed = BrowseItem(browseId: browseId, title: name, subtitle: L10n.artist, thumbnailUrl: nil, type: .artist)
+        router.open(.artist(browseId: browseId, seed: seed))
     }
 }
 

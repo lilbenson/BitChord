@@ -158,7 +158,12 @@ public final class LyricsRepository: Sendable {
         prioritizeSyllableSync: Bool = false,
         onEvent: (@Sendable (LyricsProviderEvent) async -> Void)? = nil
     ) async -> LyricsResult? {
-        let sequence = order.filter { sources.contains($0) } + LyricsSource.allCases.filter { sources.contains($0) && !order.contains($0) }
+        let baseSequence = order.filter { sources.contains($0) } + LyricsSource.allCases.filter { sources.contains($0) && !order.contains($0) }
+        // Always try synced-capable sources before plain-text-only fallbacks (YouTube Music tab & Genius)
+        // even if an older saved `lyrics_source_order` ranked plain text higher.
+        let syncedSequence = baseSequence.filter { !Self.plainOnlySources.contains($0) }
+        let plainSequence = baseSequence.filter { Self.plainOnlySources.contains($0) }
+        let sequence = syncedSequence + plainSequence
         if sequence.isEmpty { return nil }
 
         // Every source but SimpMusic is asked for a name, and YouTube's is not the name
@@ -223,40 +228,50 @@ public final class LyricsRepository: Sendable {
         let launch: @Sendable (LyricsSource) -> Task<LyricsResult?, Never> = { [self] source in
             Task { await self.attempt(source, request: started, onEvent: onEvent) }
         }
-        // Genius is a plain text web scraper. To preserve bandwidth and avoid rate limits, it
-        // starts lazily and is only contacted if every higher-priority source missed.
-        for source in sequence where source != .genius {
+        // Launch all synced-capable sources eagerly in parallel; plain-text-only fallbacks
+        // (YouTube Music Lyrics tab and Genius) start lazily only if every synced source misses.
+        for source in syncedSequence {
             bag.insert(source, launch(source))
         }
 
         return await withTaskCancellationHandler {
-            var lineSynced: LyricsResult?
+            var syncedFallback: LyricsResult?
+            var plainFallback: LyricsResult?
             var winner: LyricsResult?
             for source in sequence {
                 if Task.isCancelled { break }
-                // Already holding a line-synced (or plain) answer: Genius has nothing to add.
-                if lineSynced != nil && source == .genius { continue }
+                // Once we have ANY timed/synced lyrics, never fall back to plain-text-only providers.
+                if syncedFallback != nil && Self.plainOnlySources.contains(source) { break }
+                // Once a plain-text fallback is already held, no need to scrape Genius too.
+                if plainFallback != nil && source == .genius { continue }
                 let task = bag.task(for: source) ?? bag.insert(source, launch(source))
                 guard let found = await task.value else { continue }
                 if found.isWordSynced {
                     winner = found
                     break
                 }
-                if !prioritizeSyllableSync && found.isTimed {
-                    winner = found
-                    break
+                if found.isTimed {
+                    if !prioritizeSyllableSync {
+                        winner = found
+                        break
+                    }
+                    if syncedFallback == nil { syncedFallback = found }
+                } else if plainFallback == nil {
+                    plainFallback = found
                 }
-                // A plain answer held as the fallback gives way to a timed one behind it.
-                if lineSynced == nil || (found.isTimed && lineSynced?.isTimed == false) { lineSynced = found }
             }
             // Whoever lost the race is no longer worth waiting on — but is waited for, so
             // their cancellation is reported before this returns.
             await bag.cancelAndDrain()
-            return winner ?? lineSynced
+            return winner ?? syncedFallback ?? plainFallback
         } onCancel: {
             bag.cancelAll()
         }
     }
+
+    /// Plain-text-only sources that never carry synced timestamps and are consulted only when
+    /// every synced-capable source misses.
+    private static let plainOnlySources: Set<LyricsSource> = [.youtubeMusic, .genius]
 
     /// Chinese-native catalogues prefer the localized (CJK) query first and fall back to canonical
     /// English; international catalogues do the reverse.

@@ -28,9 +28,9 @@ public enum LyricsSource: String, Codable, Hashable, Sendable, CaseIterable, Ide
     case kuGou = "KUGOU"
     case paxSenixSpotify = "PAXSENIX_SPOTIFY"
     case megalobiz = "MEGALOBIZ"
-    case youtubeMusic = "YOUTUBE_MUSIC"
     case youtubeTranscript = "YOUTUBE_TRANSCRIPT"
-    // 3. Plain text last resort
+    // 3. Plain text last resort (used only when all synced/timed sources miss)
+    case youtubeMusic = "YOUTUBE_MUSIC"
     case genius = "GENIUS"
 
     public var id: String { rawValue }

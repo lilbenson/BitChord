@@ -587,6 +587,87 @@ final class CollectionsStore {
         return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
     }
 
+    /// Guard against corrupted YouTube Music `artistId` links (e.g. a Nan Quan Mama track whose
+    /// `artistId` resolves to an unrelated channel like "Cheikh Krimo"). When the returned channel
+    /// name disagrees with the displayed artist name, searches YouTube Music by the displayed name:
+    /// - If the current `browseId` appears in the search results (valid cross-script alias such as
+    ///   "周杰倫" ↔ "Jay Chou"), keeps the loaded page.
+    /// - Otherwise loads the top matching official / Topic artist channel for the displayed name.
+    private func resolveMismatchedArtistIfNeeded(browseId: String, expectedName: String, loaded: ArtistPage) async -> ArtistPage {
+        let primaryExpected = Self.primaryArtistName(expectedName)
+        guard !primaryExpected.isEmpty else { return loaded }
+        let loadedName = loaded.name ?? ""
+        if !loadedName.isEmpty && Self.artistNamesMatchDirectly(expected: expectedName, actual: loadedName) {
+            return loaded
+        }
+        guard let candidates = try? await service.searchArtists(primaryExpected), !candidates.isEmpty else {
+            return loaded
+        }
+        // Valid bilingual/cross-script alias (e.g. "周杰倫" returning "Jay Chou" with same channelId).
+        if candidates.contains(where: { $0.browseId == browseId }) {
+            return loaded
+        }
+        let best = candidates.first(where: {
+            $0.browseId != browseId && Self.artistNamesMatchDirectly(expected: expectedName, actual: $0.title)
+        }) ?? candidates.first(where: { $0.browseId != browseId })
+        guard let best, let corrected = try? await service.artistPage(best.browseId) else {
+            return loaded
+        }
+        return corrected
+    }
+
+    private static func primaryArtistName(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for suffix in [" - Topic", " - topic", " – Topic", " — Topic"] where value.hasSuffix(suffix) {
+            value = String(value.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        for sep in [" feat. ", " ft. ", " Feat. ", " Ft. ", " & ", ", ", "、", " / ", " x ", " X "] {
+            if let range = value.range(of: sep) {
+                let head = value[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !head.isEmpty {
+                    value = head
+                    break
+                }
+            }
+        }
+        return value
+    }
+
+    private static func normalizeArtistForMatch(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for suffix in [" - Topic", " - topic", " – Topic", " — Topic", " VEVO", "VEVO", " Official"] where value.hasSuffix(suffix) {
+            value = String(value.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let folded = value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+        let scalars = folded.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+        return String(String.UnicodeScalarView(scalars))
+    }
+
+    private static func artistMatchTokens(_ raw: String) -> Set<String> {
+        let folded = raw.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+        let parts = folded.unicodeScalars.split { !CharacterSet.alphanumerics.contains($0) }
+            .map { String(String.UnicodeScalarView($0)) }
+            .filter { $0.count >= 2 && $0 != "topic" && $0 != "official" && $0 != "music" && $0 != "vevo" && $0 != "the" }
+        return Set(parts)
+    }
+
+    private static func artistNamesMatchDirectly(expected: String, actual: String) -> Bool {
+        let expFull = normalizeArtistForMatch(expected)
+        let expPrimary = normalizeArtistForMatch(primaryArtistName(expected))
+        let actFull = normalizeArtistForMatch(actual)
+        guard !expFull.isEmpty, !actFull.isEmpty else { return false }
+        if expFull == actFull || expPrimary == actFull { return true }
+        if actFull.count >= 2 && (expFull.contains(actFull) || actFull.contains(expFull)) { return true }
+        if !expPrimary.isEmpty, expPrimary.count >= 2, actFull.count >= 2,
+           (expPrimary.contains(actFull) || actFull.contains(expPrimary)) { return true }
+        let expTokens = artistMatchTokens(expected)
+        let actTokens = artistMatchTokens(actual)
+        if !expTokens.isEmpty && !actTokens.isEmpty && !expTokens.isDisjoint(with: actTokens) {
+            return true
+        }
+        return false
+    }
+
     /// Opens a page: drawn at once from what the card or row knew, then filled in (MainViewModel's
     /// `openDetail`), and a long track list followed to its end behind the reader (`fillIn`).
     func openPage(_ browseId: String, seed: BrowseItem?, type fallback: BrowseType) async {
@@ -609,7 +690,13 @@ final class CollectionsStore {
             loaded.songs = downloaded.isEmpty ? .error(L10n.downloadedPlaylistEmpty) : .success(downloaded)
         } else if type == .artist {
             do {
-                let artist = try await service.artistPage(browseId)
+                var artist = try await service.artistPage(browseId)
+                // Artist Resolution Guard: YouTube Music occasionally binds an unrelated channel id
+                // to a track (e.g. "Nan Quan Mama" -> "Cheikh Krimo"). Verify the returned channel
+                // against the song's displayed artist name and re-resolve via artist search if mismatched.
+                if !title.isEmpty {
+                    artist = await resolveMismatchedArtistIfNeeded(browseId: browseId, expectedName: title, loaded: artist)
+                }
                 loaded.sections = artist.sections
                 if let art = artist.thumbnailUrl { loaded.thumbnailUrl = art }
                 if let name = artist.name, !name.isEmpty { loaded.title = name }
