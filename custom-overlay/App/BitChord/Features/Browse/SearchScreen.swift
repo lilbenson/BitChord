@@ -72,6 +72,11 @@ struct SearchScreen: View {
                     .tabScrollBottomClearance()
                     .scrollDismissesKeyboard(.immediately)
                     .onChange(of: search.scrollResetTrigger) { _, _ in proxy.scrollTo(Self.topAnchor, anchor: .top) }
+                    .onChange(of: model.router.scrollToTopTrigger[.explore]) { _, _ in
+                        withAnimation(.easeInOut(duration: 0.35)) {
+                            proxy.scrollTo(Self.topAnchor, anchor: .top)
+                        }
+                    }
                 }
             }
         }

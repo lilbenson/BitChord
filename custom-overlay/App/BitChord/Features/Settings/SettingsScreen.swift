@@ -43,27 +43,36 @@ struct SettingsScreen: View {
 
     var body: some View {
         let groups = SettingsCatalog.groups(visibility: visibility, search: SettingsSearch(""))
-        List {
-            ForEach(groups) { group in
-                SettingsGroup(header: group.header) {
-                    ForEach(Array(group.rows.enumerated()), id: \.element.id) { index, spec in
-                        let nextIsSub = index + 1 < group.rows.count && group.rows[index + 1].isSubRow
-                        rowView(spec.id)
-                            .id(spec.id)
-                            .listRowSeparator(nextIsSub ? .hidden : .automatic, edges: .bottom)
-                            .listRowSeparator(spec.isSubRow && index > 0 ? .hidden : .automatic, edges: .top)
+        ScrollViewReader { scrollProxy in
+            List {
+                ForEach(groups) { group in
+                    SettingsGroup(header: group.header) {
+                        ForEach(Array(group.rows.enumerated()), id: \.element.id) { index, spec in
+                            let nextIsSub = index + 1 < group.rows.count && group.rows[index + 1].isSubRow
+                            rowView(spec.id)
+                                .id(spec.id)
+                                .listRowSeparator(nextIsSub ? .hidden : .automatic, edges: .bottom)
+                                .listRowSeparator(spec.isSubRow && index > 0 ? .hidden : .automatic, edges: .top)
+                        }
+                    }
+                    .id(group.id)
+                }
+
+                Section {
+                    SettingsColophon()
+                        .listRowBackground(Color.clear)
+                }
+            }
+            .settingsGroupList()
+            .softTopScrollEdge()
+            .onChange(of: router.scrollToTopTrigger[.search]) { _, _ in
+                if let firstRow = groups.first?.rows.first?.id {
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        scrollProxy.scrollTo(firstRow, anchor: .top)
                     }
                 }
-                .id(group.id)
-            }
-
-            Section {
-                SettingsColophon()
-                    .listRowBackground(Color.clear)
             }
         }
-        .settingsGroupList()
-        .softTopScrollEdge()
         .navigationTitle(L10n.settings)
         .navigationBarTitleDisplayMode(.large)
         .navigationDestination(isPresented: $openingSpotifyCanvas) { SpotifyCanvasSetupScreen() }

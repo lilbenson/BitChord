@@ -25,6 +25,9 @@ final class AppRouter {
     private(set) var searchFocusRequest = 0
     /// A party invite waiting for the Listen Together screen to offer joining it.
     var pendingPartyInvite: ParsedInvite?
+    /// Incremented when the user taps the already-selected tab while it is at its root, signaling
+    /// the root screen's scroll view to smoothly return to the top (shared by portrait & landscape).
+    var scrollToTopTrigger: [AppTab: Int] = [:]
 
     struct PendingSearch: Hashable {
         var query: String
@@ -51,11 +54,16 @@ final class AppRouter {
         paths[tab] = path
     }
 
-    /// The tab bar: selects `tab`. Tapping the tab already showing pops it to its root, as iOS
-    /// does. Never auto-focuses Search on tab switch or rotation; users tap the search field directly.
+    /// The tab bar: selects `tab`. Tapping the tab already showing pops it to its root if pushed,
+    /// or triggers a smooth scroll-to-top if already at root. Never auto-focuses Search on tab
+    /// switch or rotation; users tap the search field directly.
     func select(_ tab: AppTab) {
         if tab == selectedTab {
-            paths[tab] = []
+            if !(paths[tab]?.isEmpty ?? true) {
+                paths[tab] = []
+            } else {
+                scrollToTopTrigger[tab, default: 0] += 1
+            }
         }
         selectedTab = tab
     }

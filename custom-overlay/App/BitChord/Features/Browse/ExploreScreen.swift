@@ -20,28 +20,36 @@ struct ExploreCategoryGrid: View {
 
     var body: some View {
         let state = explore.state
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                // One container per state (see HomeScreen: rows of different branches sharing ids
-                // in one lazy stack keep drawing the old branch).
-                switch state {
-                case .loading:
-                    ExploreSkeleton()
-                case .error(let message):
-                    BrowseMessage(message: message, actionTitle: L10n.retry) { reload() }
-                case .success(let sections):
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(sections, id: \.title) { section in
-                            MoodGenreGrid(section: section) { model.router.open(.moodGenre($0)) }
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear.frame(height: 0).id("explore.top")
+                    // One container per state (see HomeScreen: rows of different branches sharing ids
+                    // in one lazy stack keep drawing the old branch).
+                    switch state {
+                    case .loading:
+                        ExploreSkeleton()
+                    case .error(let message):
+                        BrowseMessage(message: message, actionTitle: L10n.retry) { reload() }
+                    case .success(let sections):
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(sections, id: \.title) { section in
+                                MoodGenreGrid(section: section) { model.router.open(.moodGenre($0)) }
+                            }
                         }
                     }
                 }
+                .padding(.bottom, 16)
             }
-            .padding(.bottom, 16)
+            .softTopScrollEdge()
+            .tabScrollBottomClearance()
+            .refreshable { await explore.refresh(model.repository) }
+            .onChange(of: model.router.scrollToTopTrigger[.explore]) { _, _ in
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    scrollProxy.scrollTo("explore.top", anchor: .top)
+                }
+            }
         }
-        .softTopScrollEdge()
-        .tabScrollBottomClearance()
-        .refreshable { await explore.refresh(model.repository) }
         #if DEBUG
         .onChange(of: explore.state.value?.first?.items.first) { _, first in
             if let first, BrowseDebugLaunch.take("moodGenre") != nil { model.router.open(.moodGenre(first)) }

@@ -4,12 +4,14 @@ import SwiftUI
 
 /// What the account has been listening to, most recent first (ports ui/screens/HistoryScreen.kt).
 ///
-/// A plain list rather than a page with a header: no single cover stands for a history. Tapping a
-/// row plays it with the rest of the history behind it — the list doubles as a queue already
-/// approved once. Loaded on every visit; signed out, it says so.
+/// Renders progressively inside a `LazyVStack` (initial viewport window expanding on scroll) and
+/// defers background history refresh + cover prefetching off the push transition so tapping
+/// "Show all" from Recently Played responds to vertical scrolling immediately with zero stall.
 struct HistoryScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(PlayerController.self) private var player
+
+    @State private var visibleCount = 30
 
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
 
@@ -22,19 +24,26 @@ struct HistoryScreen: View {
                     ForEach(0..<10, id: \.self) { _ in SongRowSkeleton() }
                 case .error(let message):
                     MessageState(message: message, actionLabel: L10n.tryAgain) {
-                        Task { await store.loadHistory() }
+                        Task { await store.loadHistory(force: true) }
                     }
                 case .success(let songs):
-                    // Keyed by position as well: the feed is deduplicated, but a list keyed on
-                    // something that could repeat is one bad response from a crash.
-                    ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
+                    let count = min(songs.count, visibleCount)
+                    ForEach(0..<count, id: \.self) { index in
+                        let song = songs[index]
                         CollectionsSongRow(song: song) {
                             player.play(songs, startAt: index, source: QueueSource(title: L10n.history, type: .history))
                         } onMore: {
                             model.router.present(.songActions(song))
                         }
-                        .prefetchingCovers(after: index, in: songs) { [$0.thumbnailUrl] }
-                        if index < songs.count - 1 { RowDivider(color: Color(.separator).opacity(0.5)) }
+                        .onAppear {
+                            if index + 10 >= count, count < songs.count {
+                                visibleCount = min(songs.count, count + 40)
+                            }
+                            if index % 4 == 0 {
+                                prefetchCoversAsync(after: index, in: songs)
+                            }
+                        }
+                        if index < count - 1 { RowDivider(color: Color(.separator).opacity(0.5)) }
                     }
                 }
             }
@@ -43,8 +52,29 @@ struct HistoryScreen: View {
         .collectionsListBottomInset()
         .navigationTitle(L10n.history)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: store.service.listenerKey) { await store.loadHistory() }
+        .refreshable {
+            await store.loadHistory(force: true)
+        }
+        .task(id: store.service.listenerKey) {
+            // Let the NavigationStack push transition finish smoothly before checking for updates.
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            await store.loadHistory()
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.history")
+    }
+
+    private func prefetchCoversAsync(after index: Int, in songs: [Song]) {
+        let slice = Array(songs.dropFirst(index + 1).prefix(8).compactMap(\.thumbnailUrl))
+        guard !slice.isEmpty else { return }
+        let pixels = ArtworkSize.row
+        Task.detached(priority: .utility) {
+            let urls = slice.compactMap { Artwork.resized($0, to: pixels).flatMap(URL.init(string:)) }
+            guard !urls.isEmpty else { return }
+            await MainActor.run {
+                ArtworkImageCache.shared.prefetch(urls, pixels: pixels)
+            }
+        }
     }
 }

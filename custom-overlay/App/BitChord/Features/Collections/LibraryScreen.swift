@@ -25,51 +25,61 @@ struct LibraryScreen: View {
 
     var body: some View {
         let store = store
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                recentlyPlayedSection(store: store)
-                pinnedPlaylistsSection(store: store)
-                ReplayEntry(cards: store.replayCards, holder: store.service.accountName,
-                            memberSince: store.replayMemberSince) { _ in
-                    // Android opens Replay at the tapped card's chart (the banner: the intro). The
-                    // shell's route carries no landing page yet — requested change in the
-                    // Collections report: `.replay(landing: page)`.
-                    model.router.open(.replay)
-                }
-                let onDevice = LibraryShelves.onDevice(settings: settings, downloadedPlaylists: store.service.downloadedPlaylists)
-                LibraryGridShelf(shelf: onDevice, onOpen: open, onLongPress: longPress) {
-                    showAll(onDevice)
-                }
-                if !store.service.isSignedIn {
-                    MessageState(message: L10n.librarySignInDescription, actionLabel: L10n.signIn) {
-                        model.router.present(.googleSignIn)
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    Color.clear.frame(height: 0).id("library.top")
+                    recentlyPlayedSection(store: store)
+                    pinnedPlaylistsSection(store: store)
+                    ReplayEntry(cards: store.replayCards, holder: store.service.accountName,
+                                memberSince: store.replayMemberSince) { _ in
+                        // Android opens Replay at the tapped card's chart (the banner: the intro). The
+                        // shell's route carries no landing page yet — requested change in the
+                        // Collections report: `.replay(landing: page)`.
+                        model.router.open(.replay)
                     }
-                } else {
-                    switch store.library {
-                    case .loading:
-                        ForEach(0..<3, id: \.self) { _ in ShelfSkeleton().padding(.bottom, 26) }
-                    case .error(let message):
-                        MessageState(message: message, actionLabel: L10n.retry) {
-                            Task { await store.loadLibrary() }
+                    if !store.service.isSignedIn {
+                        MessageState(message: L10n.librarySignInDescription, actionLabel: L10n.signIn) {
+                            model.router.present(.googleSignIn)
                         }
-                    case .success(let page):
-                        accountShelves(page)
+                    } else {
+                        switch store.library {
+                        case .loading:
+                            ForEach(0..<3, id: \.self) { _ in ShelfSkeleton().padding(.bottom, 26) }
+                        case .error(let message):
+                            MessageState(message: message, actionLabel: L10n.retry) {
+                                Task { await store.loadLibrary() }
+                            }
+                        case .success(let page):
+                            accountShelves(page)
+                        }
+                    }
+                    // Placed after Subscriptions so Playlists, Albums, Artists, and Subscriptions
+                    // lead the Library ahead of local / On Device storage.
+                    let onDevice = LibraryShelves.onDevice(settings: settings, downloadedPlaylists: store.service.downloadedPlaylists)
+                    LibraryGridShelf(shelf: onDevice, onOpen: open, onLongPress: longPress) {
+                        showAll(onDevice)
                     }
                 }
             }
+            // The large title occupies its own space above the scroll view and collapses into the
+            // bar on scroll; the soft edge keeps content dissolving under the bar instead of
+            // hitting the hard iOS 26 shadow, so the title never sits on the cards.
+            .softTopScrollEdge()
+            .collectionsListBottomInset()
+            .onChange(of: model.router.scrollToTopTrigger[.library]) { _, _ in
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    scrollProxy.scrollTo("library.top", anchor: .top)
+                }
+            }
         }
-        // The large title occupies its own space above the scroll view and collapses into the
-        // bar on scroll; the soft edge keeps content dissolving under the bar instead of
-        // hitting the hard iOS 26 shadow, so the title never sits on the cards.
-        .softTopScrollEdge()
-        .collectionsListBottomInset()
         .navigationTitle(L10n.library)
         .navigationBarTitleDisplayMode(.large)
         .refreshable {
             async let replay: Void = store.loadReplay()
             if store.service.isSignedIn {
                 await store.refreshLibrary()
-                await store.loadHistory()
+                await store.loadHistory(force: true)
                 await store.loadPlaylistsIfNeeded()
             }
             await replay

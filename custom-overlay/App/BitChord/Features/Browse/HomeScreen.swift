@@ -28,52 +28,60 @@ struct HomeScreen: View {
     var body: some View {
         let state = feed.state
         GeometryReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if !model.accounts.isSignedIn {
-                        SignInBanner { model.router.present(.googleSignIn) }
-                            .padding(.bottom, 8)
-                    }
-                    // Each state gets a container of its own. The shell's version switched states
-                    // inside one LazyVStack, skeletons as `ForEach(0..<4, id: \.self)` and shelves as
-                    // `ForEach(…, id: \.offset)`: the same ids, so the lazy stack kept the skeleton
-                    // rows it already had and Home stayed on its skeleton over a loaded feed.
-                    switch state {
-                    case .loading:
-                        VStack(alignment: .leading, spacing: 0) {
-                            if feed.recentlyPlayedLoading {
-                                RecentsSkeleton(listLayout: settings.homeRecentsViewType == .list, width: proxy.size.width)
-                                // Recents owns the leading layout while it loads, so the feed
-                                // behind it starts with ordinary shelves rather than a hero.
-                                FeedSkeleton(firstIsHero: false, width: proxy.size.width)
-                            } else {
-                                FeedSkeleton(width: proxy.size.width)
-                            }
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Color.clear.frame(height: 0).id("home.top")
+                        if !model.accounts.isSignedIn {
+                            SignInBanner { model.router.present(.googleSignIn) }
+                                .padding(.bottom, 8)
                         }
-                        .transition(.opacity)
-                    case .error(let message):
-                        BrowseMessage(message: message, actionTitle: L10n.retry) { reload() }
-                        // The feed needs a connection; what's already on the device doesn't.
-                        Button(DownloadsText.offlineBackup) { model.router.open(.offlineBackup) }
-                            .buttonStyle(.borderedProminent)
-                            .buttonBorderShape(.capsule)
-                            .frame(maxWidth: .infinity)
-                            .accessibilityIdentifier("home.offlineBackup")
-                    case .success(let shelves):
-                        shelfList(shelves, width: proxy.size.width)
+                        // Each state gets a container of its own. The shell's version switched states
+                        // inside one LazyVStack, skeletons as `ForEach(0..<4, id: \.self)` and shelves as
+                        // `ForEach(…, id: \.offset)`: the same ids, so the lazy stack kept the skeleton
+                        // rows it already had and Home stayed on its skeleton over a loaded feed.
+                        switch state {
+                        case .loading:
+                            VStack(alignment: .leading, spacing: 0) {
+                                if feed.recentlyPlayedLoading {
+                                    RecentsSkeleton(listLayout: settings.homeRecentsViewType == .list, width: proxy.size.width)
+                                    // Recents owns the leading layout while it loads, so the feed
+                                    // behind it starts with ordinary shelves rather than a hero.
+                                    FeedSkeleton(firstIsHero: false, width: proxy.size.width)
+                                } else {
+                                    FeedSkeleton(width: proxy.size.width)
+                                }
+                            }
+                            .transition(.opacity)
+                        case .error(let message):
+                            BrowseMessage(message: message, actionTitle: L10n.retry) { reload() }
+                            // The feed needs a connection; what's already on the device doesn't.
+                            Button(DownloadsText.offlineBackup) { model.router.open(.offlineBackup) }
+                                .buttonStyle(.borderedProminent)
+                                .buttonBorderShape(.capsule)
+                                .frame(maxWidth: .infinity)
+                                .accessibilityIdentifier("home.offlineBackup")
+                        case .success(let shelves):
+                            shelfList(shelves, width: proxy.size.width)
+                        }
+                    }
+                    .padding(.bottom, 16)
+                }
+                .softTopScrollEdge()
+                .tabScrollBottomClearance()
+                .refreshable {
+                    async let feedRefresh: Void = feed.refresh(model.repository, listener: model.accounts.listenerKey, signedIn: model.accounts.isSignedIn)
+                    if model.accounts.isSignedIn {
+                        await collectionsStore.refreshLibrary()
+                        await collectionsStore.loadPlaylists()
+                    }
+                    await feedRefresh
+                }
+                .onChange(of: model.router.scrollToTopTrigger[.home]) { _, _ in
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        scrollProxy.scrollTo("home.top", anchor: .top)
                     }
                 }
-                .padding(.bottom, 16)
-            }
-            .softTopScrollEdge()
-            .tabScrollBottomClearance()
-            .refreshable {
-                async let feedRefresh: Void = feed.refresh(model.repository, listener: model.accounts.listenerKey, signedIn: model.accounts.isSignedIn)
-                if model.accounts.isSignedIn {
-                    await collectionsStore.refreshLibrary()
-                    await collectionsStore.loadPlaylists()
-                }
-                await feedRefresh
             }
         }
         .navigationTitle(L10n.listenNow)

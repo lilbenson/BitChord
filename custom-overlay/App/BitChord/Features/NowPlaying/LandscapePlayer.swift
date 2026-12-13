@@ -26,6 +26,8 @@ struct LandscapePlayer: View {
     /// drag and `onEnded` never runs.
     @GestureState private var dragging = false
     @GestureState private var swiping = false
+    @State private var backgroundAxis: Axis?
+    @State private var sleeveAxis: Axis?
 
     /// The widest the two columns get between them; lyrics are read down, not across.
     static let maxWidth: CGFloat = 1100
@@ -46,6 +48,7 @@ struct LandscapePlayer: View {
                         .frame(width: geo.size.width, height: geo.size.height, alignment: .trailing)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
 
                 ZStack {
                     switch model.panes.pane {
@@ -99,44 +102,69 @@ struct LandscapePlayer: View {
                 .ignoresSafeArea()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
         .overlayPreferenceValue(ArtworkSlotKey.self) { slots in
             artworkOverlay(slots)
         }
-        .gesture(
-            DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                .updating($dragging) { _, state, _ in state = true }
-                .onChanged { value in
-                    let down = value.translation.height > 0 && abs(value.translation.width) < value.translation.height
-                    let dock = router.nowPlaying
-                    let reach = PlayerDockMotion.reach(value.translation.height, from: value.startLocation.y, toward: dock.travel, travel: dock.travel)
-                    dock.hold(offset: down ? reach : 0)
-                }
-                .onEnded { value in
-                    let isVerticalDown = value.translation.height > 0 && abs(value.translation.width) < value.translation.height
-                    let shouldDismiss = isVerticalDown && PlayerVerticalDrag.outcome(
-                        translation: value.translation.height,
-                        predictedEnd: value.predictedEndTranslation.height,
-                        queueTravel: 0
-                    ) == .dismiss
-                    if shouldDismiss {
-                        router.nowPlaying.close(velocity: value.velocity.height)
-                    } else {
-                        router.nowPlaying.open(velocity: value.velocity.height)
-                    }
-                }
-        )
+        .gesture(backgroundDismissDrag)
         .onChange(of: dragging) { _, now in
-            if !now { router.nowPlaying.abandonHold(settlingOpen: true) }
+            if !now {
+                backgroundAxis = nil
+                router.nowPlaying.abandonHold(settlingOpen: true)
+            }
         }
         .onChange(of: swiping) { _, now in
-            if !now { withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { model.swipeTranslation = 0 } }
+            if !now {
+                sleeveAxis = nil
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { model.swipeTranslation = 0 }
+                router.nowPlaying.abandonHold(settlingOpen: true)
+            }
         }
+    }
+
+    /// Background vertical pull-down dismiss gesture: locks to downward vertical motion only so
+    /// right-column horizontal sliders and lyrics/queue scroll views stay completely unobstructed.
+    private var backgroundDismissDrag: some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .updating($dragging) { _, state, _ in state = true }
+            .onChanged { value in
+                if backgroundAxis == nil {
+                    let dx = abs(value.translation.width)
+                    let dy = value.translation.height
+                    backgroundAxis = (dy > 0 && dy > dx) ? .vertical : .horizontal
+                }
+                guard backgroundAxis == .vertical else { return }
+                let dock = router.nowPlaying
+                let reach = PlayerDockMotion.reach(value.translation.height, from: value.startLocation.y, toward: dock.travel, travel: dock.travel)
+                dock.hold(offset: max(reach, 0))
+            }
+            .onEnded { value in
+                defer { backgroundAxis = nil }
+                guard backgroundAxis == .vertical else { return }
+                if shouldDismissLandscape(value) {
+                    router.nowPlaying.close(velocity: value.velocity.height)
+                } else {
+                    router.nowPlaying.open(velocity: value.velocity.height)
+                }
+            }
+    }
+
+    /// Landscape windows are much shorter (~390pt on iPhone), so scale the dismiss threshold
+    /// proportionally (~22% of height, clamped 72..120pt) and accept a brisk downward flick.
+    private func shouldDismissLandscape(_ value: DragGesture.Value) -> Bool {
+        let dy = value.translation.height
+        let dx = abs(value.translation.width)
+        guard dy > 0, dy > dx else { return false }
+        let threshold = min(max(size.height * 0.22, 72), 120)
+        return dy >= threshold
+            || value.predictedEndTranslation.height >= threshold * 2.0
+            || value.velocity.height >= 450
     }
 
     /// The sleeve's place: this column's square, the same in every state. The artwork itself is
     /// drawn by ``artworkOverlay``: the still cover with the clip over it, which keeps playing
-    /// whichever pane is up. With a panel up, tapping it is the way back. Sideways drags skip,
-    /// here only: the right column is full of horizontal sliders.
+    /// whichever pane is up. With a panel up, tapping it is the way back.
+    /// Sideways drags skip tracks; downward drags dismiss the full-screen player like Apple Music.
     private func sleeve(side: CGFloat) -> some View {
         let panelOpen = model.panes.panelOpen
         return Color.clear
@@ -147,26 +175,49 @@ struct LandscapePlayer: View {
                 if panelOpen { withAnimation(.easeInOut(duration: 0.22)) { model.panes.showMain() } }
             }
             .gesture(
-                DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                DragGesture(minimumDistance: 10, coordinateSpace: .global)
                     .updating($swiping) { _, state, _ in state = true }
                     .onChanged { value in
-                        guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                        model.swipeTranslation = value.translation.width
-                    }
-                    .onEnded { value in
-                        switch PlayerSkipSwipe.outcome(translation: model.swipeTranslation, controlsLocked: player.controlsLocked, rightToLeft: layoutDirection == .rightToLeft) {
-                        case .next:
-                            Haptics.shared.play(.skipNext)
-                            player.next()
-                        case .previous:
-                            Haptics.shared.play(.skipPrevious)
-                            player.previous()
-                        case .blocked:
-                            player.notice = QueueNotice(message: L10n.listenTogetherHostOnlyNotice, symbol: nil)
-                        case .none:
+                        if sleeveAxis == nil {
+                            sleeveAxis = abs(value.translation.width) > abs(value.translation.height) ? .horizontal : .vertical
+                        }
+                        switch sleeveAxis {
+                        case .horizontal:
+                            model.swipeTranslation = value.translation.width
+                        case .vertical:
+                            let dock = router.nowPlaying
+                            let reach = PlayerDockMotion.reach(value.translation.height, from: value.startLocation.y, toward: dock.travel, travel: dock.travel)
+                            dock.hold(offset: value.translation.height > 0 ? max(reach, 0) : 0)
+                        case nil:
                             break
                         }
-                        withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { model.swipeTranslation = 0 }
+                    }
+                    .onEnded { value in
+                        defer { sleeveAxis = nil }
+                        switch sleeveAxis {
+                        case .horizontal:
+                            switch PlayerSkipSwipe.outcome(translation: model.swipeTranslation, controlsLocked: player.controlsLocked, rightToLeft: layoutDirection == .rightToLeft) {
+                            case .next:
+                                Haptics.shared.play(.skipNext)
+                                player.next()
+                            case .previous:
+                                Haptics.shared.play(.skipPrevious)
+                                player.previous()
+                            case .blocked:
+                                player.notice = QueueNotice(message: L10n.listenTogetherHostOnlyNotice, symbol: nil)
+                            case .none:
+                                break
+                            }
+                            withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { model.swipeTranslation = 0 }
+                        case .vertical:
+                            if shouldDismissLandscape(value) {
+                                router.nowPlaying.close(velocity: value.velocity.height)
+                            } else {
+                                router.nowPlaying.open(velocity: value.velocity.height)
+                            }
+                        case nil:
+                            break
+                        }
                     }
             )
             .accessibilityIdentifier("nowPlaying.landscapeArtwork")

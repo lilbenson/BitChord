@@ -177,6 +177,7 @@ struct RootTabView: View {
             set: { tab in
                 if tab != router.selectedTab { Haptics.shared.play(.select) }
                 router.select(tab)
+                bottomChrome.expand()
             }
         )
     }

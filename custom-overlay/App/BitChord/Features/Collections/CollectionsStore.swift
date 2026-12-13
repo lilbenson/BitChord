@@ -773,6 +773,7 @@ final class CollectionsStore {
 
     private(set) var history: LoadState<[Song]> = .loading
     @ObservationIgnored private var historyListener: String?
+    @ObservationIgnored private var historyLastFetched: ContinuousClock.Instant?
     /// Persisted library playlist shelf items for instant Home "Your Library" rendering on launch.
     private(set) var cachedHomePlaylists: [ShelfItem] = []
     @ObservationIgnored private var cachedHomePlaylistsListener: String?
@@ -801,8 +802,10 @@ final class CollectionsStore {
     private func persistRecentHistoryCache(_ songs: [Song], listener: String?) {
         let key = Self.cacheKey(prefix: Self.recentHistoryCachePrefix, listener: listener)
         let capped = Array(songs.prefix(20))
-        if let data = try? JSONEncoder().encode(capped) {
-            UserDefaults.standard.set(data, forKey: key)
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(capped) {
+                UserDefaults.standard.set(data, forKey: key)
+            }
         }
     }
 
@@ -890,15 +893,22 @@ final class CollectionsStore {
 
     /// Refreshes listening history while keeping any cached Recently Played tracks visible on screen
     /// so the Library screen never collapses and jumps while fetching in the background.
-    func loadHistory() async {
+    /// Skips redundant network reloads within 30 s unless `force` is true (e.g. pull-to-refresh).
+    func loadHistory(force: Bool = false) async {
         guard service.isSignedIn else {
             history = .error(L10n.historySignInRequired)
             historyListener = nil
+            historyLastFetched = nil
             return
         }
         let listener = service.listenerKey
         restoreCachedHistoryIfNeeded()
         let hasCached = historyListener == listener && !(history.value?.isEmpty ?? true)
+        if !force, hasCached,
+           let last = historyLastFetched,
+           ContinuousClock.now - last < .seconds(30) {
+            return
+        }
         if !hasCached {
             history = .loading
         }
@@ -918,8 +928,16 @@ final class CollectionsStore {
             next = .error(error.localizedDescription)
         }
         if listener == service.listenerKey {
-            history = next
+            historyLastFetched = .now
             historyListener = listener
+            // Avoid replacing an identical song list so active HistoryScreen scrolling never hitches.
+            if case .success(let oldSongs) = history,
+               case .success(let newSongs) = next,
+               oldSongs.count == newSongs.count,
+               zip(oldSongs, newSongs).allSatisfy({ $0.videoId == $1.videoId && $0.title == $1.title }) {
+                return
+            }
+            history = next
         }
     }
 
