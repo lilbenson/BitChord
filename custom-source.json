@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.21",
-      "versionDate": "2026-12-13T11:18:38Z",
-      "versionDescription": "- 調整底部毛玻璃導覽列與 MiniPlayer 高度並貼近 Home 橫條（移除雙重安全區留白）\n- 根治列表滑動卡頓凍結問題（改用零重繪捲動追蹤器並加入防抖遲滯門檻）\n- 將無損音質探測與熱切換緩衝全面背景化，升級音質時不卡 UI 手勢",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.21-41.ipa",
-      "size": 47460378,
+      "version": "1.3.22",
+      "versionDate": "2026-12-13T12:01:20Z",
+      "versionDescription": "- 恢復直向底部導覽列與橫向側邊欄「重複點擊目前分頁回到頂部／退回根頁」功能，並自動展開底欄\n- 優化音樂庫「最近播放 ➔ 顯示全部」漸進渲染與背景封面預載，消除進入頁面卡頓\n- 調整音樂庫區塊排序，將「本機項目（On Device）」移至「訂閱內容（Subscriptions）」下方\n- 擴大橫向全螢幕播放器下滑關閉手勢範圍，支援直接從左側專輯封面與背景區域下拉關閉",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.22-42.ipa",
+      "size": 47477936,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.22",
+          "buildVersion": "42",
+          "date": "2026-12-13T12:01:20Z",
+          "localizedDescription": "- 恢復直向底部導覽列與橫向側邊欄「重複點擊目前分頁回到頂部／退回根頁」功能，並自動展開底欄\n- 優化音樂庫「最近播放 ➔ 顯示全部」漸進渲染與背景封面預載，消除進入頁面卡頓\n- 調整音樂庫區塊排序，將「本機項目（On Device）」移至「訂閱內容（Subscriptions）」下方\n- 擴大橫向全螢幕播放器下滑關閉手勢範圍，支援直接從左側專輯封面與背景區域下拉關閉",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.22-42.ipa",
+          "size": 47477936,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.21",
           "buildVersion": "41",
