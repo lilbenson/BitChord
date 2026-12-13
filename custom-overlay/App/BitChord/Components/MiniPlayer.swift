@@ -44,6 +44,7 @@ struct MiniPlayer: View {
     @Environment(PlayerController.self) private var player
     @Environment(AppRouter.self) private var router
     @Environment(AppSettings.self) private var settings
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var dragOffset: CGFloat = 0
     /// How far a pull has raised the bar (a rubber band on the finger's travel).
@@ -62,6 +63,21 @@ struct MiniPlayer: View {
 
     private var artworkCorner: CGFloat {
         isInline ? 6 : AppTheme.artCorner
+    }
+
+    private var systemBackdropFill: Color {
+        if settings.reduceDynamicBlur {
+            return Color(.secondarySystemBackground)
+        }
+        return colorScheme == .dark
+            ? Color.black.opacity(0.36)
+            : Color(.systemBackground).opacity(0.42)
+    }
+
+    private var rimStrokeColor: Color {
+        colorScheme == .dark
+            ? Color.white.opacity(0.14)
+            : Color.black.opacity(0.08)
     }
 
     var body: some View {
@@ -88,6 +104,7 @@ struct MiniPlayer: View {
                     Text(song.title)
                         .font(isInline ? AppTheme.Typeface.bodySmall.weight(.semibold) : AppTheme.Typeface.title)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                         .accessibilityIdentifier("miniPlayer.title")
                     if song.isExplicit == true {
                         Image(systemName: AppSymbol.explicit).font(.caption2).foregroundStyle(.secondary)
@@ -97,23 +114,30 @@ struct MiniPlayer: View {
                     .font(isInline ? .caption2 : AppTheme.Typeface.bodySmall)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                     .accessibilityIdentifier("miniPlayer.artist")
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
+            .clipped()
             .offset(x: dragOffset * 0.35)
 
             playPauseButton
+                .fixedSize(horizontal: true, vertical: false)
             if !isInline {
                 nextButton
+                    .fixedSize(horizontal: true, vertical: false)
                     .transition(.opacity.combined(with: .scale(scale: 0.85)))
             }
         }
         .padding(.horizontal, isInline ? 10 : 12)
-        .padding(.vertical, usesSystemContainer ? (isInline ? 5 : 6) : 8)
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: isInline)
+        .padding(.vertical, usesSystemContainer ? (isInline ? 4 : 6) : 8)
+        .animation(.spring(response: 0.35, dampingFraction: 0.86), value: isInline)
 
         if usesSystemContainer {
             row
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(systemBackdropFill, in: shape)
                 .overlay(alignment: .bottom) {
                     if !isInline {
                         MiniPlayerProgress()
@@ -122,6 +146,8 @@ struct MiniPlayer: View {
                             .transition(.opacity)
                     }
                 }
+                .overlay(shape.strokeBorder(rimStrokeColor, lineWidth: 0.5))
+                .clipShape(shape)
                 .contentShape(shape)
                 .onTapGesture {
                     if lastArtRect != .zero { reportArt(lastArtRect) }
@@ -145,7 +171,14 @@ struct MiniPlayer: View {
                     if settings.reduceDynamicBlur {
                         shape.fill(Color(.secondarySystemBackground))
                     } else {
-                        shape.fill(.regularMaterial)
+                        ZStack {
+                            shape.fill(.ultraThinMaterial)
+                            shape.fill(
+                                colorScheme == .dark
+                                    ? Color.black.opacity(0.38)
+                                    : Color(.systemBackground).opacity(0.36)
+                            )
+                        }
                     }
                 }
                 .overlay(alignment: .bottom) {
@@ -153,8 +186,9 @@ struct MiniPlayer: View {
                         .padding(.horizontal, 22)
                         .padding(.bottom, 1)
                 }
-                .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                .overlay(shape.strokeBorder(rimStrokeColor, lineWidth: 0.75))
                 .clipShape(shape)
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.32 : 0.14), radius: 12, y: 4)
                 .contentShape(shape)
                 .onTapGesture {
                     // Deliberately silent (Android): the sheet rising is its own confirmation.

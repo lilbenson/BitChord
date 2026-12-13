@@ -163,6 +163,22 @@ extension View {
         #endif
     }
 
+    /// Apple Music's bottom edge: content scrolling underneath the floating Liquid Glass tab bar,
+    /// detached search button, and mini player dissolves in a soft blur pocket instead of sharp
+    /// text or bright white album art bleeding through the glass.
+    @ViewBuilder
+    func softBottomScrollEdge() -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            scrollEdgeEffectStyle(.soft, for: .bottom)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+
     /// Adds comfortable bottom scroll clearance so the final card, row, or button (e.g. Discord
     /// preview's "Listen on YouTube Music", Settings footer, Home shelves, Explore cards) always
     /// scrolls fully clear above the floating TabBar + MiniPlayer in portrait, while staying tidy
@@ -185,6 +201,7 @@ struct TabScrollBottomClearance: ViewModifier {
             ? minimumClearance
             : max(minimumClearance, targetFloor - reportedBottom)
         content
+            .softBottomScrollEdge()
             .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { reportedBottom = $0 }
             .onGeometryChange(for: Bool.self) { $0.size.width > $0.size.height && $0.size.width >= 600 } action: { isLandscape = $0 }
             .contentMargins(.bottom, margin, for: .scrollContent)

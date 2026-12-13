@@ -110,14 +110,16 @@ struct RootTabView: View {
             Tab(AppTab.home.title, systemImage: AppTab.home.symbol, value: AppTab.home) {
                 TabStack(tab: .home, showsBottomAccessory: false, showsQueueNoticeOnly: true)
             }
-            Tab(AppTab.explore.title, systemImage: AppTab.explore.symbol, value: AppTab.explore) {
-                TabStack(tab: .explore, showsBottomAccessory: false, showsQueueNoticeOnly: true)
-            }
             Tab(AppTab.library.title, systemImage: AppTab.library.symbol, value: AppTab.library) {
                 TabStack(tab: .library, showsBottomAccessory: false, showsQueueNoticeOnly: true)
             }
             Tab(AppTab.search.title, systemImage: AppTab.search.symbol, value: AppTab.search) {
                 TabStack(tab: .search, showsBottomAccessory: false, showsQueueNoticeOnly: true)
+            }
+            // Detached trailing Search circle (Apple Music iOS 26 layout): collapses on scroll down
+            // into [Active Tab Circle] + [Inline MiniPlayer] + [Search Circle] on one native spring.
+            Tab(AppTab.explore.title, systemImage: AppTab.explore.symbol, value: AppTab.explore, role: .search) {
+                TabStack(tab: .explore, showsBottomAccessory: false, showsQueueNoticeOnly: true)
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
