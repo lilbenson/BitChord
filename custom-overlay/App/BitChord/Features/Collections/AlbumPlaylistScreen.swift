@@ -140,6 +140,7 @@ struct AlbumPlaylistScreen: View {
             .ignoresSafeArea(edges: .top)
             .hiddenTopScrollEdge()
             .softBottomScrollEdge()
+            .trackBottomChromeScroll()
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: searching) { _, isSearching in
                 // Opening the search carries the page up to it, so the field lands under the bar

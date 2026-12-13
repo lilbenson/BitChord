@@ -47,6 +47,7 @@ struct CollectionsListBottomInset: ViewModifier {
     func body(content: Content) -> some View {
         content
             .softBottomScrollEdge()
+            .trackBottomChromeScroll()
             .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { reported = $0 }
             .contentMargins(.bottom, detailBottomInset(bottomInset: reported, isPlaying: player.currentSong != nil),
                             for: .scrollContent)

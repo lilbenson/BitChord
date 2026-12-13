@@ -21,19 +21,37 @@ struct RootTabView: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var downloadsReady = false
     @State private var isLandscape = false
-    /// Tabs the user has actually visited in landscape; avoids eagerly mounting unvisited tabs
-    /// (especially Search) in the background ZStack on rotation.
-    @State private var mountedLandscapeTabs: Set<AppTab> = []
+    /// Tabs the user has actually visited; avoids eagerly mounting unvisited tabs (especially
+    /// Explore/Search) on launch or rotation while keeping NavigationStacks alive across portrait
+    /// and landscape transitions.
+    @State private var mountedTabs: Set<AppTab> = []
+    @State private var bottomChrome = BottomChromeState()
 
     var body: some View {
         @Bindable var router = router
-        Group {
-            if isLandscape {
-                landscapeShell
-            } else {
-                portraitShell
+        ZStack(alignment: .bottom) {
+            HStack(spacing: 0) {
+                if isLandscape {
+                    LandscapeSidebarRail(selection: tabSelection)
+                }
+                tabContentStack
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .bottom) {
+                        if isLandscape {
+                            QueueNoticeOverlay(bottomPadding: 12)
+                        }
+                    }
+            }
+
+            if !isLandscape {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    FloatingPortraitBottomChrome(selection: tabSelection)
+                }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
             }
         }
+        .environment(bottomChrome)
         .sheet(item: $router.sheet) { sheet in
             presented(SheetDestination(sheet: sheet))
         }
@@ -50,9 +68,7 @@ struct RootTabView: View {
         .onGeometryChange(for: Bool.self, of: { $0.size.width > $0.size.height && $0.size.width >= 600 }) { next in
             if next != isLandscape {
                 isLandscape = next
-                if next {
-                    mountedLandscapeTabs.insert(router.selectedTab)
-                }
+                bottomChrome.expand()
                 // Dismiss any stray keyboard on orientation change when not actively on Search (Explore tab).
                 if router.selectedTab != .explore {
                     dismissKeyboard()
@@ -60,12 +76,14 @@ struct RootTabView: View {
             }
         }
         .onChange(of: router.selectedTab) { _, tab in
-            if isLandscape {
-                mountedLandscapeTabs.insert(tab)
-            }
+            mountedTabs.insert(tab)
+            bottomChrome.expand()
             if tab != .explore {
                 dismissKeyboard()
             }
+        }
+        .onChange(of: router.path(for: router.selectedTab).count) { _, _ in
+            bottomChrome.expand()
         }
         .onChange(of: player.currentSong == nil) { _, nothingLoaded in
             // The queue was cleared under an open player.
@@ -90,106 +108,20 @@ struct RootTabView: View {
         #endif
     }
 
-    @ViewBuilder
-    private var portraitShell: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            iOS26PortraitShell
-        } else {
-            legacyPortraitShell
-        }
-        #else
-        legacyPortraitShell
-        #endif
-    }
-
-    #if compiler(>=6.2)
-    @available(iOS 26.0, *)
-    private var iOS26PortraitShell: some View {
-        let tabView = TabView(selection: tabSelection) {
-            Tab(AppTab.home.title, systemImage: AppTab.home.symbol, value: AppTab.home) {
-                TabStack(tab: .home, showsBottomAccessory: false, showsQueueNoticeOnly: true)
-            }
-            Tab(AppTab.library.title, systemImage: AppTab.library.symbol, value: AppTab.library) {
-                TabStack(tab: .library, showsBottomAccessory: false, showsQueueNoticeOnly: true)
-            }
-            Tab(AppTab.search.title, systemImage: AppTab.search.symbol, value: AppTab.search) {
-                TabStack(tab: .search, showsBottomAccessory: false, showsQueueNoticeOnly: true)
-            }
-            // Detached trailing Search circle (Apple Music iOS 26 layout): collapses on scroll down
-            // into [Active Tab Circle] + [Inline MiniPlayer] + [Search Circle] on one native spring.
-            Tab(AppTab.explore.title, systemImage: AppTab.explore.symbol, value: AppTab.explore, role: .search) {
-                TabStack(tab: .explore, showsBottomAccessory: false, showsQueueNoticeOnly: true)
-            }
-        }
-        .tabBarMinimizeBehavior(.onScrollDown)
-
-        return applyIOS26BottomAccessory(to: tabView)
-    }
-
-    @available(iOS 26.0, *)
-    @ViewBuilder
-    private func applyIOS26BottomAccessory<Content: View>(to content: Content) -> some View {
-        #if compiler(>=6.2.1)
-        if #available(iOS 26.1, *) {
-            content.tabViewBottomAccessory(isEnabled: player.currentSong != nil) {
-                IOS26MiniPlayerAccessory(tab: router.selectedTab)
-            }
-        } else {
-            content.tabViewBottomAccessory {
-                if player.currentSong != nil {
-                    IOS26MiniPlayerAccessory(tab: router.selectedTab)
-                }
-            }
-        }
-        #else
-        content.tabViewBottomAccessory {
-            if player.currentSong != nil {
-                IOS26MiniPlayerAccessory(tab: router.selectedTab)
-            }
-        }
-        #endif
-    }
-    #endif
-
-    private var legacyPortraitShell: some View {
-        TabView(selection: tabSelection) {
+    /// Persistent per-tab NavigationStacks shared across portrait and landscape so orientation
+    /// changes never tear down active screens or reset scroll/load state.
+    private var tabContentStack: some View {
+        let visibleTabs = mountedTabs.union([router.selectedTab])
+        return ZStack {
             ForEach(AppTab.allCases) { tab in
-                TabStack(tab: tab, showsBottomAccessory: true)
-                    .tabItem { Label(tab.title, systemImage: tab.symbol) }
-                    .tag(tab)
-            }
-        }
-    }
-
-    private var landscapeShell: some View {
-        let visibleTabs = mountedLandscapeTabs.union([router.selectedTab])
-        return HStack(spacing: 0) {
-            LandscapeSidebarRail(selection: tabSelection)
-            ZStack {
-                ForEach(AppTab.allCases) { tab in
-                    if visibleTabs.contains(tab) {
-                        TabStack(tab: tab, showsBottomAccessory: false)
-                            .opacity(router.selectedTab == tab ? 1 : 0)
-                            .allowsHitTesting(router.selectedTab == tab)
-                            .accessibilityHidden(router.selectedTab != tab)
-                    }
+                if visibleTabs.contains(tab) {
+                    TabStack(tab: tab, showsBottomAccessory: false, showsQueueNoticeOnly: false)
+                        .environment(\.isActiveBottomChromeTab, !isLandscape && router.selectedTab == tab)
+                        .opacity(router.selectedTab == tab ? 1 : 0)
+                        .allowsHitTesting(router.selectedTab == tab)
+                        .accessibilityHidden(router.selectedTab != tab)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .bottom) {
-                if let notice = player.notice {
-                    QueueNoticeView(notice: notice)
-                        .padding(.bottom, 12)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                        .task(id: notice.id) {
-                            try? await Task.sleep(for: .seconds(2.5))
-                            guard player.notice?.id == notice.id else { return }
-                            withAnimation(.easeOut(duration: 0.25)) { player.notice = nil }
-                        }
-                }
-            }
-            .animation(.spring(duration: 0.3), value: player.notice?.id)
         }
     }
 
@@ -450,15 +382,16 @@ private struct BottomAccessory: View {
     }
 }
 
-/// Queue toast overlay for iOS 26 portrait tabs (where MiniPlayer lives in `.tabViewBottomAccessory`).
+/// Queue toast overlay floating cleanly above the bottom chrome.
 private struct QueueNoticeOverlay: View {
+    var bottomPadding: CGFloat = 12
     @Environment(PlayerController.self) private var player
 
     var body: some View {
         Group {
             if let notice = player.notice {
                 QueueNoticeView(notice: notice)
-                    .padding(.bottom, 12)
+                    .padding(.bottom, bottomPadding)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .task(id: notice.id) {
                         try? await Task.sleep(for: .seconds(2.5))
@@ -471,24 +404,153 @@ private struct QueueNoticeOverlay: View {
     }
 }
 
-#if compiler(>=6.2)
-/// Bridges iOS 26's `@Environment(\.tabViewBottomAccessoryPlacement)` into ``MiniPlayer`` so
-/// scrolling down smoothly collapses the mini player to compact inline mode (artwork + title/artist
-/// + play/pause, hiding the Next button) alongside the minimized tab bar.
-@available(iOS 26.0, *)
-private struct IOS26MiniPlayerAccessory: View {
-    let tab: AppTab
-    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+/// Portrait floating bottom chrome matching Apple Music (iOS 26):
+/// - Expanded: two stacked frosted capsules — full MiniPlayer above the 4-tab bar strictly
+///   ordered Home -> Explore -> Library -> Settings.
+/// - Collapsed (on scroll down): single symmetric 50pt row of
+///   `[Active Tab Circle] + [Compact MiniPlayer] + [Search Circle]`, driven by one unified spring
+///   and a single persistent MiniPlayer instance so Play/Pause never drifts or overlaps text.
+private struct FloatingPortraitBottomChrome: View {
+    @Binding var selection: AppTab
+
+    @Environment(PlayerController.self) private var player
+    @Environment(AppSettings.self) private var settings
+    @Environment(BottomChromeState.self) private var bottomChrome
+
+    private static let barHeight: CGFloat = 58
+    private static let compactHeight: CGFloat = 50
+    private static let gap: CGFloat = 8
 
     var body: some View {
-        MiniPlayer(
-            tab: tab,
-            isInline: placement == .inline,
-            usesSystemContainer: true
-        )
+        let collapsed = bottomChrome.isCollapsed
+        let hasSong = player.currentSong != nil
+        let bottomOffset: CGFloat = collapsed ? 0 : (Self.barHeight + Self.gap)
+        let horizontalInset: CGFloat = collapsed ? (Self.compactHeight + Self.gap) : 0
+
+        VStack(spacing: 8) {
+            QueueNoticeOverlay(bottomPadding: 0)
+
+            ZStack(alignment: .bottom) {
+                expandedTabBar(collapsed: collapsed)
+                    .scaleEffect(collapsed ? 0.90 : 1, anchor: .bottom)
+                    .opacity(collapsed ? 0 : 1)
+                    .allowsHitTesting(!collapsed)
+                    .accessibilityHidden(collapsed)
+
+                HStack(spacing: 0) {
+                    collapsedLeadingButton
+                    Spacer(minLength: 0)
+                    collapsedSearchButton
+                }
+                .scaleEffect(collapsed ? 1 : 0.84, anchor: .bottom)
+                .opacity(collapsed ? 1 : 0)
+                .allowsHitTesting(collapsed)
+                .accessibilityHidden(!collapsed)
+
+                if hasSong {
+                    MiniPlayer(tab: selection, isInline: collapsed, usesSystemContainer: true)
+                        .padding(.horizontal, horizontalInset)
+                        .padding(.bottom, bottomOffset)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .padding(.horizontal, AppTheme.gutter)
+            .frame(maxWidth: AppTheme.floatingBarMaxWidth)
+            .padding(.bottom, 6)
+        }
+        .background(alignment: .bottom) {
+            BottomFadeScrim(height: collapsed ? 84 : (hasSong ? 148 : 96))
+                .ignoresSafeArea(edges: .bottom)
+        }
+        .animation(BottomChromeState.spring, value: collapsed)
+        .animation(.spring(response: 0.35, dampingFraction: 0.86), value: hasSong)
+    }
+
+    private func expandedTabBar(collapsed: Bool) -> some View {
+        let shape = Capsule(style: .continuous)
+        return HStack(spacing: 2) {
+            ForEach(AppTab.allCases) { tab in
+                let active = selection == tab
+                Button {
+                    selection = tab
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: tab.symbol)
+                            .font(.system(size: 18, weight: active ? .semibold : .regular))
+                            .frame(height: 21)
+                        Text(tab.title)
+                            .font(.system(size: 10, weight: active ? .semibold : .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            // Drop tab labels immediately as collapse begins so 4 titles never overlap.
+                            .opacity(collapsed ? 0 : 1)
+                            .animation(.easeOut(duration: 0.10), value: collapsed)
+                    }
+                    .foregroundStyle(active ? AppTheme.accentRed : Color.primary.opacity(0.72))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: Self.barHeight - 8)
+                    .background {
+                        if active {
+                            Capsule(style: .continuous)
+                                .fill(AppTheme.accentRed.opacity(0.14))
+                        }
+                    }
+                    .contentShape(Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(tab.accessibilityID)
+            }
+        }
+        .padding(.horizontal, 4)
+        .frame(height: Self.barHeight)
+        .geometryGroup()
+        .background {
+            FloatingChromeSurface(shape: shape, reduceBlur: settings.reduceDynamicBlur)
+        }
+    }
+
+    private var collapsedLeadingButton: some View {
+        let iconTab: AppTab = selection == .explore ? .home : selection
+        let tint: Color = selection == .explore ? Color.primary : AppTheme.accentRed
+        return Button {
+            Haptics.shared.play(.select)
+            bottomChrome.expand()
+        } label: {
+            Image(systemName: iconTab.symbol)
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: Self.compactHeight, height: Self.compactHeight)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .background {
+            FloatingChromeSurface(shape: Circle(), reduceBlur: settings.reduceDynamicBlur)
+        }
+        .accessibilityLabel(iconTab.title)
+        .accessibilityIdentifier("tab.collapsedLeading")
+    }
+
+    private var collapsedSearchButton: some View {
+        let isSearch = selection == .explore
+        return Button {
+            Haptics.shared.play(.select)
+            selection = .explore
+            bottomChrome.expand()
+        } label: {
+            Image(systemName: AppSymbol.search)
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(isSearch ? AppTheme.accentRed : Color.primary)
+                .frame(width: Self.compactHeight, height: Self.compactHeight)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .background {
+            FloatingChromeSurface(shape: Circle(), reduceBlur: settings.reduceDynamicBlur)
+        }
+        .accessibilityLabel(AppTab.explore.title)
+        .accessibilityIdentifier("tab.collapsedSearch")
     }
 }
-#endif
 
 /// The screen for a pushed route.
 struct RouteDestination: View {

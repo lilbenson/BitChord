@@ -1,4 +1,5 @@
 import BitChordCore
+import Observation
 import SwiftUI
 
 // Ports the app's chrome: ui/components/{FrostedTopBar, TopFadeBlur, BottomFadeScrim,
@@ -186,6 +187,174 @@ extension View {
     func tabScrollBottomClearance(minimumClearance: CGFloat = 28) -> some View {
         modifier(TabScrollBottomClearance(minimumClearance: minimumClearance))
     }
+
+    /// Reports vertical scroll direction to ``BottomChromeState`` so scrolling down smoothly
+    /// collapses the portrait floating TabBar + MiniPlayer into the compact 3-segment row and
+    /// scrolling back up expands it again.
+    @ViewBuilder
+    func trackBottomChromeScroll() -> some View {
+        if #available(iOS 18.0, *) {
+            modifier(BottomChromeScrollTracker())
+        } else {
+            self
+        }
+    }
+}
+
+/// Shared scroll-collapse controller for the portrait floating bottom chrome.
+@MainActor
+@Observable
+final class BottomChromeState {
+    static let spring = Animation.spring(response: 0.35, dampingFraction: 0.86)
+
+    var isCollapsed: Bool = false
+
+    func collapse() {
+        guard !isCollapsed else { return }
+        withAnimation(Self.spring) {
+            isCollapsed = true
+        }
+    }
+
+    func expand() {
+        guard isCollapsed else { return }
+        withAnimation(Self.spring) {
+            isCollapsed = false
+        }
+    }
+}
+
+private struct ActiveBottomChromeTabKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// True only for the currently visible portrait tab so hidden tabs in the ZStack never
+    /// drive the shared ``BottomChromeState``.
+    var isActiveBottomChromeTab: Bool {
+        get { self[ActiveBottomChromeTabKey.self] }
+        set { self[ActiveBottomChromeTabKey.self] = newValue }
+    }
+}
+
+/// Shared dark frosted-glass surface for the portrait floating TabBar, collapsed circular
+/// buttons, and MiniPlayer capsule so every bottom chrome element matches in contrast, specular
+/// hairline border, and drop shadow without letting bright artwork or dense text bleed through.
+struct FloatingChromeSurface<S: InsettableShape>: View {
+    let shape: S
+    var reduceBlur: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let rimColor = colorScheme == .dark
+            ? Color.white.opacity(0.14)
+            : Color.black.opacity(0.08)
+        Group {
+            if reduceBlur {
+                shape.fill(Color(.secondarySystemBackground))
+            } else {
+                ZStack {
+                    if colorScheme == .dark {
+                        shape.fill(.ultraThinMaterial)
+                        shape.fill(Color.black.opacity(0.38))
+                    } else {
+                        shape.fill(.regularMaterial)
+                        shape.fill(Color(.systemBackground).opacity(0.32))
+                    }
+                }
+            }
+        }
+        .overlay(shape.strokeBorder(rimColor, lineWidth: 0.75))
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.36 : 0.14), radius: 12, y: 4)
+    }
+}
+
+@available(iOS 18.0, *)
+private struct BottomChromeScrollTracker: ViewModifier {
+    private struct Metrics: Equatable {
+        let offset: CGFloat
+        let maxOffset: CGFloat
+    }
+
+    @Environment(BottomChromeState.self) private var chrome: BottomChromeState?
+    @Environment(\.isActiveBottomChromeTab) private var isActiveTab
+
+    @State private var phase: ScrollPhase = .idle
+    @State private var lastOffset: CGFloat?
+    @State private var accumulator: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollPhaseChange { _, newPhase in
+                phase = newPhase
+                if newPhase == .idle || newPhase == .tracking {
+                    accumulator = 0
+                }
+            }
+            .onScrollGeometryChange(for: Metrics.self) { geo in
+                let offset = geo.contentOffset.y + geo.contentInsets.top
+                let maxOffset = max(0, geo.contentSize.height - geo.containerSize.height + geo.contentInsets.top + geo.contentInsets.bottom)
+                return Metrics(offset: offset, maxOffset: maxOffset)
+            } action: { _, next in
+                guard isActiveTab, let chrome else {
+                    lastOffset = next.offset
+                    accumulator = 0
+                    return
+                }
+                // Short pages that barely scroll never collapse.
+                guard next.maxOffset > 80 else {
+                    lastOffset = next.offset
+                    accumulator = 0
+                    if chrome.isCollapsed { chrome.expand() }
+                    return
+                }
+                // Reaching or animating back to the top always expands the bar.
+                if next.offset <= 8 {
+                    lastOffset = next.offset
+                    accumulator = 0
+                    if chrome.isCollapsed { chrome.expand() }
+                    return
+                }
+                // Only actual user dragging/coasting flips collapse state; programmatic layout
+                // updates or async loads simply resync the baseline offset.
+                guard phase == .interacting || phase == .decelerating else {
+                    lastOffset = next.offset
+                    return
+                }
+                // Ignore bottom rubber-band overscroll so bouncing does not invert state.
+                if next.offset > next.maxOffset + 4 {
+                    lastOffset = next.offset
+                    return
+                }
+                guard let prev = lastOffset else {
+                    lastOffset = next.offset
+                    return
+                }
+                let delta = next.offset - prev
+                lastOffset = next.offset
+                guard abs(delta) >= 0.5, abs(delta) < 140 else { return }
+
+                if (delta > 0 && accumulator < 0) || (delta < 0 && accumulator > 0) {
+                    accumulator = 0
+                }
+                accumulator += delta
+
+                if !chrome.isCollapsed && accumulator >= 20 {
+                    accumulator = 0
+                    chrome.collapse()
+                } else if chrome.isCollapsed && accumulator <= -14 {
+                    accumulator = 0
+                    chrome.expand()
+                }
+            }
+            .onChange(of: isActiveTab) { _, active in
+                if !active {
+                    accumulator = 0
+                    lastOffset = nil
+                }
+            }
+    }
 }
 
 struct TabScrollBottomClearance: ViewModifier {
@@ -196,12 +365,13 @@ struct TabScrollBottomClearance: ViewModifier {
 
     func body(content: Content) -> some View {
         let playing = player?.currentSong != nil
-        let targetFloor: CGFloat = playing ? 168 : 112
+        let targetFloor: CGFloat = playing ? 182 : 116
         let margin: CGFloat = isLandscape
             ? minimumClearance
             : max(minimumClearance, targetFloor - reportedBottom)
         content
             .softBottomScrollEdge()
+            .trackBottomChromeScroll()
             .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { reportedBottom = $0 }
             .onGeometryChange(for: Bool.self) { $0.size.width > $0.size.height && $0.size.width >= 600 } action: { isLandscape = $0 }
             .contentMargins(.bottom, margin, for: .scrollContent)

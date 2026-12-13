@@ -36,15 +36,15 @@ enum MiniPlayerSwipe: Hashable {
 /// The mini player. Shown by the tab shell only while something is loaded.
 struct MiniPlayer: View {
     let tab: AppTab
-    /// True when placed inline inside iOS 26's minimized single-row tab bar.
+    /// True when placed inline inside the collapsed single-row bottom bar.
     var isInline: Bool = false
-    /// True when hosted inside iOS 26's native `.tabViewBottomAccessory` Liquid Glass capsule.
+    /// Kept for call-site compatibility; when true omits outer horizontal gutter padding so the
+    /// parent container controls exact horizontal placement during expand/collapse transitions.
     var usesSystemContainer: Bool = false
 
     @Environment(PlayerController.self) private var player
     @Environment(AppRouter.self) private var router
     @Environment(AppSettings.self) private var settings
-    @Environment(\.colorScheme) private var colorScheme
 
     @State private var dragOffset: CGFloat = 0
     /// How far a pull has raised the bar (a rubber band on the finger's travel).
@@ -57,27 +57,11 @@ struct MiniPlayer: View {
     @GestureState private var dragging = false
 
     private var artworkSize: CGFloat {
-        if isInline { return 30 }
-        return usesSystemContainer ? 36 : 40
+        isInline ? 32 : 40
     }
 
     private var artworkCorner: CGFloat {
-        isInline ? 6 : AppTheme.artCorner
-    }
-
-    private var systemBackdropFill: Color {
-        if settings.reduceDynamicBlur {
-            return Color(.secondarySystemBackground)
-        }
-        return colorScheme == .dark
-            ? Color.black.opacity(0.36)
-            : Color(.systemBackground).opacity(0.42)
-    }
-
-    private var rimStrokeColor: Color {
-        colorScheme == .dark
-            ? Color.white.opacity(0.14)
-            : Color.black.opacity(0.08)
+        isInline ? 7 : AppTheme.artCorner
     }
 
     var body: some View {
@@ -89,7 +73,10 @@ struct MiniPlayer: View {
     @ViewBuilder
     private func content(_ song: Song) -> some View {
         let shape = Capsule(style: .continuous)
-        let row = HStack(spacing: isInline ? 8 : 10) {
+        let playDim: CGFloat = isInline ? 34 : 38
+        let nextDim: CGFloat = 36
+
+        let bar = HStack(spacing: isInline ? 8 : 10) {
             ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: artworkCorner)
                 .frame(width: artworkSize, height: artworkSize)
                 .clipShape(RoundedRectangle(cornerRadius: artworkCorner, style: .continuous))
@@ -99,6 +86,10 @@ struct MiniPlayer: View {
                     lastArtRect = rect
                     reportArt(rect)
                 }
+                .geometryGroup()
+
+            // Isolated leading text group: truncates smoothly and clips within its own bounds
+            // so it never collides with the trailing playback controls during width transitions.
             VStack(alignment: .leading, spacing: isInline ? 0 : 1) {
                 HStack(spacing: 4) {
                     Text(song.title)
@@ -118,93 +109,65 @@ struct MiniPlayer: View {
                     .accessibilityIdentifier("miniPlayer.artist")
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .layoutPriority(1)
             .clipped()
+            .geometryGroup()
             .offset(x: dragOffset * 0.35)
 
-            playPauseButton
-                .fixedSize(horizontal: true, vertical: false)
-            if !isInline {
-                nextButton
-                    .fixedSize(horizontal: true, vertical: false)
-                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
+            // Isolated trailing control group anchored strictly to the capsule's right edge.
+            // High layout priority + fixed intrinsic width + geometryGroup() ensure Play/Pause
+            // rides along the right edge smoothly and never lags over the song title on expand.
+            HStack(spacing: 0) {
+                playPauseButton(buttonDim: playDim, iconSize: isInline ? 18 : 21)
+                nextButton(buttonDim: nextDim, iconSize: 20)
+                    .frame(width: isInline ? 0 : nextDim, height: nextDim)
+                    .opacity(isInline ? 0 : 1)
+                    .allowsHitTesting(!isInline)
+                    .accessibilityHidden(isInline)
+                    .clipped()
             }
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
+            .geometryGroup()
         }
         .padding(.horizontal, isInline ? 10 : 12)
-        .padding(.vertical, usesSystemContainer ? (isInline ? 4 : 6) : 8)
-        .animation(.spring(response: 0.35, dampingFraction: 0.86), value: isInline)
+        .frame(maxWidth: .infinity)
+        .frame(height: isInline ? 50 : 56)
+        .geometryGroup()
+        .overlay(alignment: .bottom) {
+            MiniPlayerProgress()
+                .padding(.horizontal, 22)
+                .padding(.bottom, 1)
+                .opacity(isInline ? 0 : 1)
+        }
+        .clipShape(shape)
+        .background {
+            FloatingChromeSurface(shape: shape, reduceBlur: settings.reduceDynamicBlur)
+        }
+        .contentShape(shape)
+        .onTapGesture {
+            if lastArtRect != .zero { reportArt(lastArtRect) }
+            // Deliberately silent (Android): the sheet rising is its own confirmation.
+            router.nowPlaying.open()
+        }
+        .gesture(drag)
+        .onChange(of: dragging) { _, now in
+            guard !now, let cancelled = axis else { return }
+            cancelDrag(cancelled)
+        }
+        .onChange(of: tab) { _, _ in
+            if lastArtRect != .zero { reportArt(lastArtRect) }
+        }
+        .offset(y: -lift)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("miniPlayer")
+        .accessibilityAction(named: Text(L10n.nowPlaying)) { router.nowPlaying.open() }
 
         if usesSystemContainer {
-            row
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(systemBackdropFill, in: shape)
-                .overlay(alignment: .bottom) {
-                    if !isInline {
-                        MiniPlayerProgress()
-                            .padding(.horizontal, 20)
-                            .padding(.bottom, 1)
-                            .transition(.opacity)
-                    }
-                }
-                .overlay(shape.strokeBorder(rimStrokeColor, lineWidth: 0.5))
-                .clipShape(shape)
-                .contentShape(shape)
-                .onTapGesture {
-                    if lastArtRect != .zero { reportArt(lastArtRect) }
-                    router.nowPlaying.open()
-                }
-                .gesture(drag)
-                .onChange(of: dragging) { _, now in
-                    guard !now, let cancelled = axis else { return }
-                    cancelDrag(cancelled)
-                }
-                .onChange(of: tab) { _, _ in
-                    if lastArtRect != .zero { reportArt(lastArtRect) }
-                }
-                .offset(y: -lift)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("miniPlayer")
-                .accessibilityAction(named: Text(L10n.nowPlaying)) { router.nowPlaying.open() }
+            bar
         } else {
-            row
-                .background {
-                    if settings.reduceDynamicBlur {
-                        shape.fill(Color(.secondarySystemBackground))
-                    } else {
-                        ZStack {
-                            shape.fill(.ultraThinMaterial)
-                            shape.fill(
-                                colorScheme == .dark
-                                    ? Color.black.opacity(0.38)
-                                    : Color(.systemBackground).opacity(0.36)
-                            )
-                        }
-                    }
-                }
-                .overlay(alignment: .bottom) {
-                    MiniPlayerProgress()
-                        .padding(.horizontal, 22)
-                        .padding(.bottom, 1)
-                }
-                .overlay(shape.strokeBorder(rimStrokeColor, lineWidth: 0.75))
-                .clipShape(shape)
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.32 : 0.14), radius: 12, y: 4)
-                .contentShape(shape)
-                .onTapGesture {
-                    // Deliberately silent (Android): the sheet rising is its own confirmation.
-                    router.nowPlaying.open()
-                }
-                .gesture(drag)
-                .onChange(of: dragging) { _, now in
-                    guard !now, let cancelled = axis else { return }
-                    cancelDrag(cancelled)
-                }
-                .offset(y: -lift)
+            bar
                 .padding(.horizontal, AppTheme.gutter)
                 .frame(maxWidth: AppTheme.floatingBarMaxWidth)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("miniPlayer")
-                .accessibilityAction(named: Text(L10n.nowPlaying)) { router.nowPlaying.open() }
         }
     }
 
@@ -220,9 +183,7 @@ struct MiniPlayer: View {
     }
 
     @ViewBuilder
-    private var playPauseButton: some View {
-        let buttonDim: CGFloat = isInline ? 34 : (usesSystemContainer ? 38 : 40)
-        let iconSize: CGFloat = isInline ? 18 : (usesSystemContainer ? 22 : 24)
+    private func playPauseButton(buttonDim: CGFloat, iconSize: CGFloat) -> some View {
         if player.isBuffering && player.playWhenReady {
             ProgressView()
                 .frame(width: buttonDim, height: buttonDim)
@@ -243,10 +204,8 @@ struct MiniPlayer: View {
         }
     }
 
-    private var nextButton: some View {
-        let buttonDim: CGFloat = usesSystemContainer ? 36 : 40
-        let iconSize: CGFloat = usesSystemContainer ? 20 : 22
-        return Button {
+    private func nextButton(buttonDim: CGFloat, iconSize: CGFloat) -> some View {
+        Button {
             Haptics.shared.play(.skipNext)
             player.next()
         } label: {
