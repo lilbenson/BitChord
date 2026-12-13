@@ -607,23 +607,34 @@ final class CollectionsStore {
         if candidates.contains(where: { $0.browseId == browseId }) {
             return loaded
         }
-        let best = candidates.first(where: {
-            $0.browseId != browseId && Self.artistNamesMatchDirectly(expected: expectedName, actual: $0.title)
-        }) ?? candidates.first(where: { $0.browseId != browseId })
-        guard let best, let corrected = try? await service.artistPage(best.browseId) else {
+        var best: BrowseItem?
+        for candidate in candidates where candidate.browseId != browseId {
+            if Self.artistNamesMatchDirectly(expected: expectedName, actual: candidate.title) {
+                best = candidate
+                break
+            }
+        }
+        if best == nil {
+            best = candidates.first { $0.browseId != browseId }
+        }
+        guard let matched = best, let corrected = try? await service.artistPage(matched.browseId) else {
             return loaded
         }
         return corrected
     }
 
+    private static let ignoredArtistTokens: Set<String> = ["topic", "official", "music", "vevo", "the"]
+
     private static func primaryArtistName(_ raw: String) -> String {
-        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for suffix in [" - Topic", " - topic", " – Topic", " — Topic"] where value.hasSuffix(suffix) {
+        var value: String = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let suffixes: [String] = [" - Topic", " - topic", " – Topic", " — Topic"]
+        for suffix in suffixes where value.hasSuffix(suffix) {
             value = String(value.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        for sep in [" feat. ", " ft. ", " Feat. ", " Ft. ", " & ", ", ", "、", " / ", " x ", " X "] {
+        let separators: [String] = [" feat. ", " ft. ", " Feat. ", " Ft. ", " & ", ", ", "、", " / ", " x ", " X "]
+        for sep in separators {
             if let range = value.range(of: sep) {
-                let head = value[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+                let head: String = value[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
                 if !head.isEmpty {
                     value = head
                     break
@@ -634,34 +645,57 @@ final class CollectionsStore {
     }
 
     private static func normalizeArtistForMatch(_ raw: String) -> String {
-        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for suffix in [" - Topic", " - topic", " – Topic", " — Topic", " VEVO", "VEVO", " Official"] where value.hasSuffix(suffix) {
+        var value: String = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let suffixes: [String] = [" - Topic", " - topic", " – Topic", " — Topic", " VEVO", "VEVO", " Official"]
+        for suffix in suffixes where value.hasSuffix(suffix) {
             value = String(value.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        let folded = value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
-        let scalars = folded.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
-        return String(String.UnicodeScalarView(scalars))
+        let folded: String = value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+        var kept = String.UnicodeScalarView()
+        for scalar in folded.unicodeScalars {
+            if CharacterSet.alphanumerics.contains(scalar) {
+                kept.append(scalar)
+            }
+        }
+        return String(kept)
     }
 
     private static func artistMatchTokens(_ raw: String) -> Set<String> {
-        let folded = raw.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
-        let parts = folded.unicodeScalars.split { !CharacterSet.alphanumerics.contains($0) }
-            .map { String(String.UnicodeScalarView($0)) }
-            .filter { $0.count >= 2 && $0 != "topic" && $0 != "official" && $0 != "music" && $0 != "vevo" && $0 != "the" }
-        return Set(parts)
+        let folded: String = raw.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+        var tokens: Set<String> = []
+        var current = String.UnicodeScalarView()
+        for scalar in folded.unicodeScalars {
+            if CharacterSet.alphanumerics.contains(scalar) {
+                current.append(scalar)
+            } else if !current.isEmpty {
+                let word: String = String(current)
+                if word.count >= 2 && !ignoredArtistTokens.contains(word) {
+                    tokens.insert(word)
+                }
+                current.removeAll(keepingCapacity: true)
+            }
+        }
+        if !current.isEmpty {
+            let word: String = String(current)
+            if word.count >= 2 && !ignoredArtistTokens.contains(word) {
+                tokens.insert(word)
+            }
+        }
+        return tokens
     }
 
     private static func artistNamesMatchDirectly(expected: String, actual: String) -> Bool {
-        let expFull = normalizeArtistForMatch(expected)
-        let expPrimary = normalizeArtistForMatch(primaryArtistName(expected))
-        let actFull = normalizeArtistForMatch(actual)
+        let expFull: String = normalizeArtistForMatch(expected)
+        let expPrimary: String = normalizeArtistForMatch(primaryArtistName(expected))
+        let actFull: String = normalizeArtistForMatch(actual)
         guard !expFull.isEmpty, !actFull.isEmpty else { return false }
         if expFull == actFull || expPrimary == actFull { return true }
         if actFull.count >= 2 && (expFull.contains(actFull) || actFull.contains(expFull)) { return true }
-        if !expPrimary.isEmpty, expPrimary.count >= 2, actFull.count >= 2,
-           (expPrimary.contains(actFull) || actFull.contains(expPrimary)) { return true }
-        let expTokens = artistMatchTokens(expected)
-        let actTokens = artistMatchTokens(actual)
+        if expPrimary.count >= 2 && actFull.count >= 2 {
+            if expPrimary.contains(actFull) || actFull.contains(expPrimary) { return true }
+        }
+        let expTokens: Set<String> = artistMatchTokens(expected)
+        let actTokens: Set<String> = artistMatchTokens(actual)
         if !expTokens.isEmpty && !actTokens.isEmpty && !expTokens.isDisjoint(with: actTokens) {
             return true
         }

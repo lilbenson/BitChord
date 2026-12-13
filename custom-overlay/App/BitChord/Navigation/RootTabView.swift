@@ -508,39 +508,7 @@ private struct FloatingPortraitBottomChrome: View {
             // Sliding iOS 26 Liquid Glass selection pill: follows finger 1:1 on horizontal drag
             // with subtle swell & specular rim, snapping smoothly to the chosen tab on release.
             if tabBarWidth > inset * 2 {
-                Capsule(style: .continuous)
-                    .fill(
-                        isDraggingTabBar
-                            ? (colorScheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.10))
-                            : AppTheme.accentRed.opacity(0.15)
-                    )
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .fill(AppTheme.accentRed.opacity(isDraggingTabBar ? 0.16 : 0))
-                    }
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(
-                                Color.white.opacity(isDraggingTabBar ? (colorScheme == .dark ? 0.34 : 0.45) : (colorScheme == .dark ? 0.10 : 0.0)),
-                                lineWidth: isDraggingTabBar ? 0.75 : 0.5
-                            )
-                    }
-                    .shadow(
-                        color: .black.opacity(isDraggingTabBar ? 0.22 : 0),
-                        radius: isDraggingTabBar ? 8 : 0,
-                        y: isDraggingTabBar ? 2 : 0
-                    )
-                    .frame(width: indicatorWidth, height: Self.barHeight - (isDraggingTabBar ? 4 : 8))
-                    .scaleEffect(isDraggingTabBar ? 1.03 : 1.0)
-                    .offset(x: inset + indicatorX)
-                    .animation(
-                        isDraggingTabBar
-                            ? .interactiveSpring(response: 0.16, dampingFraction: 0.86)
-                            : .spring(response: 0.32, dampingFraction: 0.82),
-                        value: indicatorX
-                    )
-                    .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isDraggingTabBar)
-                    .allowsHitTesting(false)
+                tabIndicatorPill(width: indicatorWidth, x: inset + indicatorX)
             }
 
             HStack(spacing: 0) {
@@ -621,6 +589,33 @@ private struct FloatingPortraitBottomChrome: View {
                 }
             }
         }
+    }
+
+    private func tabIndicatorPill(width: CGFloat, x: CGFloat) -> some View {
+        let isDark: Bool = colorScheme == .dark
+        let dragging: Bool = isDraggingTabBar
+        let baseFill: Color = dragging
+            ? (isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.10))
+            : AppTheme.accentRed.opacity(0.15)
+        let accentTint: Color = AppTheme.accentRed.opacity(dragging ? 0.16 : 0.0)
+        let rimOpacity: Double = dragging ? (isDark ? 0.34 : 0.45) : (isDark ? 0.10 : 0.0)
+        let rimWidth: CGFloat = dragging ? 0.75 : 0.5
+        let pillHeight: CGFloat = Self.barHeight - (dragging ? 4 : 8)
+        let slideAnim: Animation = dragging
+            ? .interactiveSpring(response: 0.16, dampingFraction: 0.86)
+            : .spring(response: 0.32, dampingFraction: 0.82)
+
+        return Capsule(style: .continuous)
+            .fill(baseFill)
+            .overlay(Capsule(style: .continuous).fill(accentTint))
+            .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(rimOpacity), lineWidth: rimWidth))
+            .shadow(color: .black.opacity(dragging ? 0.22 : 0), radius: dragging ? 8 : 0, y: dragging ? 2 : 0)
+            .frame(width: width, height: pillHeight)
+            .scaleEffect(dragging ? 1.03 : 1.0)
+            .offset(x: x)
+            .animation(slideAnim, value: x)
+            .animation(.spring(response: 0.24, dampingFraction: 0.78), value: dragging)
+            .allowsHitTesting(false)
     }
 
     private var collapsedLeadingButton: some View {
