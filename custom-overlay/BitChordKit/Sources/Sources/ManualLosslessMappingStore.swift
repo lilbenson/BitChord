@@ -138,18 +138,19 @@ public struct LosslessCandidate: Identifiable, Hashable, Sendable {
             codec = "ALAC"
         } else if combined.contains("WAV") {
             codec = "WAV"
-        } else if combined.contains("FLAC") || fallback == .lossless || combined.contains("LOSSLESS") {
+        } else if combined.contains("FLAC") || fallback == .hiRes || fallback == .lossless || combined.contains("LOSSLESS") {
             codec = "FLAC"
         } else if !upperFormat.isEmpty {
             codec = upperFormat
         } else {
             codec = ""
         }
-        if combined.contains("HI_RES") || combined.contains("HI-RES") || combined.contains("HIRES") || combined.contains("24-BIT") || combined.contains("24BIT") {
+        if fallback == .hiRes || combined.contains("HI_RES") || combined.contains("HI-RES") || combined.contains("HIRES") || combined.contains("24-BIT") || combined.contains("24BIT") {
             return codec.isEmpty ? "Hi-Res FLAC" : "Hi-Res \(codec)"
         }
         if !codec.isEmpty { return codec }
         switch fallback {
+        case .hiRes: return "Hi-Res FLAC"
         case .lossless: return "FLAC"
         case .dolby: return "Dolby Atmos"
         case .high: return "High"
