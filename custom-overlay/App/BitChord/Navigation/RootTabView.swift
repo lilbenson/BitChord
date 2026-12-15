@@ -28,6 +28,10 @@ struct RootTabView: View {
     /// and landscape transitions.
     @State private var mountedTabs: Set<AppTab> = []
     @State private var bottomChrome = BottomChromeState()
+    /// True while the software keyboard is up (any text field: the playlist's "search this list",
+    /// Explore's search, ...). The keyboard's height is part of the root's bottom safe-area inset, so
+    /// it must never be mistaken for the home-indicator inset that positions the floating chrome.
+    @State private var keyboardVisible = false
 
     var body: some View {
         @Bindable var router = router
@@ -53,6 +57,16 @@ struct RootTabView: View {
                 .ignoresSafeArea([.container, .keyboard], edges: .bottom)
             }
         }
+        // Root of everything that hosts the custom TabBar + MiniPlayer: the keyboard must never
+        // push the bottom chrome up or leave it stranded mid-screen. The home-indicator (container)
+        // inset is untouched, so the chrome keeps its resting position.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardVisible = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardVisible = false
+        }
         .environment(bottomChrome)
         .sheet(item: $router.sheet) { sheet in
             presented(SheetDestination(sheet: sheet))
@@ -68,6 +82,10 @@ struct RootTabView: View {
             router.nowPlaying.travel = $0
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.safeAreaInsets.bottom }) { inset in
+            // Ignore readings taken with the keyboard up (or anything bigger than a real device
+            // inset, which tops out at 34 pt on iPhone): they would lift the bottom chrome by the
+            // keyboard's height and strand it there.
+            guard !keyboardVisible, inset <= 80 else { return }
             if abs(inset - bottomSafeInset) > 0.5 {
                 bottomSafeInset = inset
             }

@@ -62,6 +62,9 @@ struct SourcesList: View {
     @Binding var confirmJioSaavn: Bool
     let tester: RemoteLibraryTester
     @Environment(AppSettings.self) private var settings
+    /// Swipe actions are suppressed by an active edit mode, so reordering is an explicit mode the
+    /// user turns on (toolbar) instead of being forced on, which left swipe-to-delete dead.
+    @State private var editMode: EditMode = .inactive
 
     var body: some View {
         @Bindable var settings = settings
@@ -76,11 +79,16 @@ struct SourcesList: View {
                 ForEach(Array(addons.enumerated()), id: \.element.id) { index, config in
                     row(config, position: index + 1, ceiling: ceiling)
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            Button(role: .destructive) {
-                                Haptics.shared.play(.toggleOff)
-                                model.removeAddon(config)
-                            } label: {
-                                Label(L10n.removeSource, systemImage: "trash")
+                            // Only user-added sources (addons / custom modules) are removable;
+                            // the built-in JioSaavn / YouTube rows live in `fixed` and never get this.
+                            if config.kind.isUserAdded {
+                                Button(role: .destructive) {
+                                    Haptics.shared.play(.select)
+                                    withAnimation { model.removeAddon(config) }
+                                } label: {
+                                    Label(L10n.delete, systemImage: "trash")
+                                }
+                                .tint(.red)
                             }
                         }
                 }
@@ -117,7 +125,17 @@ struct SourcesList: View {
         }
         .settingsGroupList()
         // Dragging a row only works in edit mode, which also draws the grips.
-        .environment(\.editMode, .constant(.active))
+        .environment(\.editMode, $editMode)
+        .toolbar {
+            if addons.count >= 2 || editMode.isEditing {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(editMode.isEditing ? L10n.done : L10n.zh("排序", en: "Reorder")) {
+                        Haptics.shared.play(.select)
+                        withAnimation { editMode = editMode.isEditing ? .inactive : .active }
+                    }
+                }
+            }
+        }
     }
 
     private func row(_ config: SourceConfig, position: Int, ceiling: AudioQuality) -> some View {

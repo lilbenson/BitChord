@@ -66,7 +66,7 @@ struct AlbumPlaylistScreen: View {
             .background(ArtworkWash(palette: palette))
             .environment(\.colorScheme, palette.background.luminance < 0.5 ? .dark : .light)
         }
-        .modifier(DetailBar(state: bar, title: page.title))
+        .modifier(DetailBar(state: bar, title: page.title, searching: searching))
         .navigationBarTitleDisplayMode(.inline)
         .task {
             guard !opened else { return }
@@ -166,7 +166,10 @@ struct AlbumPlaylistScreen: View {
                 .padding(.bottom, detailBottomInset(bottomInset: bottomInset, isPlaying: player.currentSong != nil))
             }
             .ignoresSafeArea(edges: .top)
-            .hiddenTopScrollEdge()
+            // While the list is being searched the rows scroll up under the bar, so the bar gets
+            // its material (DetailBar) and a soft edge instead of the artwork-friendly hidden one:
+            // nothing slides visibly behind the back button, the title or the sort button.
+            .topScrollEdge(hidden: !searching)
             .softBottomScrollEdge()
             .trackBottomChromeScroll()
             .scrollDismissesKeyboard(.interactively)
@@ -185,10 +188,14 @@ struct AlbumPlaylistScreen: View {
             .onChange(of: pendingScrollRowId) { _, targetId in
                 guard let targetId else { return }
                 Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(90))
+                    // The full list re-lays out after the search closes; scroll once it exists, then
+                    // again after the lazy rows settle so the landing spot is the real position.
+                    try? await Task.sleep(for: .milliseconds(180))
                     withAnimation(.easeInOut(duration: 0.35)) {
                         reader.scrollTo(targetId, anchor: .center)
                     }
+                    try? await Task.sleep(for: .milliseconds(420))
+                    reader.scrollTo(targetId, anchor: .center)
                     if pendingScrollRowId == targetId { pendingScrollRowId = nil }
                 }
             }
@@ -289,10 +296,12 @@ struct AlbumPlaylistScreen: View {
                 .onChange(of: pendingScrollRowId) { _, targetId in
                     guard let targetId else { return }
                     Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(90))
+                        try? await Task.sleep(for: .milliseconds(180))
                         withAnimation(.easeInOut(duration: 0.35)) {
                             reader.scrollTo(targetId, anchor: .center)
                         }
+                        try? await Task.sleep(for: .milliseconds(420))
+                        reader.scrollTo(targetId, anchor: .center)
                         if pendingScrollRowId == targetId { pendingScrollRowId = nil }
                     }
                 }
@@ -613,11 +622,14 @@ final class DetailBarState {
 private struct DetailBar: ViewModifier {
     let state: DetailBarState
     let title: String
+    /// The list search is open: rows scroll under the bar, so it carries its material regardless
+    /// of whether the header has gone under it yet.
+    var searching: Bool = false
 
     func body(content: Content) -> some View {
         content
             .navigationTitle(state.scrolled ? title : "")
-            .toolbarBackground(state.scrolled ? .visible : .hidden, for: .navigationBar)
+            .toolbarBackground(state.scrolled || searching ? .visible : .hidden, for: .navigationBar)
     }
 }
 

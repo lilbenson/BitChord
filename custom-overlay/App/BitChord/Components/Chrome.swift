@@ -164,6 +164,18 @@ extension View {
         #endif
     }
 
+    /// ``hiddenTopScrollEdge()`` while the header artwork owns the top of the page, the soft blur
+    /// edge once the page is in a filtering state (list search) so rows scrolling under the bar
+    /// dissolve instead of showing through behind the back button, title and sort button.
+    @ViewBuilder
+    func topScrollEdge(hidden: Bool) -> some View {
+        if hidden {
+            hiddenTopScrollEdge()
+        } else {
+            softTopScrollEdge()
+        }
+    }
+
     /// Apple Music's bottom edge: content scrolling underneath the floating Liquid Glass tab bar,
     /// detached search button, and mini player dissolves in a soft blur pocket instead of sharp
     /// text or bright white album art bleeding through the glass.

@@ -2059,3 +2059,12 @@ enum L10n {
     /// Uploading %1$d songs
     static func uploadingSongCount(_ count: Int) -> String { String(format: tr("uploading_song_count"), locale: LanguageBundle.locale, count) }
 }
+
+// MARK: - Custom (BitChord custom-ui) strings
+// Hand-written, outside the generated table above. Traditional Chinese gets `zh`; every other
+// language reads `en` (these screens are custom-ui additions with no catalog entries).
+extension L10n {
+    static func zh(_ zh: String, en: String) -> String {
+        LanguageBundle.isTraditionalChinese ? zh : en
+    }
+}

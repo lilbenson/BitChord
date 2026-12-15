@@ -353,8 +353,12 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
             SourcesLog.d("manual lossless mapping: '\(target.title)' served by \(source.displayName) over YouTube at \(manual.format.summary)")
             return manual
         }
+        let askedSources = Self.rankedAbove(youtube.configId, active)
+        // Passive bookkeeping for the Audio Pipeline sheet; nothing below depends on it.
+        LosslessUpgradeDiagnostics.shared.begin(videoId: target.videoId)
+        LosslessUpgradeDiagnostics.shared.noteScope(videoId: target.videoId, request: request, ranked: askedSources)
         let enriched = await enrichedTarget(target)
-        guard let (source, stream) = try await bestAcross(Self.rankedAbove(youtube.configId, active), enriched, request.tier, provesFirstBytes: true) else {
+        guard let (source, stream) = try await bestAcross(askedSources, enriched, request.tier, provesFirstBytes: true) else {
             return nil
         }
         SourcesLog.d("substituted: '\(target.title)' served by \(source.displayName) over YouTube at \(stream.format.summary)"
@@ -413,6 +417,8 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         }
         let enriched = await enrichedTarget(target)
         let candidates = Self.rankedAbove(youtube.configId, active).filter { $0.configId != servedBy }
+        LosslessUpgradeDiagnostics.shared.noteScope(videoId: target.videoId, request: request, ranked: candidates)
+        let upgradeWantsLossless = request.tier == .lossless
         guard let (source, chosen) = try await bestAcross(
             candidates, enriched, request.tier,
             waitForAll: true, strictLength: true, requireSharedArtist: true, provesFirstBytes: true,
@@ -420,6 +426,10 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
             accept: { candidate, stream in
                 let worth = Self.worthSwapping(stream.format, playing: playing)
                 if !worth {
+                    if upgradeWantsLossless {
+                        LosslessUpgradeDiagnostics.shared.record(videoId: target.videoId, plugin: candidate.displayName,
+                                                                 .notBetter(stream.format.summary))
+                    }
                     // Named rather than skipped silently: a silent skip reads like a source having
                     // nothing.
                     SourcesLog.d("\(candidate.displayName)'s \(stream.format.summary) isn't worth swapping "
@@ -854,12 +864,18 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                         // Weighed before it is proved: no request for a copy that wouldn't be taken.
                         if let found = stream, !accept(source, found) { stream = nil }
                         if provesFirstBytes, let found = stream {
-                            let sounded = await self.firstBytesArrive(found, timeout: firstBytesTimeout)
+                            let verdict = await self.firstBytesVerdict(found, timeout: firstBytesTimeout)
+                            let sounded = verdict == nil
                             try Task.checkCancellation()
                             SourcesLog.d("\(source.displayName)'s copy of '\(target.title)' "
                                 + (sounded ? "sent its first bytes" : "sent no audio; passing over it")
                                 + " at \(TrackLog.ms(since: asked))ms")
-                            if !sounded { stream = nil }
+                            if !sounded {
+                                stream = nil
+                                if tier == .lossless, let verdict {
+                                    LosslessUpgradeDiagnostics.shared.record(videoId: target.videoId, plugin: source.displayName, verdict)
+                                }
+                            }
                         }
                         return .answer(index, stream)
                     } catch {
@@ -944,6 +960,46 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         requireSharedArtist: Bool = false,
         atmosWanted: Bool? = nil
     ) async throws -> ResolvedStream? {
+        // The lookup itself is `matchAndStreamLookup`, untouched; this wrapper only notes how a
+        // lossless lookup ended, for the Audio Pipeline sheet.
+        let probe = LosslessProbe()
+        let found = try await matchAndStreamLookup(
+            source, target, tier,
+            waitForAll: waitForAll, strictLength: strictLength,
+            requireSharedArtist: requireSharedArtist, atmosWanted: atmosWanted, probe: probe
+        )
+        Self.noteLosslessOutcome(source: source, videoId: target.videoId, tier: tier, found: found, probe: probe)
+        return found
+    }
+
+    /// Reports one source's lossless lookup to ``LosslessUpgradeDiagnostics``. Never alters a result.
+    private static func noteLosslessOutcome(
+        source: MusicSource, videoId: String?, tier: StreamRequest.Tier, found: ResolvedStream?, probe: LosslessProbe
+    ) {
+        guard tier == .lossless, source.kind != .youtube else { return }
+        let diagnostics = LosslessUpgradeDiagnostics.shared
+        guard let found else {
+            let reason: LosslessUpgradeDiagnostics.Reason = probe.failure ?? (probe.emptyStream ? .emptyStream : .noMatch)
+            diagnostics.record(videoId: videoId, plugin: source.displayName, reason)
+            return
+        }
+        if found.format.isLossless == true || found.format.isDolbyAtmos {
+            diagnostics.recordSuccess(videoId: videoId, plugin: source.displayName)
+        } else {
+            diagnostics.record(videoId: videoId, plugin: source.displayName, .lossyOnly(found.format.summary))
+        }
+    }
+
+    private func matchAndStreamLookup(
+        _ source: MusicSource,
+        _ target: TrackMatcher.Target,
+        _ tier: StreamRequest.Tier,
+        waitForAll: Bool = false,
+        strictLength: Bool = false,
+        requireSharedArtist: Bool = false,
+        atmosWanted: Bool? = nil,
+        probe: LosslessProbe
+    ) async throws -> ResolvedStream? {
         let atmos: Bool
         if let atmosWanted { atmos = atmosWanted } else { atmos = await environment.atmosWanted() }
         var target = target
@@ -971,7 +1027,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                 }
                 guard let candidates = try await attempt(source, {
                     try await source.search(query, limit: Self.matchCandidates, waitForAll: waitForAll, tier: tier, target: queryHint)
-                }) else { return nil }
+                }, onFailure: { probe.failure = LosslessUpgradeDiagnostics.reason(from: $0) }) else { return nil }
                 var matches = TrackMatcher.ranked(candidates, currentTarget)
                 if requireSharedArtist {
                     matches = matches.filter { TrackMatcher.sharesArtist(currentTarget, $0.artist) }
@@ -1002,7 +1058,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                     matches = matches.filter { Self.mayStartSongRow($0, currentTarget, from: source) }
                 }
                 if matches.isEmpty { continue }
-                return try await streamBest(source, matches, currentTarget, tier, atmosWanted: atmos)
+                return try await streamBest(source, matches, currentTarget, tier, atmosWanted: atmos, probe: probe)
             }
             return nil
         }
@@ -1040,13 +1096,15 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         _ matches: [Song],
         _ target: TrackMatcher.Target,
         _ tier: StreamRequest.Tier,
-        atmosWanted: Bool
+        atmosWanted: Bool,
+        probe: LosslessProbe? = nil
     ) async throws -> ResolvedStream? {
         let wantsLossless = tier == .lossless
         var settleFor: ResolvedStream?
         for match in Self.preferred(matches, target: target, wantsLossless: wantsLossless, atmosWanted: atmosWanted).prefix(Self.streamAttempts) {
             let trackId = SourceRegistry.parseTrackKey(match.videoId)?.trackId ?? match.videoId
-            guard var stream = try await attempt(source, { try await source.stream(trackId: trackId, tier: tier) }) else {
+            guard var stream = try await attempt(source, { try await source.stream(trackId: trackId, tier: tier) }, onFailure: { probe?.failure = LosslessUpgradeDiagnostics.reason(from: $0) }) else {
+                probe?.emptyStream = true
                 SourcesLog.d("\(source.displayName) has no stream for '\(match.title)' (\(trackId)); trying its next match, if any")
                 continue
             }
@@ -1078,7 +1136,12 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     /// hasn't answered by then, is not one to start on or swap to. For a remote playlist it is the
     /// playlist's server that answers. A file this device converted or holds has nothing to prove.
     func firstBytesArrive(_ stream: ResolvedStream, timeout: TimeInterval = SourceResolver.firstBytesTimeout) async -> Bool {
-        guard let scheme = stream.url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return true }
+        await firstBytesVerdict(stream, timeout: timeout) == nil
+    }
+
+    /// ``firstBytesArrive(_:timeout:)`` with the reason it said no: nil when audio arrived.
+    func firstBytesVerdict(_ stream: ResolvedStream, timeout: TimeInterval = SourceResolver.firstBytesTimeout) async -> LosslessUpgradeDiagnostics.Reason? {
+        guard let scheme = stream.url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
         var request = URLRequest(url: stream.url)
         for (name, value) in stream.headers { request.setValue(value, forHTTPHeaderField: name) }
         if !stream.headers.keys.contains(where: { $0.caseInsensitiveCompare("User-Agent") == .orderedSame }) {
@@ -1090,35 +1153,36 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         let session = environment.session
         let host = stream.url.host() ?? "unknown"
         do {
-            return try await withDeadline(timeout) { @Sendable () async throws -> Bool in
+            return try await withDeadline(timeout) { @Sendable () async throws -> LosslessUpgradeDiagnostics.Reason? in
                 let (bytes, response) = try await session.bytes(for: probeRequest)
                 defer { bytes.task.cancel() }
                 guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
                     let code = (response as? HTTPURLResponse)?.statusCode ?? 0
                     SourcesLog.w("reachability probe for \(host) returned HTTP \(code)")
-                    return false
+                    return code == 0 ? .noAudio : .http(code)
                 }
-                for try await _ in bytes { return true }
+                for try await _ in bytes { return nil }
                 SourcesLog.w("reachability probe for \(host) returned 0 bytes")
-                return false
+                return .noAudio
             }
         } catch is CancellationError {
-            return false
+            return .error("cancelled")
         } catch {
             SourcesLog.w("reachability probe failed for \(host) (timeout \(Int(timeout))s): \(error.localizedDescription)")
-            return false
+            return LosslessUpgradeDiagnostics.reason(from: error)
         }
     }
 
     /// Runs `block`, turning a failure into nil and a log line: a source that throws costs the
     /// *source* its turn, not the track its playback. Cancellation is rethrown.
-    private func attempt<T>(_ source: MusicSource, _ block: () async throws -> T?) async throws -> T? {
+    private func attempt<T>(_ source: MusicSource, _ block: () async throws -> T?, onFailure: ((Error) -> Void)? = nil) async throws -> T? {
         do {
             return try await block()
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             if Task.isCancelled { throw CancellationError() }
+            onFailure?(error)
             SourcesLog.w("\(source.displayName) failed: \(error.localizedDescription)")
             return nil
         }
