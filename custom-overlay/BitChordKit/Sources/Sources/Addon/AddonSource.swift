@@ -349,11 +349,21 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
         }
     }
 
-    /// Returns a human-readable quality hint (e.g. `Hi-Res FLAC`, `FLAC`, `Dolby Atmos`) derived
-    /// from the most recent search row for `trackId`, before `/stream` is probed.
+    /// Returns a human-readable quality hint (e.g. `24-bit / 96kHz FLAC`, `Hi-Res FLAC`, `FLAC`,
+    /// `Dolby Atmos`) derived from the most recent search row for `trackId` without issuing any
+    /// extra `/stream` network calls.
     func cachedQualityHint(for trackId: String) -> String? {
         let track: AddonTrack? = rowsLock.withLock { rows[trackId] }
         guard let track else { return nil }
+        if !track.isDolbyAtmos, (track.bitDepth != nil || track.sampleRate != nil) {
+            let inferredCodec: String = track.format.nonBlank ?? "flac"
+            let format = StreamFormat(
+                codec: inferredCodec,
+                sampleRateHz: track.sampleRate,
+                bitDepth: track.bitDepth
+            )
+            return LosslessCandidate.formatSpecLabel(from: format)
+        }
         let fallback: SourceQuality? = track.isDolbyAtmos
             ? SourceQuality.immersive
             : ModuleSource.sourceQuality("\(track.audioQuality) \(track.format)")

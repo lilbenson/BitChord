@@ -202,6 +202,9 @@ final class QualityUpgradeController {
     @ObservationIgnored private let nowMs: () -> Int64
     /// Monotonic suffix for manual lossless version swaps so each pick opens under a fresh cache key.
     @ObservationIgnored private var manualSwapCounter = 0
+    /// Video IDs whose initial stream resolved while the quality ceiling was non-lossless (e.g.
+    /// Cellular High/Medium), so switching to Wi-Fi later knows they never got a lossless race.
+    @ObservationIgnored private var startedUnderNonLosslessCeiling: Set<String> = []
 
     /// How long a proof may take before the upgrade is let go (Android `UPGRADE_AUDITION_MS`),
     /// unless its copy is still arriving faster than it plays (see ``proof(of:stream:tag:against:)``).
@@ -295,6 +298,12 @@ final class QualityUpgradeController {
     func streamResolved(_ stream: ResolvedStream, for song: Song) {
         // A copy the row was forced onto (an upgrade landing) is not the row resolving afresh.
         guard player?.sources.forcedStream(for: song) == nil else { return }
+        if let ceiling, ceiling.effectiveQuality != .lossless, !song.isVideo {
+            if startedUnderNonLosslessCeiling.count > 64 { startedUnderNonLosslessCeiling.removeAll() }
+            startedUnderNonLosslessCeiling.insert(song.videoId)
+        } else {
+            startedUnderNonLosslessCeiling.remove(song.videoId)
+        }
         guard stream.belowRequest, !song.isVideo, !isPinned(song.videoId) else {
             // A fresh copy that already meets the request settles whatever an earlier visit left
             // open (``setAside(_:)`` keeps it), so no stale second look cuts into a track that
@@ -656,9 +665,11 @@ final class QualityUpgradeController {
         return netStatus
     }
 
-    /// Actively re-checks the live network path on Play / Resume / Previous / Next / Replay.
-    /// - Confirmed Wi-Fi (or wired) with Wi-Fi quality set to Lossless: immediately starts a
-    ///   background lossless upgrade if the current track is already loaded and not yet lossless.
+    /// Actively re-checks the live network path on Play / Resume / Replay.
+    /// - Confirmed Wi-Fi (or wired) with Wi-Fi quality set to Lossless: triggers a background
+    ///   lossless upgrade when the track previously started under a non-lossless ceiling, is
+    ///   replaying, or just experienced a ceiling rise — without cancelling or duplicating an
+    ///   already-running search or overriding an already-settled Wi-Fi lookup.
     /// - Confirmed Cellular (metered): strictly maintains the cellular quality setting without
     ///   auto-upgrading (manual single-track lossless overrides remain respected for that track).
     func recheckNetworkAndUpgradeIfEligible(reason: String, isReplay: Bool = false) {
@@ -674,15 +685,35 @@ final class QualityUpgradeController {
         }
         guard currentQuality == .lossless else { return }
         guard let player, let song = player.currentSong else { return }
+        // Never interrupt a lookup or swap already running for this track.
+        guard jobVideoId != song.videoId else { return }
+        guard !PlayerQuality.isCurrentlyLossless(player: player) else { return }
+
         if isReplay {
             upgrade.onPlaybackStarted(song.videoId, rendition: nil)
             if status?.videoId == song.videoId, status?.phase == .unavailable {
                 status = nil
             }
         }
-        // Avoid repeatedly hitting addons on pause/resume for a track already confirmed unavailable
-        // during this same play unless the network quality just changed or the user replayed it.
-        if !isReplay, !qualityChanged, status?.videoId == song.videoId, status?.phase == .unavailable {
+
+        let missedLosslessEarlier: Bool = startedUnderNonLosslessCeiling.contains(song.videoId)
+
+        // Cached track played straight off disk: let the standard `lookForBetterCopy` ->
+        // `adoptCachedTrack` path measure its floor instead of forcing `adoptCached: false`.
+        if player.currentStream == nil && player.sources.playingFromCache(for: song.videoId) {
+            if isReplay || qualityChanged || missedLosslessEarlier {
+                lookForBetterCopy()
+            }
+            return
+        }
+
+        // Only trigger an explicit upgrade when the track hasn't already completed a Wi-Fi race.
+        let currentBelowRequest: Bool = player.currentStream?.belowRequest == true
+        guard isReplay || qualityChanged || missedLosslessEarlier || currentBelowRequest else {
+            return
+        }
+        if !isReplay, !qualityChanged, !missedLosslessEarlier,
+           status?.videoId == song.videoId, status?.phase == .unavailable {
             return
         }
         attemptImmediateWiFiUpgrade(reason: reason, requireLoadedStream: true)
@@ -731,11 +762,24 @@ final class QualityUpgradeController {
             let hasLoadedStream: Bool = player.currentStream != nil || player.sources.playingFromCache(for: song.videoId)
             guard hasLoadedStream else { return }
         }
+        // Preserve any already-pending lookup (including an in-flight race hand-off) rather than
+        // overwriting it with `inFlight: nil`.
+        if upgrade.isPending(song.videoId) {
+            lookForBetterCopy()
+            return
+        }
+        // Cached-only rows without a live stream belong to `adoptCachedTrack` inside `lookForBetterCopy`.
+        if player.currentStream == nil && player.sources.playingFromCache(for: song.videoId) {
+            lookForBetterCopy()
+            return
+        }
         guard roomToSwap(length: player.engine.duration) else { return }
         let playing: StreamFormat? = player.currentStream?.format
         let servedBy: String? = player.currentStream?.sourceConfigId
         let target = QualityUpgrade.Target(song: song)
-        guard upgrade.settledForLess(song.videoId, target: target, playing: playing, servedBy: servedBy) else { return }
+        let inFlight = search?.lookupStillRunning(for: song.videoId)
+        guard upgrade.settledForLess(song.videoId, target: target, inFlight: inFlight, playing: playing, servedBy: servedBy) else { return }
+        startedUnderNonLosslessCeiling.remove(song.videoId)
         TrackLog.d("PlaybackPolicy", "Wi-Fi lossless check (\(reason)): auto-upgrading '\(song.title)'", about: song.videoId)
         start(for: song, playing: playing, generation: generation(for: song), adoptCached: false, afresh: false)
     }

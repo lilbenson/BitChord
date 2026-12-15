@@ -79,6 +79,7 @@ public final class NetworkMonitor: NetworkStatusProviding, Observable, @unchecke
     private let queueKey = DispatchSpecificKey<UInt8>()
     private let lock = NSLock()
     private var current = NetworkStatus.offline
+    private var hasReceivedPathUpdate = false
     private var continuations: [UUID: AsyncStream<NetworkStatus>.Continuation] = [:]
     private let registrar = ObservationRegistrar()
     #if canImport(UIKit)
@@ -89,7 +90,9 @@ public final class NetworkMonitor: NetworkStatusProviding, Observable, @unchecke
         monitor = NWPathMonitor()
         queue.setSpecific(key: queueKey, value: 1)
         monitor.pathUpdateHandler = { [weak self] path in
-            self?.publish(Self.status(of: path))
+            guard let self else { return }
+            self.lock.withLock { self.hasReceivedPathUpdate = true }
+            self.publish(Self.status(of: path))
         }
         monitor.start(queue: queue)
         refreshNow()
@@ -134,16 +137,18 @@ public final class NetworkMonitor: NetworkStatusProviding, Observable, @unchecke
     /// observe the latest network state on the very same call.
     @discardableResult
     public func refreshStatus() -> NetworkStatus {
-        if DispatchQueue.getSpecific(key: queueKey) != nil {
-            let fresh: NetworkStatus = Self.status(of: monitor.currentPath)
-            publish(fresh)
-            return fresh
-        }
-        return queue.sync {
-            let fresh: NetworkStatus = Self.status(of: self.monitor.currentPath)
+        let evaluate: () -> NetworkStatus = { [self] in
+            let path: NWPath = self.monitor.currentPath
+            let fresh: NetworkStatus = Self.status(of: path)
+            let ready: Bool = path.status == .satisfied || self.lock.withLock { self.hasReceivedPathUpdate }
+            guard ready else { return self.lock.withLock { self.current } }
             self.publish(fresh)
             return fresh
         }
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            return evaluate()
+        }
+        return queue.sync(execute: evaluate)
     }
 
     public func statusUpdates() -> AsyncStream<NetworkStatus> {

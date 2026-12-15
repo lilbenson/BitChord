@@ -137,6 +137,9 @@ struct AddonTrack: Decodable, Hashable, Sendable {
     /// Explicit / Clean advisory flag reported by the addon, when stated (`explicit`, `isExplicit`,
     /// `explicitLyrics`, `contentAdvisory`, etc.).
     var explicit: Bool?
+    /// Optional audio spec fields included by some addons directly in `/search` rows.
+    var bitDepth: Int?
+    var sampleRate: Int?
     /// A stream URL for the row itself; the fallback when `/stream` has nothing.
     var streamURL: String?
 
@@ -174,6 +177,8 @@ struct AddonTrack: Decodable, Hashable, Sendable {
         } else {
             explicit = nil
         }
+        bitDepth = c.lenientInt("bitDepth") ?? c.lenientInt("bit_depth")
+        sampleRate = c.lenientInt("sampleRate") ?? c.lenientInt("sample_rate") ?? c.lenientInt("sampleRateHz")
         streamURL = c.lenientString("streamURL")
     }
 

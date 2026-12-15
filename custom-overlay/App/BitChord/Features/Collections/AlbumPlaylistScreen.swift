@@ -32,6 +32,11 @@ struct AlbumPlaylistScreen: View {
     @State private var trackList = ViewMemo<DetailTrackList.Input, DetailTrackList>()
     /// The album's looping clip over the sleeve, when its label published one.
     @State private var canvas: CanvasArtwork?
+    @State private var highlightedRowId: String?
+    @State private var pendingScrollRowId: String?
+    @State private var highlightClearTask: Task<Void, Never>?
+    @State private var showingReorderSheet = false
+    @State private var reorderFocusSong: Song?
     @FocusState private var searchFocused: Bool
 
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
@@ -73,6 +78,24 @@ struct AlbumPlaylistScreen: View {
         .task(id: CanvasQuery(type: page.type, title: page.title, credit: credit(of: page), enabled: canvasAllowed,
                               spotifyFirst: settings.prioritizeSpotifyCanvas)) {
             await loadCanvas(page: page)
+        }
+        .onChange(of: store.pendingReorderFocus) { _, request in
+            handleReorderFocusRequest(request)
+        }
+        .onDisappear {
+            highlightClearTask?.cancel()
+        }
+        .sheet(isPresented: $showingReorderSheet) {
+            PlaylistReorderSheet(
+                item: BrowseItem(
+                    browseId: browseId,
+                    title: page.title,
+                    subtitle: page.subtitle,
+                    thumbnailUrl: page.thumbnailUrl,
+                    type: page.type
+                ),
+                focusSong: reorderFocusSong
+            )
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.detail")
@@ -116,13 +139,14 @@ struct AlbumPlaylistScreen: View {
                 LazyVStack(spacing: 0) {
                     if searching {
                         DetailSearchField(query: $query, focused: $searchFocused, palette: palette, onClose: closeSearch)
+                            .padding(.top, 8)
                             .id("search")
                     }
                     if page.type == .album, let description = page.description, !description.isEmpty {
                         AboutSection(title: L10n.aboutAlbum, text: description, palette: palette)
                             .padding(.bottom, 12)
                     }
-                    trackRows(page: page, palette: palette, queue: tracks.rows, numbers: tracks.numbers, downloadedTint: downloadedTint)
+                    trackRows(page: page, palette: palette, queue: tracks.rows, allSorted: tracks.sorted, numbers: tracks.numbers, downloadedTint: downloadedTint)
                     if !suggested.isEmpty {
                         DetailSectionHeading(title: L10n.suggested, palette: palette)
                         ForEach(Array(suggested.enumerated()), id: \.element.videoId) { index, song in
@@ -155,8 +179,18 @@ struct AlbumPlaylistScreen: View {
                 // anchor is set just clear of the bar instead (Android scrolls to the item less the
                 // top bar's padding).
                 let viewport = size.height + topInset
-                let anchor = UnitPoint(x: 0.5, y: viewport > 0 ? min(0.5, (topInset + 8) / viewport) : 0)
+                let anchor = UnitPoint(x: 0.5, y: viewport > 0 ? min(0.5, (topInset + 14) / viewport) : 0)
                 withAnimation(.easeInOut(duration: 0.3)) { reader.scrollTo("search", anchor: anchor) }
+            }
+            .onChange(of: pendingScrollRowId) { _, targetId in
+                guard let targetId else { return }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(90))
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        reader.scrollTo(targetId, anchor: .center)
+                    }
+                    if pendingScrollRowId == targetId { pendingScrollRowId = nil }
+                }
             }
         }
     }
@@ -227,7 +261,7 @@ struct AlbumPlaylistScreen: View {
                                 .padding(.top, 8)
                                 .padding(.bottom, 12)
                         }
-                        trackRows(page: page, palette: palette, queue: tracks.rows, numbers: tracks.numbers, downloadedTint: downloadedTint)
+                        trackRows(page: page, palette: palette, queue: tracks.rows, allSorted: tracks.sorted, numbers: tracks.numbers, downloadedTint: downloadedTint)
                         if !suggested.isEmpty {
                             DetailSectionHeading(title: L10n.suggested, palette: palette)
                             ForEach(Array(suggested.enumerated()), id: \.element.videoId) { index, song in
@@ -251,6 +285,16 @@ struct AlbumPlaylistScreen: View {
                     guard isSearching else { return }
                     searchFocused = true
                     withAnimation(.easeInOut(duration: 0.25)) { reader.scrollTo("search", anchor: .top) }
+                }
+                .onChange(of: pendingScrollRowId) { _, targetId in
+                    guard let targetId else { return }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(90))
+                        withAnimation(.easeInOut(duration: 0.35)) {
+                            reader.scrollTo(targetId, anchor: .center)
+                        }
+                        if pendingScrollRowId == targetId { pendingScrollRowId = nil }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -327,13 +371,16 @@ struct AlbumPlaylistScreen: View {
             }
             .padding(.horizontal, CollectionsMetrics.headerGutter)
             .padding(.bottom, 14)
+            // Hide header title/stats once the navigation bar takes over so translucent bars never
+            // overlap the playlist title with the credit / track-count line beneath it.
+            .opacity(bar.scrolled ? 0 : 1)
+            .animation(.easeInOut(duration: 0.18), value: bar.scrolled)
         }
-        // Where the header sits against the page: past the foot of the artwork, its title is under
-        // the bar and the bar takes it (MainActivity's `detailScrolled`). Read as geometry rather
-        // than through a preference, which a scroll view does not re-send as it scrolls.
-        .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named("detail")).minY }) { minY in
+        // In `.named("detail")`, y = 0 sits right below the navigation bar; flip `bar.scrolled`
+        // once the header's bottom clears that line so translucent bar titles never overlap stats.
+        .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named("detail")).maxY }) { maxY in
             guard artHeight > 0 else { return }
-            let now = -minY > artHeight - 40
+            let now: Bool = maxY <= 24
             if now != bar.scrolled { withAnimation(.easeInOut(duration: 0.2)) { bar.scrolled = now } }
         }
     }
@@ -390,7 +437,7 @@ struct AlbumPlaylistScreen: View {
     }
 
     @ViewBuilder
-    private func trackRows(page: DetailPage, palette: ArtworkPalette, queue: [Song], numbers: [String: Int],
+    private func trackRows(page: DetailPage, palette: ArtworkPalette, queue: [Song], allSorted: [Song], numbers: [String: Int],
                            downloadedTint: Color?) -> some View {
         switch page.songs {
         case .loading:
@@ -400,11 +447,14 @@ struct AlbumPlaylistScreen: View {
         case .success(let all):
             // Every row on an album carries the same sleeve, so an album numbers its rows instead.
             let numbered = page.type == .album
+            let isFilteredSearch: Bool = searching && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if queue.isEmpty && !all.isEmpty {
                 MessageState(message: L10n.nothingMatches(query), textColor: palette.onBackgroundVariantColor)
             }
             ForEach(queue.indices, id: \.self) { position in
                 let song = queue[position]
+                let rowId: String = rowScrollId(for: song)
+                let isHighlighted: Bool = highlightedRowId == rowId
                 CollectionsSongRow(
                     song: numbered ? song : song.withFallbackArtwork(page.thumbnailUrl),
                     // The track's place on the release, not in what a filter or sort left.
@@ -414,16 +464,69 @@ struct AlbumPlaylistScreen: View {
                     downloadedTint: downloadedTint,
                     activeTint: palette.accentColor
                 ) {
-                    player.play(queue, startAt: position, source: source(page))
+                    if isFilteredSearch {
+                        let fullIndex: Int = fullPlaylistIndex(of: song, in: allSorted) ?? position
+                        let targetList: [Song] = allSorted.indices.contains(fullIndex) ? allSorted : queue
+                        player.play(targetList, startAt: fullIndex, source: source(page))
+                        closeSearch()
+                        focusAndScroll(to: song)
+                    } else {
+                        player.play(queue, startAt: position, source: source(page))
+                    }
                 } onMore: {
                     openSongMenu(song, page: page)
                 }
+                .background(isHighlighted ? palette.accentColor.opacity(0.28) : Color.clear)
+                .animation(.easeInOut(duration: 0.35), value: isHighlighted)
+                .id(rowId)
                 // An album's rows are numbered and draw no cover.
                 .prefetchingCovers(after: position, in: numbered ? [] : queue) {
                     [$0.withFallbackArtwork(page.thumbnailUrl).thumbnailUrl]
                 }
                 if position < queue.count - 1 { RowDivider(color: palette.dividerColor) }
             }
+        }
+    }
+
+    private func rowScrollId(for song: Song) -> String {
+        if let setId = song.setVideoId, !setId.isEmpty { return "row:set:\(setId)" }
+        return "row:vid:\(song.videoId)"
+    }
+
+    private func fullPlaylistIndex(of song: Song, in list: [Song]) -> Int? {
+        if let setId = song.setVideoId, !setId.isEmpty,
+           let matched = list.firstIndex(where: { $0.setVideoId == setId }) {
+            return matched
+        }
+        return list.firstIndex(where: { $0.videoId == song.videoId })
+    }
+
+    private func focusAndScroll(to song: Song) {
+        let targetId: String = rowScrollId(for: song)
+        pendingScrollRowId = targetId
+        highlightedRowId = targetId
+        highlightClearTask?.cancel()
+        highlightClearTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1_800))
+            guard !Task.isCancelled else { return }
+            if highlightedRowId == targetId {
+                withAnimation(.easeOut(duration: 0.4)) { highlightedRowId = nil }
+            }
+        }
+    }
+
+    private func handleReorderFocusRequest(_ request: CollectionsStore.ReorderFocusRequest?) {
+        guard let request, request.browseId == browseId else { return }
+        store.pendingReorderFocus = nil
+        settings.setDetailSongSort(.default, for: browseId)
+        if searching || !query.isEmpty {
+            closeSearch()
+        }
+        focusAndScroll(to: request.song)
+        reorderFocusSong = request.song
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            showingReorderSheet = true
         }
     }
 

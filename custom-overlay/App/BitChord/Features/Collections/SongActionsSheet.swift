@@ -133,6 +133,20 @@ struct SongActionsSheet: View {
                 model.router.present(.playlistPicker([song]))
             }
             if let editable = editablePlaylist {
+                SheetActionRow(
+                    symbol: "arrow.up.arrow.down",
+                    label: LanguageBundle.isTraditionalChinese ? "調整歌曲位置" : "Adjust song position",
+                    accent: palette.accentColor,
+                    identifier: "songActions.adjustPosition"
+                ) {
+                    let targetBrowseId: String = editable.browseId
+                    let targetSong: Song = song
+                    close()
+                    store.pendingReorderFocus = CollectionsStore.ReorderFocusRequest(
+                        browseId: targetBrowseId,
+                        song: targetSong
+                    )
+                }
                 SheetActionRow(symbol: "text.badge.minus", label: L10n.removeFromPlaylist, accent: palette.accentColor,
                                identifier: "songActions.removeFromPlaylist") {
                     close()

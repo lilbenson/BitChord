@@ -113,6 +113,15 @@ final class CollectionsStore {
     /// Set by every write; acted on when the tab is next shown, because rearranging a page under
     /// whoever is reading it is worse than showing it a moment out of date.
     var libraryStale = false
+
+    /// Request emitted by ``SongActionsSheet`` ("調整歌曲位置") to exit any active search on the
+    /// open playlist page, scroll to the track's true position, and launch focused reorder mode.
+    struct ReorderFocusRequest: Equatable {
+        let browseId: String
+        let song: Song
+        let token: UUID = UUID()
+    }
+    var pendingReorderFocus: ReorderFocusRequest?
     @ObservationIgnored private var likedSync: Task<Void, Never>?
 
     /// Loads the library if it has never been loaded for the listener signed in now.

@@ -151,7 +151,17 @@ final class AddonClient: @unchecked Sendable {
             sharedCallKey(trackId, Self.describe(params)),
             describe: { "▶ addon stream(\(Self.redact(base))) id=\(trackId) tier=\(tier)" }
         ) { [self] in
-            await fetch(url, as: AddonStream.self)
+            let result: Result<AddonStream, Error> = await fetch(url, as: AddonStream.self)
+            // Never cache an empty-URL 200 OK answer for 5 minutes: an upstream rate limit or
+            // transient miss can return `{"url": "", "error": "..."}`, and returning `.failure`
+            // ensures SharedCalls drops it immediately so retries and manual picks succeed.
+            if case .success(let stream) = result, stream.url.nonBlank == nil {
+                if let why = stream.error?.nonBlank {
+                    return .failure(AddonError.unavailable(why))
+                }
+                return .failure(AddonError.notFound)
+            }
+            return result
         }
     }
 

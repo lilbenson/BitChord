@@ -5,6 +5,10 @@ import SwiftUI
 /// Interactive sheet letting the user inspect candidate lossless/Hi-Res recordings across all
 /// enabled lossless sources, refine the search query manually, switch seamlessly at the current
 /// playback position, and persist the chosen version for future plays.
+///
+/// Results stream in incrementally as each enabled addon responds (4.5 s cap per source) so fast
+/// sources render right away. `/stream/{id}` is only fetched on demand when the user taps a
+/// candidate — never pre-probed in batch — preventing addon 429 rate-limits and connection stalls.
 struct LosslessVersionPickerSheet: View {
     let song: Song
     let isCurrentSong: Bool
@@ -20,12 +24,9 @@ struct LosslessVersionPickerSheet: View {
     @State private var hasSearched = false
     @State private var switchingId: String?
     @State private var errorMessage: String?
-    @State private var resolvedSpecs: [String: String] = [:]
-    @State private var probedStreams: [String: ResolvedStream] = [:]
     @State private var savedMapping: ManualLosslessMapping?
     @State private var activeTrack: ActiveLosslessTrack?
     @State private var searchTask: Task<Void, Never>?
-    @State private var probeTask: Task<Void, Never>?
     @FocusState private var fieldFocused: Bool
 
     private var isTC: Bool { LanguageBundle.isTraditionalChinese }
@@ -34,10 +35,7 @@ struct LosslessVersionPickerSheet: View {
         self.song = song
         self.isCurrentSong = isCurrentSong
         self.onChanged = onChanged
-        let initialTitle: String = song.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let initialArtist: String = song.artist.trimmingCharacters(in: .whitespacesAndNewlines)
-        let initialQuery: String = initialArtist.isEmpty ? initialTitle : "\(initialTitle) \(initialArtist)"
-        _query = State(initialValue: initialQuery)
+        _query = State(initialValue: SourceResolver.initialPickerQuery(for: song))
         _savedMapping = State(initialValue: ManualLosslessMappingStore.shared.mapping(for: song.videoId))
         _activeTrack = State(initialValue: ManualLosslessMappingStore.shared.activeTrack(for: song.videoId))
     }
@@ -64,7 +62,6 @@ struct LosslessVersionPickerSheet: View {
         }
         .onDisappear {
             searchTask?.cancel()
-            probeTask?.cancel()
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.losslessVersionPicker")
@@ -199,7 +196,7 @@ struct LosslessVersionPickerSheet: View {
                 if isSearching {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text(isTC ? "正在更新候選清單…" : "Updating candidates…")
+                        Text(isTC ? "正在彙整其他無損來源…" : "Loading more sources…")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -210,7 +207,7 @@ struct LosslessVersionPickerSheet: View {
                 ForEach(candidates) { candidate in
                     let isSelected: Bool = isCandidateActive(candidate)
                     let isSwitching: Bool = switchingId == candidate.id
-                    let specText: String = resolvedSpecs[candidate.id] ?? candidate.qualityLabel
+                    let specText: String = specLabel(for: candidate)
                     LosslessCandidateRow(
                         candidate: candidate,
                         specLabel: specText,
@@ -287,6 +284,17 @@ struct LosslessVersionPickerSheet: View {
 
     // MARK: - Actions
 
+    private func specLabel(for candidate: LosslessCandidate) -> String {
+        if let pinned = savedMapping,
+           pinned.sourceConfigId == candidate.sourceConfigId,
+           pinned.trackId == candidate.trackId,
+           let savedSpec = pinned.formatLabel,
+           !savedSpec.isEmpty {
+            return savedSpec
+        }
+        return candidate.qualityLabel
+    }
+
     private func isCandidateActive(_ candidate: LosslessCandidate) -> Bool {
         if let active = activeTrack,
            active.sourceConfigId == candidate.sourceConfigId,
@@ -307,89 +315,57 @@ struct LosslessVersionPickerSheet: View {
         let trimmed: String = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         searchTask?.cancel()
-        probeTask?.cancel()
         errorMessage = nil
         isSearching = true
+        candidates = []
         let resolver = model.sourceResolver
         let target: TrackMatcher.Target? = isInitial ? TrackMatcher.targetOf(song) : nil
         searchTask = Task {
-            let found: [LosslessCandidate] = await resolver.searchLosslessCandidates(
+            let stream = resolver.searchLosslessCandidatesStream(
                 query: trimmed,
                 target: target,
                 limit: 10
             )
+            for await batch in stream {
+                guard !Task.isCancelled else { return }
+                candidates = batch
+                if !batch.isEmpty { hasSearched = true }
+            }
             guard !Task.isCancelled else { return }
-            candidates = found
             hasSearched = true
             isSearching = false
-            startProbingFormats(for: found)
-        }
-    }
-
-    /// Gently probes `/stream/{id}` for the visible candidates (max 2 concurrent) to refine row
-    /// labels from `FLAC` / `Hi-Res FLAC` into exact specs like `24-bit / 96kHz FLAC`, and keeps
-    /// resolved streams ready so tapping a probed candidate switches immediately.
-    private func startProbingFormats(for list: [LosslessCandidate]) {
-        probeTask?.cancel()
-        guard !list.isEmpty else { return }
-        let resolver = model.sourceResolver
-        let snapshot: [LosslessCandidate] = list
-        probeTask = Task {
-            var index = 0
-            while index < snapshot.count, !Task.isCancelled {
-                let end: Int = min(index + 2, snapshot.count)
-                let slice: [LosslessCandidate] = Array(snapshot[index..<end])
-                index = end
-                await withTaskGroup(of: (String, ResolvedStream?).self) { group in
-                    for item in slice {
-                        let cid: String = item.id
-                        let configId: String = item.sourceConfigId
-                        let trackId: String = item.trackId
-                        group.addTask {
-                            let stream: ResolvedStream? = await resolver.resolveSpecificTrack(
-                                configId: configId,
-                                trackId: trackId,
-                                videoId: nil
-                            )
-                            return (cid, stream)
-                        }
-                    }
-                    for await (cid, stream) in group {
-                        guard !Task.isCancelled, let stream else { continue }
-                        probedStreams[cid] = stream
-                        resolvedSpecs[cid] = LosslessCandidate.formatSpecLabel(from: stream.format)
-                    }
-                }
-            }
         }
     }
 
     private func selectCandidate(_ candidate: LosslessCandidate) {
         guard switchingId == nil else { return }
+        searchTask?.cancel()
+        isSearching = false
         errorMessage = nil
         switchingId = candidate.id
         Haptics.shared.play(.tap)
         let resolver = model.sourceResolver
         let targetSong: Song = song
-        let cachedStream: ResolvedStream? = probedStreams[candidate.id]
         Task {
-            let stream: ResolvedStream?
-            if let cachedStream {
-                stream = cachedStream
-            } else {
-                stream = await resolver.resolveSpecificTrack(
-                    configId: candidate.sourceConfigId,
-                    trackId: candidate.trackId,
-                    videoId: targetSong.videoId
-                )
-            }
+            let outcome = await resolver.resolveSpecificTrackDetailed(
+                configId: candidate.sourceConfigId,
+                trackId: candidate.trackId,
+                videoId: targetSong.videoId,
+                fresh: true
+            )
             guard !Task.isCancelled else { return }
-            guard let resolved = stream else {
+            guard let resolved = outcome.stream else {
                 switchingId = nil
                 Haptics.shared.play(.toggleOff)
-                errorMessage = isTC
-                    ? "無法取得此版本的串流，請嘗試其他候選版本。"
-                    : "Could not load a stream for this version. Please try another candidate."
+                if let detail = outcome.errorDetail, !detail.isEmpty {
+                    errorMessage = isTC
+                        ? "無法取得此版本的串流（\(detail)），請嘗試其他候選版本。"
+                        : "Could not load stream (\(detail)). Please try another candidate."
+                } else {
+                    errorMessage = isTC
+                        ? "無法取得此版本的串流，請嘗試其他候選版本。"
+                        : "Could not load a stream for this version. Please try another candidate."
+                }
                 return
             }
             if let upgrades = player.qualityUpgrades {
@@ -427,6 +403,7 @@ struct LosslessVersionPickerSheet: View {
     }
 
     private func restoreAutomatic() {
+        searchTask?.cancel()
         let targetSong: Song = song
         if let upgrades = player.qualityUpgrades {
             upgrades.restoreAutomaticLossless(for: targetSong)

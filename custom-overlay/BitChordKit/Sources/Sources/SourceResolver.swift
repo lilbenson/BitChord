@@ -531,6 +531,73 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         registry.active().filter { $0.kind != .youtube && $0.kind.canServeLossless }
     }
 
+    /// Produces a clean initial search string for the manual lossless picker by stripping noisy
+    /// YouTube suffixes (Official MV, movie theme subtitles, etc.) from the song title.
+    public static func initialPickerQuery(for song: Song) -> String {
+        let cleanedTitle: String = TrackMatcher.searchableTitle(song.title, artist: song.artist)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let titlePart: String = cleanedTitle.isEmpty
+            ? song.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            : cleanedTitle
+        let artistPart: String = song.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        return artistPart.isEmpty ? titlePart : "\(titlePart) \(artistPart)"
+    }
+
+    /// Streams candidate lists incrementally as each enabled lossless-capable source finishes
+    /// searching (each capped at ``candidateSearchTimeout``, ~4.5s), so results from the fastest
+    /// addon appear immediately instead of waiting for the slowest server to time out.
+    public func searchLosslessCandidatesStream(
+        query: String,
+        target: TrackMatcher.Target? = nil,
+        limit: Int = 10
+    ) -> AsyncStream<[LosslessCandidate]> {
+        let trimmed: String = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sources: [MusicSource] = losslessCandidateSources()
+        guard !trimmed.isEmpty, limit > 0, !sources.isEmpty else {
+            return AsyncStream { continuation in
+                continuation.yield([])
+                continuation.finish()
+            }
+        }
+        let perSourceLimit: Int = max(limit, 8)
+        let matcherTarget: TrackMatcher.Target? = target
+        return AsyncStream { continuation in
+            let work = Task {
+                await withTaskGroup(of: (Int, [LosslessCandidate]).self) { group in
+                    for (rank, source) in sources.enumerated() {
+                        group.addTask {
+                            let candidates: [LosslessCandidate] = await self.fetchCandidates(
+                                from: source,
+                                query: trimmed,
+                                target: matcherTarget,
+                                limit: perSourceLimit
+                            )
+                            return (rank, candidates)
+                        }
+                    }
+                    var received: [(Int, [LosslessCandidate])] = []
+                    for await pair in group {
+                        if Task.isCancelled { break }
+                        received.append(pair)
+                        let sorted: [(Int, [LosslessCandidate])] = received.sorted { $0.0 < $1.0 }
+                        let merged: [LosslessCandidate] = Self.mergeCandidates(sorted, limit: limit)
+                        if !merged.isEmpty {
+                            continuation.yield(merged)
+                        }
+                    }
+                    if !Task.isCancelled {
+                        let sorted: [(Int, [LosslessCandidate])] = received.sorted { $0.0 < $1.0 }
+                        continuation.yield(Self.mergeCandidates(sorted, limit: limit))
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                work.cancel()
+            }
+        }
+    }
+
     /// Searches all enabled lossless-capable sources for candidate recordings matching `query`.
     /// Passing `target` lightly ranks each source's results on initial open without filtering out
     /// alternate editions (Live / Acoustic / Remastered / Clean / Explicit).
@@ -539,32 +606,14 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         target: TrackMatcher.Target? = nil,
         limit: Int = 10
     ) async -> [LosslessCandidate] {
-        let trimmed: String = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, limit > 0 else { return [] }
-        let sources: [MusicSource] = losslessCandidateSources()
-        guard !sources.isEmpty else { return [] }
-        let perSourceLimit: Int = max(limit, 8)
-        let matcherTarget: TrackMatcher.Target? = target
-
-        let perSourceResults: [(Int, [LosslessCandidate])] = await withTaskGroup(of: (Int, [LosslessCandidate]).self) { group in
-            for (rank, source) in sources.enumerated() {
-                group.addTask {
-                    let candidates: [LosslessCandidate] = await self.fetchCandidates(
-                        from: source,
-                        query: trimmed,
-                        target: matcherTarget,
-                        limit: perSourceLimit
-                    )
-                    return (rank, candidates)
-                }
-            }
-            var collected: [(Int, [LosslessCandidate])] = []
-            for await pair in group {
-                collected.append(pair)
-            }
-            return collected.sorted { $0.0 < $1.0 }
+        var latest: [LosslessCandidate] = []
+        for await batch in searchLosslessCandidatesStream(query: query, target: target, limit: limit) {
+            latest = batch
         }
+        return latest
+    }
 
+    private static func mergeCandidates(_ perSourceResults: [(Int, [LosslessCandidate])], limit: Int) -> [LosslessCandidate] {
         var merged: [LosslessCandidate] = []
         var maxCount = 0
         for (_, list) in perSourceResults {
@@ -649,23 +698,70 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     }
 
     /// Resolves a specific track `(configId, trackId)` on the lossless tier without automatic
-    /// duration filtering. Pass `videoId: nil` when only probing format metadata in the picker.
-    public func resolveSpecificTrack(configId: String, trackId: String, videoId: String? = nil) async -> ResolvedStream? {
-        guard !configId.isEmpty, !trackId.isEmpty else { return nil }
+    /// duration filtering. When `fresh` is true (explicit user selection), clears stale completed
+    /// calls on that source first and falls back from `.lossless` to `.best` if needed.
+    public func resolveSpecificTrack(
+        configId: String,
+        trackId: String,
+        videoId: String? = nil,
+        fresh: Bool = false
+    ) async -> ResolvedStream? {
+        let result = await resolveSpecificTrackDetailed(
+            configId: configId,
+            trackId: trackId,
+            videoId: videoId,
+            fresh: fresh
+        )
+        return result.stream
+    }
+
+    /// Same as ``resolveSpecificTrack(configId:trackId:videoId:fresh:)`` but also returns a short
+    /// diagnostic reason when no playable stream could be obtained.
+    public func resolveSpecificTrackDetailed(
+        configId: String,
+        trackId: String,
+        videoId: String? = nil,
+        fresh: Bool = true
+    ) async -> (stream: ResolvedStream?, errorDetail: String?) {
+        guard !configId.isEmpty, !trackId.isEmpty else {
+            return (nil, "Invalid source or track ID")
+        }
         let source: MusicSource? = registry.instance(configId) ?? registry.active().first(where: { $0.configId == configId })
-        guard let source, source.kind != .youtube else { return nil }
-        let resolved: ResolvedStream?
-        do {
-            resolved = try await attempt(source, { try await source.stream(trackId: trackId, tier: .lossless) })
-        } catch {
-            resolved = nil
+        guard let source, source.kind != .youtube else {
+            return (nil, "Source is disabled or unavailable")
         }
-        guard var stream = resolved else { return nil }
-        stream.sourceConfigId = configId
-        if let videoId, !videoId.isEmpty {
-            ManualLosslessMappingStore.shared.recordActive(videoId: videoId, sourceConfigId: configId, trackId: trackId)
+        if fresh {
+            await source.clearCompletedTrackCalls()
         }
-        return stream
+        let tiers: [StreamRequest.Tier] = [.lossless, .best]
+        var lastError: String?
+        for tier in tiers {
+            do {
+                let fetched: ResolvedStream?? = try await withTimeout(Self.candidateStreamTimeout) {
+                    try await source.stream(trackId: trackId, tier: tier)
+                }
+                if let unwrapped = fetched, var stream = unwrapped {
+                    stream.sourceConfigId = configId
+                    if let videoId, !videoId.isEmpty {
+                        ManualLosslessMappingStore.shared.recordActive(
+                            videoId: videoId,
+                            sourceConfigId: configId,
+                            trackId: trackId
+                        )
+                    }
+                    return (stream, nil)
+                }
+                if fetched == nil {
+                    lastError = "\(source.displayName) timed out"
+                }
+            } catch is CancellationError {
+                return (nil, nil)
+            } catch {
+                lastError = error.localizedDescription
+                SourcesLog.w("\(source.displayName) manual stream (\(tier)) failed for \(trackId): \(error.localizedDescription)")
+            }
+        }
+        return (nil, lastError ?? "\(source.displayName) returned no stream")
     }
 
     /// Checks whether the listener pinned a specific lossless candidate for `target.videoId`.
@@ -1181,6 +1277,9 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     static let downloadLookupTimeout: TimeInterval = 60
     /// Short cap on the lightweight `hl=en` canonical metadata lookup so it never stalls playback.
     static let canonicalMetadataTimeout: TimeInterval = 2.5
-    /// Per-source timeout for the interactive manual lossless version picker search.
-    static let candidateSearchTimeout: TimeInterval = 12
+    /// Per-source timeout for the interactive manual lossless version picker search (fast cap so
+    /// one slow or offline addon never stalls the sheet).
+    static let candidateSearchTimeout: TimeInterval = 4.5
+    /// Timeout for fetching a user-selected candidate's stream URL on demand.
+    static let candidateStreamTimeout: TimeInterval = 15
 }

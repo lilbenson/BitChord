@@ -16,6 +16,7 @@ import SwiftUI
 
 struct PlaylistReorderSheet: View {
     let item: BrowseItem
+    var focusSong: Song? = nil
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -23,6 +24,9 @@ struct PlaylistReorderSheet: View {
     /// The rows in the order YouTube holds them, for the reorder commit's diff.
     @State private var serverRows: [ReorderTrack] = []
     @State private var selected: Set<String> = []
+    @State private var focusedRowId: String?
+    @State private var focusScrollNonce = 0
+    @State private var didApplyInitialFocus = false
     @State private var name = ""
     @State private var nameLoaded = false
     @State private var showingAddSongs = false
@@ -52,6 +56,10 @@ struct PlaylistReorderSheet: View {
             header
             Divider()
             content
+            if canMove, let focusedIndex = focusedRowIndex {
+                Divider()
+                focusedMoveBar(index: focusedIndex)
+            }
             Divider()
             bottomBar
         }
@@ -266,28 +274,127 @@ struct PlaylistReorderSheet: View {
             MessageState(message: L10n.noTracksHere)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            List {
-                ForEach(rows) { row in
-                    EditTrackRow(song: row.song, isSelected: selected.contains(row.id)) {
-                        toggleSelection(row.id)
+            ScrollViewReader { proxy in
+                List {
+                    ForEach(rows) { row in
+                        let isFocused: Bool = focusedRowId == row.id
+                        EditTrackRow(
+                            song: row.song,
+                            isSelected: selected.contains(row.id),
+                            isFocused: isFocused
+                        ) {
+                            toggleSelection(row.id)
+                            focusedRowId = row.id
+                        }
+                        .id(row.id)
+                        .listRowBackground(isFocused ? Color.accentColor.opacity(0.16) : Color.clear)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 12))
+                        .listRowSeparatorTint(.primary.opacity(0.08))
+                        .deleteDisabled(true)
+                        .moveDisabled(!canMove)
                     }
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 12))
-                    .listRowSeparatorTint(.primary.opacity(0.08))
-                    .deleteDisabled(true)
-                    .moveDisabled(!canMove)
+                    .onMove { offsets, destination in
+                        guard canMove else { return }
+                        Haptics.shared.play(.select)
+                        rows.move(fromOffsets: offsets, toOffset: destination)
+                    }
                 }
-                .onMove { offsets, destination in
-                    guard canMove else { return }
-                    Haptics.shared.play(.select)
-                    rows.move(fromOffsets: offsets, toOffset: destination)
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .environment(\.editMode, canMove ? .constant(.active) : .constant(.inactive))
+                .accessibilityIdentifier("playlistEdit.list")
+                .onChange(of: focusScrollNonce) { _, _ in
+                    guard let targetId = focusedRowId else { return }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(80))
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo(targetId, anchor: .center)
+                        }
+                    }
+                }
+                .onAppear {
+                    guard let targetId = focusedRowId else { return }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(120))
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo(targetId, anchor: .center)
+                        }
+                    }
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .environment(\.editMode, canMove ? .constant(.active) : .constant(.inactive))
-            .accessibilityIdentifier("playlistEdit.list")
         }
+    }
+
+    private var focusedRowIndex: Int? {
+        guard let focusedRowId else { return nil }
+        return rows.firstIndex(where: { $0.id == focusedRowId })
+    }
+
+    private func focusedMoveBar(index: Int) -> some View {
+        let track: ReorderTrack = rows[index]
+        let isTC: Bool = LanguageBundle.isTraditionalChinese
+        let canMoveUp: Bool = index > 0
+        let canMoveDown: Bool = index < rows.count - 1
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(track.song.title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Text(isTC ? "目前第 \(index + 1) / \(rows.count) 首（也可直接拖曳右側把手）"
+                          : "Position \(index + 1) of \(rows.count) (or drag handle)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                moveFocusedRow(from: index, by: -1)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up")
+                        .font(.caption.weight(.bold))
+                    Text(isTC ? "上移" : "Up")
+                        .font(.caption.weight(.semibold))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(Color.primary.opacity(0.09)))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canMoveUp)
+            .opacity(canMoveUp ? 1 : 0.35)
+            .accessibilityIdentifier("playlistEdit.moveUp")
+            Button {
+                moveFocusedRow(from: index, by: 1)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.down")
+                        .font(.caption.weight(.bold))
+                    Text(isTC ? "下移" : "Down")
+                        .font(.caption.weight(.semibold))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(Color.primary.opacity(0.09)))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canMoveDown)
+            .opacity(canMoveDown ? 1 : 0.35)
+            .accessibilityIdentifier("playlistEdit.moveDown")
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+        .background(Color.accentColor.opacity(0.07))
+    }
+
+    private func moveFocusedRow(from index: Int, by delta: Int) {
+        let target: Int = index + delta
+        guard rows.indices.contains(index), rows.indices.contains(target) else { return }
+        Haptics.shared.play(.tick)
+        withAnimation(.easeInOut(duration: 0.2)) {
+            rows.swapAt(index, target)
+        }
+        focusScrollNonce += 1
     }
 
     // MARK: - Actions
@@ -384,6 +491,22 @@ struct PlaylistReorderSheet: View {
             rows = rows.filter { storeIds.contains($0.id) } + storeTracks.filter { !rowIds.contains($0.id) }
         }
         selected.formIntersection(Set(rows.map(\.id)))
+        applyInitialFocusIfNeeded()
+    }
+
+    private func applyInitialFocusIfNeeded() {
+        guard !didApplyInitialFocus, let target = focusSong, !rows.isEmpty else { return }
+        let matched: ReorderTrack?
+        if let setId = target.setVideoId, !setId.isEmpty {
+            matched = rows.first(where: { $0.song.setVideoId == setId })
+                ?? rows.first(where: { $0.song.videoId == target.videoId })
+        } else {
+            matched = rows.first(where: { $0.song.videoId == target.videoId })
+        }
+        guard let matched else { return }
+        didApplyInitialFocus = true
+        focusedRowId = matched.id
+        focusScrollNonce += 1
     }
 }
 
@@ -397,6 +520,7 @@ private struct ReorderTrack: Identifiable {
 private struct EditTrackRow: View {
     let song: Song
     let isSelected: Bool
+    var isFocused = false
     let onToggle: () -> Void
 
     var body: some View {

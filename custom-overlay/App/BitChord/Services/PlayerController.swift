@@ -1139,11 +1139,8 @@ final class PlayerController {
         // (which never went through the resolver) is offered its second look from the moment it
         // starts — Android called this from `onTrackBecameCurrent`.
         qualityUpgrades?.lookForBetterCopy()
-        if engine.playWhenReady {
-            qualityUpgrades?.recheckNetworkAndUpgradeIfEligible(
-                reason: reason == .repeated ? "replay-repeat" : "track-started",
-                isReplay: reason == .repeated
-            )
+        if reason == .repeated, engine.playWhenReady {
+            qualityUpgrades?.recheckNetworkAndUpgradeIfEligible(reason: "replay-repeat", isReplay: true)
         }
         scheduleAddonCachePurge()
     }
