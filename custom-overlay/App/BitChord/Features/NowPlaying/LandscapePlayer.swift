@@ -30,7 +30,7 @@ struct LandscapePlayer: View {
     @State private var sleeveAxis: Axis?
 
     /// The widest the two columns get between them; lyrics are read down, not across.
-    static let maxWidth: CGFloat = 1100
+    static let maxWidth: CGFloat = 1160
 
     var body: some View {
         let compact = size.height < NowPlayingLayout.landscapeCompactHeight
@@ -40,11 +40,11 @@ struct LandscapePlayer: View {
             PlayerArtworkBlurBackdrop(url: PlayerArtworkLoader.url(for: song), palettes: app.palettes)
                 .dockFade()
             HStack(spacing: columnGap) {
-                // Pure artwork column: 1:1 square locked to 78% of available safe-area height so
-                // top, bottom, and leading margins stay symmetric and visually level with the
+                // Pure artwork column: 1:1 square occupying up to 88% of available safe-area
+                // height and 96% of column width for a fuller, balanced presence beside the
                 // vertically centred right control stack.
                 GeometryReader { geo in
-                    let side = min(geo.size.width * 0.92, geo.size.height * 0.78)
+                    let side = min(geo.size.width * 0.96, geo.size.height * 0.88)
                     sleeve(side: side)
                         .frame(width: geo.size.width, height: geo.size.height, alignment: .center)
                 }
@@ -78,8 +78,8 @@ struct LandscapePlayer: View {
             }
             .padding(.horizontal, outerGutter)
             .frame(maxWidth: Self.maxWidth)
-            .padding(.top, insets.top + (compact ? 24 : 28))
-            .padding(.bottom, insets.bottom + (compact ? 14 : 22))
+            .padding(.top, insets.top + (compact ? 18 : 20))
+            .padding(.bottom, insets.bottom + (compact ? 8 : 14))
             .padding(.leading, insets.leading)
             .padding(.trailing, insets.trailing)
             .dockFade()

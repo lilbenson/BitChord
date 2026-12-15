@@ -257,7 +257,11 @@ private struct PortraitPlayer: View {
     @GestureState private var dismissDragging = false
 
     private static let space = "nowPlaying.portrait"
-    private static let topStrip: CGFloat = 34
+    private static let topStrip: CGFloat = 22
+    /// Tighter horizontal margin for the portrait sleeve (~20 pt each side) so the artwork fills
+    /// the display width cleanly while controls align right beneath it.
+    private static let portraitArtGutter: CGFloat = 20
+    private static let portraitControlGutter: CGFloat = 24
 
     var body: some View {
         let main = model.panes.pane == .main
@@ -313,7 +317,7 @@ private struct PortraitPlayer: View {
                 }
                 .frame(maxWidth: NowPlayingLayout.maxWidth)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, NowPlayingLayout.gutter)
+                .padding(.horizontal, main ? Self.portraitArtGutter : NowPlayingLayout.gutter)
                 // Away while the lyrics are being read (``PlayerPaneState/deckShown(picking:)``).
                 // A pick owns the screen: the transport is hidden for as long as it is on, and a
                 // scroll that would reveal it is refused (see the panel's lower-half tap), so
@@ -321,12 +325,12 @@ private struct PortraitPlayer: View {
                 if deckShown || deckMounted {
                     PlayerDeck(song: song, model: model, spread: spread)
                         .frame(maxWidth: NowPlayingLayout.maxWidth)
-                        .padding(.horizontal, NowPlayingLayout.gutter)
-                        .padding(.top, 10)
+                        .padding(.horizontal, main ? Self.portraitControlGutter : NowPlayingLayout.gutter)
                         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
                             let base = (height - spread).rounded()
                             if abs(base - deckBase) > 0.5 { deckBase = base }
                         }
+                        .padding(.top, main ? PlayerDeck.portraitBandGap(spread: spread) : 10)
                         // Back on the artwork with the deck away, it arrives at its full height and
                         // fades up instead: the sleeve sizes itself against the deck's room, and
                         // sliding the deck up under it squeezed the artwork over the whole trip.
@@ -417,27 +421,27 @@ private struct PortraitPlayer: View {
         )
     }
 
-    /// Dynamic artwork height ceiling (~37.5% of screen height) so portrait Now Playing always
-    /// keeps Apple Music's breathable dark margin above and below the sleeve instead of crowding
-    /// the lower half's controls.
+    /// Dynamic artwork height ceiling (~49% of safe-area height) so the sleeve reaches full
+    /// `width - 40 pt` on modern iPhones while still leaving balanced room for the lower controls.
     private var portraitArtCap: CGFloat {
-        size.height * 0.375
+        size.height * 0.49
     }
 
-    /// Proportional gap between the artwork and the title/artist credits row.
+    /// Minimum gap between the enlarged artwork and the credits row beneath it.
     private var portraitArtTitleGap: CGFloat {
-        min(max(size.height * 0.032, 22), 30)
+        min(max(size.height * 0.036, 22), 34)
     }
 
-    /// Extra vertical room distributed evenly across the deck (scrubber ↔ transport ↔ volume ↔
-    /// actions) on taller displays so every control band breathes uniformly without crowding.
+    /// Extra vertical room distributed evenly across credits ↔ lyric/scrubber ↔ transport ↔ volume
+    /// ↔ actions on taller displays so every control band shifts down cleanly with equal spacing.
     private var spread: CGFloat {
-        let width = min(size.width - NowPlayingLayout.gutter * 2, NowPlayingLayout.maxWidth)
-        let middle = size.height - Self.topStrip - deckBase - 10 - max(insets.bottom, 12) - 8 + insets.bottom
-        let block = portraitArtTitleGap + NowPlayingLayout.headerHeight
+        let width = min(size.width - Self.portraitArtGutter * 2, NowPlayingLayout.maxWidth)
+        let middle = size.height - Self.topStrip - deckBase - 16 - max(insets.bottom, 12) - 8 + insets.bottom
+        let block = 6 + portraitArtTitleGap + NowPlayingLayout.headerHeight
         let wantArt = min(width, portraitArtCap, max(middle - block, NowPlayingLayout.thumbSize))
-        let slack = max(middle - wantArt - block - 28, 0)
-        return (min(slack, 44) / 2).rounded(.down) * 2
+        let slack = max(middle - wantArt - block, 0)
+        // Spread contributes 0.36 above the deck (credits ↔ lyric/scrubber) + 1.00 inside the deck.
+        return (min(slack / 1.36, 24) / 2).rounded(.down) * 2
     }
 
     // MARK: Backdrop
@@ -487,20 +491,23 @@ private struct PortraitPlayer: View {
     // MARK: Main block
 
     private func mainBlock() -> some View {
-        let gap = portraitArtTitleGap
+        let minGap = portraitArtTitleGap
         let artCap = portraitArtCap
+        let topPad: CGFloat = 6
         return GeometryReader { geo in
-            let availableForArt = geo.size.height - gap - NowPlayingLayout.headerHeight - 16
-            let side = max(min(geo.size.width - 4, artCap, availableForArt), NowPlayingLayout.thumbSize)
+            let availableForArt = geo.size.height - topPad - minGap - NowPlayingLayout.headerHeight
+            let side = max(min(geo.size.width, artCap, availableForArt), NowPlayingLayout.thumbSize)
             VStack(spacing: 0) {
-                Spacer(minLength: 12)
+                Spacer().frame(height: topPad)
                 sleeve(side: side)
-                Spacer().frame(height: gap)
+                // Absorbs spare vertical room between the artwork and credits so the credits,
+                // lyric+scrubber, and transport blocks shift down together with equal spacing.
+                Spacer(minLength: minGap)
                 PlayerCredits(song: song, model: model)
+                    .padding(.horizontal, max(Self.portraitControlGutter - Self.portraitArtGutter, 0))
                     .matchedGeometryEffect(id: "credits", in: namespace)
-                Spacer(minLength: 6)
             }
-            .frame(width: geo.size.width, height: geo.size.height)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
         .contentShape(Rectangle())
         .gesture(artworkDrag)

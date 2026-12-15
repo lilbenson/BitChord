@@ -58,7 +58,7 @@ struct PlayerTopStrip: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 34, alignment: .top)
+        .frame(height: caption == nil ? 22 : 34, alignment: .top)
     }
 }
 
@@ -289,6 +289,12 @@ struct PlayerDeck: View {
     @Environment(AppSettings.self) private var settings
     @Environment(AppRouter.self) private var router
 
+    /// Shared equal vertical spacing for the three portrait control bands:
+    /// Credits ↔ (Lyric strip + Scrubber) ↔ Transport ↔ Volume.
+    static func portraitBandGap(spread: CGFloat) -> CGFloat {
+        16 + spread * 0.36
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if model.panes.lyricsOpen {
@@ -299,19 +305,18 @@ struct PlayerDeck: View {
                 }
             }
             PlayerScrubberView(scrub: model.scrub, loading: player.isSwappingVersion, badge: PlayerQuality.badge(player: player, app: app))
-            // Balanced vertical rhythm across scrubber, transport, volume, and bottom actions:
-            // distributes portrait `spread` smoothly across all three gaps while keeping compact
-            // landscape controls cleanly separated with zero overlap.
+            // Equal vertical rhythm across credits, lyric+scrubber, transport, and volume in portrait,
+            // while keeping compact landscape controls cleanly separated with zero overlap.
             if distributed {
                 Spacer(minLength: compact ? 6 : 14)
             } else {
-                Spacer().frame(height: (compact ? 6 : 14) + spread * 0.38)
+                Spacer().frame(height: compact ? 6 : Self.portraitBandGap(spread: spread))
             }
             PlayerTransport(compact: compact, buttonSpacing: transportSpacing)
             if distributed {
                 Spacer(minLength: compact ? 6 : 14)
             } else {
-                Spacer().frame(height: (compact ? 8 : 16) + spread * 0.38)
+                Spacer().frame(height: compact ? 8 : Self.portraitBandGap(spread: spread))
             }
             if settings.hideVolumeBar {
                 // The slot keeps its footprint: a display preference shouldn't move the controls.
@@ -320,7 +325,7 @@ struct PlayerDeck: View {
                 PlayerVolumeRow { model.volumeDragging = $0 }
             }
             if showsActions {
-                Spacer().frame(height: 14 + spread * 0.24)
+                Spacer().frame(height: 12 + spread * 0.28)
                 PlayerActions(song: song, model: model)
             }
         }

@@ -357,6 +357,52 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         // Passive bookkeeping for the Audio Pipeline sheet; nothing below depends on it.
         LosslessUpgradeDiagnostics.shared.begin(videoId: target.videoId)
         LosslessUpgradeDiagnostics.shared.noteScope(videoId: target.videoId, request: request, ranked: askedSources)
+
+        if request.tier == .lossless, !askedSources.isEmpty {
+            let activeIds = Set(askedSources.map(\.configId))
+            let fingerprint = LosslessResolutionCache.sourceFingerprint(of: askedSources)
+            switch LosslessResolutionCache.shared.lookup(target: target, activeConfigIds: activeIds, sourceFingerprint: fingerprint) {
+            case .hit(let cached, let pluginName):
+                if await firstBytesVerdict(cached, timeout: Self.firstBytesTimeout) == nil {
+                    LosslessUpgradeDiagnostics.shared.recordSuccess(videoId: target.videoId, plugin: pluginName)
+                    SourcesLog.d("lossless cache hit: '\(target.title)' served by \(pluginName) at \(cached.format.summary)")
+                    return cached
+                }
+                LosslessResolutionCache.shared.invalidate(for: target)
+            case .noMatch(let pluginNames):
+                for plugin in pluginNames {
+                    LosslessUpgradeDiagnostics.shared.record(videoId: target.videoId, plugin: plugin, .noMatch)
+                }
+                SourcesLog.d("lossless negative cache hit (24h TTL): '\(target.title)' — skipping plugin API calls")
+                return nil
+            case .miss:
+                break
+            }
+
+            let inFlightKey = "\(LosslessResolutionCache.normalizedKey(title: target.title, artist: target.artist, durationSec: target.durationSec))|\(fingerprint)"
+            let answer = try await LosslessResolutionCache.shared.coalesce(key: inFlightKey) {
+                let enriched = await self.enrichedTarget(target)
+                guard let (source, stream) = try await self.bestAcross(askedSources, enriched, request.tier, provesFirstBytes: true) else {
+                    if Self.shouldNegativeCacheMiss(videoId: target.videoId, askedSources: askedSources) {
+                        LosslessResolutionCache.shared.storeNoMatch(
+                            for: target,
+                            sourceFingerprint: fingerprint,
+                            pluginNames: askedSources.map(\.displayName)
+                        )
+                    }
+                    return LosslessResolutionCache.CoalescedAnswer()
+                }
+                if stream.format.isLossless == true || stream.format.isDolbyAtmos {
+                    LosslessResolutionCache.shared.storeHit(stream: stream, pluginName: source.displayName, for: target)
+                }
+                return LosslessResolutionCache.CoalescedAnswer(sourceDisplayName: source.displayName, stream: stream)
+            }
+            guard let stream = answer.stream else { return nil }
+            SourcesLog.d("substituted: '\(target.title)' served by \(answer.sourceDisplayName ?? "source") over YouTube at \(stream.format.summary)"
+                + (stream.belowRequest ? " (below request)" : ""))
+            return stream
+        }
+
         let enriched = await enrichedTarget(target)
         guard let (source, stream) = try await bestAcross(askedSources, enriched, request.tier, provesFirstBytes: true) else {
             return nil
@@ -380,18 +426,10 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         return stream
     }
 
-    /// The copy of `target` held by a source quick enough to ask before the track plays
-    /// (``SourceKind/worthPrefetching``), or nil. The caller must pin what it gets (PlaybackPolicy's
-    /// StreamChoice) before caching a byte, or playback re-runs the race and may write a second
-    /// source's bytes into the same cache entry.
+    /// Background queue prefetch for non-YouTube sources is intentionally disabled to conserve
+    /// external plugin API quota (only the currently playing track queries lossless sources).
     public func prefetchSubstitute(_ target: TrackMatcher.Target, request: StreamRequest) async throws -> ResolvedStream? {
-        guard target.title.nonBlank != nil, !target.isVideo else { return nil }
-        let active = registry.activeForPlayback(request)
-        guard let youtube = active.first(where: { $0.kind == .youtube }) else { return nil }
-        let quick = Self.rankedAbove(youtube.configId, active).filter { $0.kind.worthPrefetching }
-        guard !quick.isEmpty, let (source, stream) = try await bestAcross(quick, target, request.tier) else { return nil }
-        SourcesLog.d("warmed: '\(target.title)' from \(source.displayName) at \(stream.format.summary)")
-        return stream
+        return nil
     }
 
     /// A stream that genuinely beats what is playing, for a track already playing — or nil.
@@ -415,10 +453,73 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
             SourcesLog.d("manual lossless upgrade: '\(target.title)' served by \(source.displayName) at \(manual.format.summary)")
             return manual
         }
-        let enriched = await enrichedTarget(target)
         let candidates = Self.rankedAbove(youtube.configId, active).filter { $0.configId != servedBy }
         LosslessUpgradeDiagnostics.shared.noteScope(videoId: target.videoId, request: request, ranked: candidates)
         let upgradeWantsLossless = request.tier == .lossless
+
+        if upgradeWantsLossless, !candidates.isEmpty {
+            let activeIds = Set(candidates.map(\.configId))
+            let fingerprint = LosslessResolutionCache.sourceFingerprint(of: candidates)
+            switch LosslessResolutionCache.shared.lookup(target: target, activeConfigIds: activeIds, sourceFingerprint: fingerprint) {
+            case .hit(let cached, let pluginName):
+                if !Self.worthSwapping(cached.format, playing: playing) {
+                    LosslessUpgradeDiagnostics.shared.record(videoId: target.videoId, plugin: pluginName, .notBetter(cached.format.summary))
+                    return nil
+                }
+                if await firstBytesVerdict(cached, timeout: Self.upgradeFirstBytesTimeout) == nil {
+                    LosslessUpgradeDiagnostics.shared.recordSuccess(videoId: target.videoId, plugin: pluginName)
+                    SourcesLog.d("lossless cache hit (upgrade): '\(target.title)' at \(cached.format.summary) from \(pluginName)")
+                    return cached
+                }
+                LosslessResolutionCache.shared.invalidate(for: target)
+            case .noMatch(let pluginNames):
+                for plugin in pluginNames {
+                    LosslessUpgradeDiagnostics.shared.record(videoId: target.videoId, plugin: plugin, .noMatch)
+                }
+                SourcesLog.d("lossless negative cache hit (upgrade, 24h TTL): '\(target.title)' — skipping plugin API calls")
+                return nil
+            case .miss:
+                break
+            }
+
+            let inFlightKey = "\(LosslessResolutionCache.normalizedKey(title: target.title, artist: target.artist, durationSec: target.durationSec))|\(fingerprint)"
+            let answer = try await LosslessResolutionCache.shared.coalesce(key: inFlightKey) {
+                let enriched = await self.enrichedTarget(target)
+                guard let (source, chosen) = try await self.bestAcross(
+                    candidates, enriched, request.tier,
+                    waitForAll: true, strictLength: true, requireSharedArtist: true, provesFirstBytes: true,
+                    patience: Self.upgradePatience, firstBytesTimeout: Self.upgradeFirstBytesTimeout,
+                    accept: { candidate, stream in
+                        let worth = Self.worthSwapping(stream.format, playing: playing)
+                        if !worth {
+                            LosslessUpgradeDiagnostics.shared.record(videoId: target.videoId, plugin: candidate.displayName,
+                                                                     .notBetter(stream.format.summary))
+                            SourcesLog.d("\(candidate.displayName)'s \(stream.format.summary) isn't worth swapping "
+                                + "'\(target.title)' off \(playing?.summary ?? "an unmeasured stream")")
+                        }
+                        return worth
+                    }
+                ) else {
+                    if Self.shouldNegativeCacheMiss(videoId: target.videoId, askedSources: candidates) {
+                        LosslessResolutionCache.shared.storeNoMatch(
+                            for: target,
+                            sourceFingerprint: fingerprint,
+                            pluginNames: candidates.map(\.displayName)
+                        )
+                    }
+                    return LosslessResolutionCache.CoalescedAnswer()
+                }
+                if chosen.format.isLossless == true || chosen.format.isDolbyAtmos {
+                    LosslessResolutionCache.shared.storeHit(stream: chosen, pluginName: source.displayName, for: target)
+                }
+                return LosslessResolutionCache.CoalescedAnswer(sourceDisplayName: source.displayName, stream: chosen)
+            }
+            guard let chosen = answer.stream else { return nil }
+            SourcesLog.d("upgrade found: '\(target.title)' at \(chosen.format.summary) from \(answer.sourceDisplayName ?? "source")")
+            return chosen
+        }
+
+        let enriched = await enrichedTarget(target)
         guard let (source, chosen) = try await bestAcross(
             candidates, enriched, request.tier,
             waitForAll: true, strictLength: true, requireSharedArtist: true, provesFirstBytes: true,
@@ -440,6 +541,19 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         ) else { return nil }
         SourcesLog.d("upgrade found: '\(target.title)' at \(chosen.format.summary) from \(source.displayName)")
         return chosen
+    }
+
+    /// True only when every lossless-capable source we asked answered cleanly with `.noMatch`
+    /// (never on HTTP errors, rate limits, timeouts, empty streams, or cancellations).
+    private static func shouldNegativeCacheMiss(videoId: String?, askedSources: [MusicSource]) -> Bool {
+        let losslessSources = askedSources.filter { $0.kind.canServeLossless }
+        guard !losslessSources.isEmpty,
+              let attempt = LosslessUpgradeDiagnostics.shared.attempt(for: videoId),
+              !attempt.outcomes.isEmpty else { return false }
+        let byPlugin = Dictionary(attempt.outcomes.map { ($0.plugin, $0.reason) }, uniquingKeysWith: { _, latest in latest })
+        return losslessSources.allSatisfy { source in
+            byPlugin[source.displayName] == .noMatch
+        }
     }
 
     /// The copy of a track about to be downloaded that is worth keeping over YouTube's, or nil.

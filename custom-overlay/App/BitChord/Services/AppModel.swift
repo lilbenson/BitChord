@@ -308,7 +308,10 @@ final class AppModel {
             facts: facts,
             request: { ceiling.currentRequest },
             atmosAllowed: { DeviceCodecs.shared.playsDolbyAtmos && Self.atmosSetting.value },
-            onRefused: { url, status in Task { await resolver.onPlaybackRefused(url: url, statusCode: status) } }
+            onRefused: { url, status in
+                LosslessResolutionCache.shared.invalidate(url: url)
+                Task { await resolver.onPlaybackRefused(url: url, statusCode: status) }
+            }
         )
         sources.isOffline = { [network] in !network.status.isOnline }
         // An add-on's lossless and Atmos arrive as playlists: laid out as one file each, so the
@@ -319,9 +322,9 @@ final class AppModel {
         sources.isPlaying = { [weak player = self.player] videoId in player?.currentSong?.videoId == videoId }
         // A couple of seconds of sound: the track playing has its start before anything ahead is looked up.
         sources.isSounding = { [weak player = self.player] in player.map { $0.isPlaying && $0.position >= 2 } ?? true }
-        // Off: JioSaavn, quick enough to ask for the next track before it plays.
-        let quickSources = sourceResolver
-        sources.quickCopy = { song, request in try await quickSources.prefetchSubstitute(TrackMatcher.targetOf(song), request: request) }
+        // Background substitute prefetch for upcoming queued tracks is disabled so lossless
+        // plugins are only queried for the currently playing song.
+        sources.quickCopy = nil
         offlineBackup = OfflineBackup(cache: audioCache, file: launch.integratesWithSystem && !launch.isUITest ? OfflineBackup.defaultFile : nil)
 
         // Automix: the analyzer reads the cache's renditions; the planner answers the engine.

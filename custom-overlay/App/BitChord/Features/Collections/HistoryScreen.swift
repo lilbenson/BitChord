@@ -12,44 +12,68 @@ struct HistoryScreen: View {
     @Environment(PlayerController.self) private var player
 
     @State private var visibleCount = 30
+    @State private var scrollProgress: Double = 0
+    @State private var scrollbarDragging = false
 
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
 
     var body: some View {
         let store = store
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                switch store.history {
-                case .loading:
-                    ForEach(0..<10, id: \.self) { _ in SongRowSkeleton() }
-                case .error(let message):
-                    MessageState(message: message, actionLabel: L10n.tryAgain) {
-                        Task { await store.loadHistory(force: true) }
-                    }
-                case .success(let songs):
-                    let count = min(songs.count, visibleCount)
-                    ForEach(0..<count, id: \.self) { index in
-                        let song = songs[index]
-                        CollectionsSongRow(song: song) {
-                            player.play(songs, startAt: index, source: QueueSource(title: L10n.history, type: .history))
-                        } onMore: {
-                            model.router.present(.songActions(song))
+        let loadedSongs: [Song] = store.history.value ?? []
+        let showFastScrollbar = loadedSongs.count >= 10
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    switch store.history {
+                    case .loading:
+                        ForEach(0..<10, id: \.self) { _ in SongRowSkeleton() }
+                    case .error(let message):
+                        MessageState(message: message, actionLabel: L10n.tryAgain) {
+                            Task { await store.loadHistory(force: true) }
                         }
-                        .onAppear {
-                            if index + 10 >= count, count < songs.count {
-                                visibleCount = min(songs.count, count + 40)
+                    case .success(let songs):
+                        let count = min(songs.count, visibleCount)
+                        ForEach(0..<count, id: \.self) { index in
+                            let song = songs[index]
+                            CollectionsSongRow(song: song) {
+                                player.play(songs, startAt: index, source: QueueSource(title: L10n.history, type: .history))
+                            } onMore: {
+                                model.router.present(.songActions(song))
                             }
-                            if index % 4 == 0 {
-                                prefetchCoversAsync(after: index, in: songs)
+                            .id("history:\(index)")
+                            .onAppear {
+                                if index + 10 >= count, count < songs.count {
+                                    visibleCount = min(songs.count, count + 40)
+                                }
+                                if index % 4 == 0 {
+                                    prefetchCoversAsync(after: index, in: songs)
+                                }
                             }
+                            if index < count - 1 { RowDivider(color: Color(.separator).opacity(0.5)) }
                         }
-                        if index < count - 1 { RowDivider(color: Color(.separator).opacity(0.5)) }
                     }
                 }
             }
+            .scrollIndicators(showFastScrollbar ? .hidden : .automatic)
+            .trackPlaylistScrollProgress($scrollProgress, isDragging: scrollbarDragging)
+            .softTopScrollEdge()
+            .collectionsListBottomInset()
+            .overlay(alignment: .trailing) {
+                if showFastScrollbar {
+                    PlaylistFastScrollbar(
+                        itemCount: loadedSongs.count,
+                        progress: $scrollProgress,
+                        isDragging: $scrollbarDragging
+                    ) { targetIndex in
+                        if targetIndex >= visibleCount {
+                            visibleCount = min(loadedSongs.count, targetIndex + 20)
+                        }
+                        reader.scrollTo("history:\(targetIndex)", anchor: targetIndex == 0 ? .top : .center)
+                    }
+                    .padding(.vertical, 16)
+                }
+            }
         }
-        .softTopScrollEdge()
-        .collectionsListBottomInset()
         .navigationTitle(L10n.history)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {

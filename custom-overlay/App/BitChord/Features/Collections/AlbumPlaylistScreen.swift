@@ -37,6 +37,8 @@ struct AlbumPlaylistScreen: View {
     @State private var highlightClearTask: Task<Void, Never>?
     @State private var showingReorderSheet = false
     @State private var reorderFocusSong: Song?
+    @State private var scrollProgress: Double = 0
+    @State private var scrollbarDragging = false
     @FocusState private var searchFocused: Bool
 
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
@@ -129,6 +131,8 @@ struct AlbumPlaylistScreen: View {
         let artHeight = detailArtHeight(size: size, isArtist: false)
 
         ScrollViewReader { reader in
+            let showFastScrollbar = tracks.rows.count >= 10
+            let listBottomInset = detailBottomInset(bottomInset: bottomInset, isPlaying: player.currentSong != nil)
             ScrollView {
                 // The header sits outside the lazy stack: it reports how far the page has scrolled,
                 // and a lazy stack drops it once it is out of sight — which put the bar's title
@@ -163,8 +167,10 @@ struct AlbumPlaylistScreen: View {
                     }
                 }
                 }
-                .padding(.bottom, detailBottomInset(bottomInset: bottomInset, isPlaying: player.currentSong != nil))
+                .padding(.bottom, listBottomInset)
             }
+            .scrollIndicators(showFastScrollbar ? .hidden : .automatic)
+            .trackPlaylistScrollProgress($scrollProgress, isDragging: scrollbarDragging)
             .ignoresSafeArea(edges: .top)
             // While the list is being searched the rows scroll up under the bar, so the bar gets
             // its material (DetailBar) and a soft edge instead of the artwork-friendly hidden one:
@@ -173,6 +179,27 @@ struct AlbumPlaylistScreen: View {
             .softBottomScrollEdge()
             .trackBottomChromeScroll()
             .scrollDismissesKeyboard(.interactively)
+            .overlay(alignment: .trailing) {
+                if showFastScrollbar {
+                    PlaylistFastScrollbar(
+                        itemCount: tracks.rows.count,
+                        progress: $scrollProgress,
+                        isDragging: $scrollbarDragging,
+                        tint: palette.onBackgroundColor,
+                        accent: palette.accentColor
+                    ) { targetIndex in
+                        guard tracks.rows.indices.contains(targetIndex) else { return }
+                        if targetIndex == 0 {
+                            reader.scrollTo("header", anchor: .top)
+                        } else {
+                            let targetId = rowScrollId(for: tracks.rows[targetIndex])
+                            reader.scrollTo(targetId, anchor: targetIndex == tracks.rows.count - 1 ? .bottom : .center)
+                        }
+                    }
+                    .padding(.top, max(topInset, 12) + 8)
+                    .padding(.bottom, max(listBottomInset, 24) + 8)
+                }
+            }
             .onChange(of: searching) { _, isSearching in
                 // Opening the search carries the page up to it, so the field lands under the bar
                 // with the tracks beneath it.
@@ -256,6 +283,7 @@ struct AlbumPlaylistScreen: View {
                 .padding(.vertical, 12)
 
             ScrollViewReader { reader in
+                let showFastScrollbar = tracks.rows.count >= 10
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         if searching {
@@ -287,7 +315,26 @@ struct AlbumPlaylistScreen: View {
                     .padding(.top, 4)
                     .padding(.bottom, max(20, bottomInset + 12))
                 }
+                .scrollIndicators(showFastScrollbar ? .hidden : .automatic)
+                .trackPlaylistScrollProgress($scrollProgress, isDragging: scrollbarDragging)
                 .scrollDismissesKeyboard(.interactively)
+                .overlay(alignment: .trailing) {
+                    if showFastScrollbar {
+                        PlaylistFastScrollbar(
+                            itemCount: tracks.rows.count,
+                            progress: $scrollProgress,
+                            isDragging: $scrollbarDragging,
+                            tint: palette.onBackgroundColor,
+                            accent: palette.accentColor
+                        ) { targetIndex in
+                            guard tracks.rows.indices.contains(targetIndex) else { return }
+                            let targetId = rowScrollId(for: tracks.rows[targetIndex])
+                            reader.scrollTo(targetId, anchor: targetIndex == 0 ? .top : (targetIndex == tracks.rows.count - 1 ? .bottom : .center))
+                        }
+                        .padding(.top, 12)
+                        .padding(.bottom, max(20, bottomInset + 12))
+                    }
+                }
                 .onChange(of: searching) { _, isSearching in
                     guard isSearching else { return }
                     searchFocused = true

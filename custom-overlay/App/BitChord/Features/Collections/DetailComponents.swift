@@ -601,4 +601,144 @@ extension View {
         frame(width: side, height: side)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
+
+    /// Tracks vertical scroll progress (`0...1`) on iOS 18+ without fighting an active scrollbar
+    /// drag. No-op on iOS 17 where the custom thumb tracks drag gestures directly.
+    @ViewBuilder
+    func trackPlaylistScrollProgress(_ progress: Binding<Double>, isDragging: Bool) -> some View {
+        if #available(iOS 18.0, *) {
+            modifier(PlaylistScrollProgressModifier(progress: progress, isDragging: isDragging))
+        } else {
+            self
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct PlaylistScrollProgressModifier: ViewModifier {
+    @Binding var progress: Double
+    let isDragging: Bool
+
+    func body(content: Content) -> some View {
+        content.onScrollGeometryChange(for: Double.self) { geo in
+            let scrollable = max(geo.contentSize.height - geo.containerSize.height, 0)
+            guard scrollable > 1 else { return 0 }
+            let offset = geo.contentOffset.y + geo.contentInsets.top
+            return min(max(Double(offset / scrollable), 0), 1)
+        } action: { _, newValue in
+            guard !isDragging else { return }
+            if abs(newValue - progress) > 0.004 {
+                progress = newValue
+            }
+        }
+    }
+}
+
+/// Interactive right-edge fast-scroll thumb for long playlists and track lists.
+///
+/// Widens the touch hit target to 36 pt (inward from the trailing edge by 5 pt so it never fights
+/// iOS system edge gestures), thickens the visual pill for effortless grabbing, and fires subtle
+/// `UISelectionFeedbackGenerator` ticks as the listener scrubs across tracks.
+struct PlaylistFastScrollbar: View {
+    let itemCount: Int
+    @Binding var progress: Double
+    @Binding var isDragging: Bool
+    var tint: Color = .primary
+    var accent: Color = .accentColor
+    var onJumpToIndex: (Int) -> Void
+
+    @State private var activeIndex: Int?
+    @State private var lastHapticBucket: Int = -1
+    @State private var selectionFeedback: UISelectionFeedbackGenerator?
+
+    private static let hitWidth: CGFloat = 34
+    private static let edgeInset: CGFloat = 5
+    private static let restingBarWidth: CGFloat = 5.5
+    private static let activeBarWidth: CGFloat = 7.5
+
+    var body: some View {
+        GeometryReader { geo in
+            let trackHeight = max(geo.size.height, 1)
+            let thumbHeight = min(max(trackHeight * 0.14, 46), 84)
+            let travel = max(trackHeight - thumbHeight, 1)
+            let clamped = min(max(progress, 0), 1)
+            let thumbTop = CGFloat(clamped) * travel
+
+            ZStack(alignment: .topTrailing) {
+                // Subtle rail visible while scrubbing so the thumb reads as a physical track.
+                Capsule()
+                    .fill(tint.opacity(isDragging ? 0.16 : 0))
+                    .frame(width: 3, height: trackHeight)
+                    .padding(.trailing, (Self.activeBarWidth - 3) / 2)
+                    .animation(.easeOut(duration: 0.18), value: isDragging)
+
+                // Floating position badge to the left of the thumb during active scrubbing.
+                if isDragging, let activeIndex {
+                    Text("\(activeIndex + 1) / \(itemCount)")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule()
+                                .fill(Color.black.opacity(0.74))
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
+                        )
+                        .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+                        .offset(x: -(Self.hitWidth + 6), y: max(0, min(thumbTop + (thumbHeight - 26) / 2, trackHeight - 26)))
+                        .allowsHitTesting(false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
+                }
+
+                // Visual scroll indicator pill, thickened for easy visibility and touch feedback.
+                Capsule()
+                    .fill(isDragging ? accent.opacity(0.95) : tint.opacity(0.46))
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.white.opacity(isDragging ? 0.35 : 0.16), lineWidth: 0.5)
+                    )
+                    .shadow(color: .black.opacity(isDragging ? 0.35 : 0.18), radius: isDragging ? 4 : 2, y: 1)
+                    .frame(width: isDragging ? Self.activeBarWidth : Self.restingBarWidth, height: thumbHeight)
+                    .offset(y: thumbTop)
+                    .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.85), value: isDragging)
+            }
+            .frame(width: Self.hitWidth, height: trackHeight, alignment: .topTrailing)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 3)
+                    .onChanged { value in
+                        guard itemCount > 1 else { return }
+                        if !isDragging {
+                            isDragging = true
+                            let generator = selectionFeedback ?? UISelectionFeedbackGenerator()
+                            selectionFeedback = generator
+                            generator.prepare()
+                        }
+                        let rawY = value.location.y - thumbHeight / 2
+                        let fraction = min(max(Double(rawY / travel), 0), 1)
+                        progress = fraction
+                        let index = min(max(Int((fraction * Double(itemCount - 1)).rounded()), 0), itemCount - 1)
+                        if activeIndex != index {
+                            activeIndex = index
+                            onJumpToIndex(index)
+                            let step = max(1, itemCount / 40)
+                            let bucket = index / step
+                            if bucket != lastHapticBucket {
+                                lastHapticBucket = bucket
+                                selectionFeedback?.selectionChanged()
+                            }
+                        }
+                    }
+                    .onEnded { _ in
+                        isDragging = false
+                        activeIndex = nil
+                        lastHapticBucket = -1
+                    }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        }
+        .frame(width: Self.hitWidth)
+        .padding(.trailing, Self.edgeInset)
+        .accessibilityHidden(true)
+    }
 }
