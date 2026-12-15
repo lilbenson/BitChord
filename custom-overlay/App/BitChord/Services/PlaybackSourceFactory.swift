@@ -694,7 +694,12 @@ final class PlaybackSourceFactory {
                                                      atMost: soundingWait)
                     try Task.checkCancellation()
                 }
-                let stillAhead = ahead && (await MainActor.run { factory.map { !$0.isPlaying(song.videoId) } ?? false })
+                var stillAhead = false
+                if ahead {
+                    stillAhead = await MainActor.run {
+                        factory.map { !$0.isPlaying(song.videoId) } ?? false
+                    }
+                }
                 TrackLog.d(PlaybackSourceFactory.logCategory, "resolving '\(song.title)' (\(wanted.tier))" + (stillAhead ? " (YouTube preload only)" : ""),
                            about: song.videoId)
                 do {
