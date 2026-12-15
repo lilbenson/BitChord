@@ -361,10 +361,24 @@ final class AppModel {
             }
         )
 
-        let upgradeSearch = SourceUpgradeSearch(resolver: sourceResolver, registry: sourceRegistry, request: { ceiling.currentRequest })
+        let singleTrackOverride = SingleTrackLosslessOverride()
+        let upgradeSearch = SourceUpgradeSearch(
+            resolver: sourceResolver,
+            registry: sourceRegistry,
+            request: { ceiling.currentRequest },
+            singleTrackOverride: singleTrackOverride
+        )
         qualityUpgrades = QualityUpgradeController(
-            upgrade: QualityUpgrade(search: upgradeSearch, requestForNow: { ceiling.currentRequest }),
+            upgrade: QualityUpgrade(
+                search: upgradeSearch,
+                requestForNow: {
+                    singleTrackOverride.videoId != nil
+                        ? .playback(.lossless, directSource: .off)
+                        : ceiling.currentRequest
+                }
+            ),
             search: upgradeSearch,
+            singleTrackOverride: singleTrackOverride,
             settings: settings
         )
 

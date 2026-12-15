@@ -533,6 +533,21 @@ final class PlayerController {
         reopenCurrent()
     }
 
+    /// Temporarily upgrades ONLY the currently playing track to lossless / Hi-Res via enabled
+    /// lossless addon sources without altering the user's saved Wi-Fi or Cellular quality settings.
+    func upgradeCurrentTrackToLossless() {
+        guard let song = currentSong, !song.isVideo else { return }
+        if let qualityUpgrades {
+            switch qualityUpgrades.requestSingleTrackLossless(for: song, playing: currentStream) {
+            case .searching, .alreadyRunning, .coolingDown:
+                return
+            case .nothingToSearch:
+                break
+            }
+        }
+        upgradeQuality()
+    }
+
     /// "Upgrade quality": lifts a revert pin and looks again for a better copy while the track
     /// plays on (Android's `upgradeQualityNow`), throttled to one request per 30 s. Without the
     /// upgrade controller, or when nothing outranks YouTube, the track is reopened instead.
@@ -1204,6 +1219,7 @@ extension PlayerController: AudioPlayerEngineDelegate {
     }
 
     func audioPlayerEngine(_ engine: AudioPlayerEngine, didFinishQueueAfter item: PlayableItem) {
+        qualityUpgrades?.clearSingleTrackLosslessOverride()
         followingEngine = true
         queue.trackDidFinish()
         followingEngine = false

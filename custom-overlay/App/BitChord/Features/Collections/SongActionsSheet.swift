@@ -23,6 +23,7 @@ struct SongActionsSheet: View {
     @Environment(PlayerController.self) private var player
     @Environment(\.dismiss) private var dismiss
     @State private var pickingSleepTimer = false
+    @State private var confirmCellularLossless = false
     @State private var links: Song?
     @State private var resolvingLinks = false
 
@@ -71,6 +72,22 @@ struct SongActionsSheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.songActions")
         .inAppLayoutDirection()
+        .alert(
+            LanguageBundle.isTraditionalChinese ? "升級此歌曲為無損音質？" : "Upgrade this song to Lossless?",
+            isPresented: $confirmCellularLossless
+        ) {
+            Button(LanguageBundle.isTraditionalChinese ? "繼續升級" : "Upgrade") {
+                player.upgradeCurrentTrackToLossless()
+                close()
+            }
+            Button(L10n.cancel, role: .cancel) {}
+        } message: {
+            Text(
+                LanguageBundle.isTraditionalChinese
+                    ? "目前正在使用行動網路，啟用提升音質可能會增加較多行動數據流量。此設定僅套用於本首歌曲，下一首將自動恢復原音質設定。"
+                    : "You are currently on cellular data. Streaming lossless audio may use significantly more data. This applies to this song only; the next track will automatically restore your default quality setting."
+            )
+        }
     }
 
     @ViewBuilder
@@ -178,31 +195,63 @@ struct SongActionsSheet: View {
     /// The version rows: which recording is playing, answered before anything else on the menu.
     @ViewBuilder
     private func versionRows(palette: ArtworkPalette) -> some View {
-        let quality = PlayerQualityMenu.row(
-            for: song, openedFromPlayer: fromPlayer,
+        let isCurrentSong: Bool = player.currentSong?.videoId == song.videoId
+        let hasYouTubeOriginal: Bool = PlaybackFallback.hasYouTubeOriginal(song)
+        let isLosslessNow: Bool = isCurrentSong && PlayerQuality.isCurrentlyLossless(player: player)
+        let hasLosslessAddons: Bool = PlayerQuality.hasLosslessUpgradeSources(app: model)
+        let isUpgradingNow: Bool = NerdStats.shared.isRacing(song.videoId)
+            || (player.qualityUpgrade?.isUpgrading == true)
+
+        let menuQuality: PlayerQualityMenu.Row? = PlayerQualityMenu.row(
+            for: song, openedFromPlayer: isCurrentSong,
             currentItem: player.currentSong.map {
                 PlayerQualityMenu.CurrentItem(mediaId: $0.videoId, playbackURI: player.currentPlaybackURI(for: $0))
             },
             hasUpgradeSources: PlayerQuality.hasUpgradeSources(app: model)
         )
+
+        // Dynamic top quality action:
+        // - Already upgraded to Lossless / Hi-Res (or Atmos) -> "Revert to original"
+        // - Playing non-lossless with at least one lossless addon enabled -> "Upgrade to Lossless"
+        //   (with a cellular data confirmation alert on metered connections, strictly for this song)
+        let showsSingleTrackLossless: Bool = isCurrentSong
+            && !isOffline
+            && !song.isVideo
+            && !player.isInParty
+            && hasYouTubeOriginal
+            && !isLosslessNow
+            && hasLosslessAddons
+        let showsRevert: Bool = isCurrentSong
+            && !isOffline
+            && hasYouTubeOriginal
+            && (isLosslessNow || (!showsSingleTrackLossless && menuQuality == .revertToOriginal))
+        let showsFallbackUpgrade: Bool = !showsRevert && !showsSingleTrackLossless && (menuQuality != nil)
+
         // Offered from the player outside a party (every member plays the same cut). Android showed
         // it only once the other cut was known to exist; the iOS player looks for it when asked and
         // says so if there is none.
-        let offersVersion = fromPlayer && !player.isInParty && !isOffline
-        if quality != nil || offersVersion {
-            switch quality {
-            case .revertToOriginal:
+        let offersVersion: Bool = fromPlayer && !player.isInParty && !isOffline
+        if showsRevert || showsSingleTrackLossless || showsFallbackUpgrade || offersVersion {
+            if showsRevert {
                 SheetActionRow(symbol: "arrow.uturn.backward", label: L10n.revertToOriginal, accent: palette.accentColor) {
                     player.revertToOriginal()
                     close()
                 }
-            case .upgradeQuality(let enabled):
+            } else if showsSingleTrackLossless {
+                let upgradeLabel: String = LanguageBundle.isTraditionalChinese ? "升級為無損音質" : "Upgrade to Lossless"
+                SheetActionRow(symbol: "hifispeaker", label: upgradeLabel, accent: palette.accentColor, enabled: !isUpgradingNow) {
+                    if model.network.status.isMetered == true {
+                        confirmCellularLossless = true
+                    } else {
+                        player.upgradeCurrentTrackToLossless()
+                        close()
+                    }
+                }
+            } else if case .upgradeQuality(let enabled) = menuQuality {
                 SheetActionRow(symbol: "sparkles", label: L10n.upgradeQuality, accent: palette.accentColor, enabled: enabled) {
                     player.upgradeQuality()
                     close()
                 }
-            case nil:
-                EmptyView()
             }
             if offersVersion {
                 SheetActionRow(symbol: song.isVideo ? AppSymbol.musicNote : "video",

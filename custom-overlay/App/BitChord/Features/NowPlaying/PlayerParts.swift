@@ -444,6 +444,25 @@ enum PlayerQuality {
         return app.sourceResolver.canSubstituteForYouTube(app.qualityCeiling.currentRequest)
     }
 
+    /// Whether at least one lossless-capable source above YouTube is enabled, regardless of the
+    /// current network's quality ceiling (so single-track lossless upgrade is offered on Cellular).
+    static func hasLosslessUpgradeSources(app: AppModel) -> Bool {
+        _ = app.sourceRegistry.configs
+        return app.sourceResolver.canSubstituteForYouTube(.playback(.lossless, directSource: .off))
+    }
+
+    /// Whether the currently playing track is already decoded or streaming as Lossless / Hi-Res / Atmos.
+    static func isCurrentlyLossless(player: PlayerController) -> Bool {
+        if let stream = player.currentStream {
+            if stream.format.isLossless == true { return true }
+            if stream.format.isDolbyAtmos { return true }
+        }
+        if let stats = snapshot(player: player) {
+            if stats.isLossless || stats.isDolbyAtmos { return true }
+        }
+        return false
+    }
+
     /// Whether an initial load of the current track can still be substituted or upgraded by a
     /// higher-ranked source.
     static func canUpgrade(player: PlayerController, app: AppModel) -> Bool {
@@ -466,14 +485,16 @@ enum PlayerQuality {
         // A copy opening off the disk isn't waiting on a better one: before it is measured, its
         // load read as "Upgrading quality" over an Atmos copy already kept whole.
         let onDisk = player.currentSong.map { player.sources.playingFromCache(for: $0.videoId) } ?? false
+        let singleTrackLossless = player.currentSong != nil
+            && app.qualityUpgrades.singleTrackLosslessOverrideID == player.currentSong?.videoId
         let isUpgradingQuality = NerdStats.shared.isRacing(player.currentSong?.videoId)
             || (player.qualityUpgrade?.isUpgrading == true)
         return PlaybackQualityBadge.resolve(
             isLoading: player.isBuffering && !onDisk,
             stillRacing: isUpgradingQuality,
-            effectiveQuality: app.qualityCeiling.effectiveQuality,
+            effectiveQuality: singleTrackLossless ? .lossless : app.qualityCeiling.effectiveQuality,
             stats: snapshot(player: player),
-            canUpgrade: canUpgrade(player: player, app: app)
+            canUpgrade: singleTrackLossless || canUpgrade(player: player, app: app)
         )
     }
 }

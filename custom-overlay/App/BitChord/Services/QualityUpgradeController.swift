@@ -51,6 +51,31 @@ enum ManualUpgradeResult: Hashable {
     case nothingToSearch
 }
 
+/// Thread-safe, strictly ephemeral single-track lossless override.
+/// Never touches global Wi-Fi / Cellular settings in ``AppSettings`` and is cleared immediately on
+/// any track change, playback completion, stop, or revert.
+final class SingleTrackLosslessOverride: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _videoId: String?
+
+    var videoId: String? {
+        lock.withLock { _videoId }
+    }
+
+    func activate(for videoId: String) {
+        lock.withLock { _videoId = videoId }
+    }
+
+    func clear() {
+        lock.withLock { _videoId = nil }
+    }
+
+    func matches(_ videoId: String?) -> Bool {
+        guard let videoId, !videoId.isEmpty else { return false }
+        return lock.withLock { _videoId == videoId }
+    }
+}
+
 /// Sources' `upgradeFor` behind PlaybackPolicy's search protocol.
 ///
 /// `upgradeFor` applies its own worth-swapping bar against the floor the policy hands over (as
@@ -60,13 +85,20 @@ final class SourceUpgradeSearch: QualityUpgradeSearching, @unchecked Sendable {
     private let resolver: SourceResolver
     private let registry: SourceRegistry
     private let request: @Sendable () -> StreamRequest
+    private let singleTrackOverride: SingleTrackLosslessOverride?
     private let videoIdLock = NSLock()
     private var videoIds: [String: String] = [:]
 
-    init(resolver: SourceResolver, registry: SourceRegistry, request: @escaping @Sendable () -> StreamRequest) {
+    init(
+        resolver: SourceResolver,
+        registry: SourceRegistry,
+        request: @escaping @Sendable () -> StreamRequest,
+        singleTrackOverride: SingleTrackLosslessOverride? = nil
+    ) {
         self.resolver = resolver
         self.registry = registry
         self.request = request
+        self.singleTrackOverride = singleTrackOverride
     }
 
     func noteVideoId(_ videoId: String, title: String, artist: String) {
@@ -81,7 +113,20 @@ final class SourceUpgradeSearch: QualityUpgradeSearching, @unchecked Sendable {
         await registry.clearCompletedTrackCalls()
     }
 
-    var canSubstituteForYouTube: Bool { resolver.canSubstituteForYouTube(request()) }
+    private func effectiveRequest(for videoId: String? = nil) -> StreamRequest {
+        if let singleTrackOverride {
+            if let videoId {
+                if singleTrackOverride.matches(videoId) {
+                    return .playback(.lossless, directSource: .off)
+                }
+            } else if singleTrackOverride.videoId != nil {
+                return .playback(.lossless, directSource: .off)
+            }
+        }
+        return request()
+    }
+
+    var canSubstituteForYouTube: Bool { resolver.canSubstituteForYouTube(effectiveRequest()) }
 
     /// The sources' lookup for `videoId` that lost the start's race to YouTube and is still running:
     /// the second look takes its answer before searching again (Android `DirectSourceGate.startedOnYouTube`).
@@ -106,7 +151,8 @@ final class SourceUpgradeSearch: QualityUpgradeSearching, @unchecked Sendable {
             isVideo: target.isVideo,
             videoId: videoId
         )
-        guard let found = try await resolver.upgradeFor(matcherTarget, playing: format, servedBy: servedBy, request: request()) else { return nil }
+        let activeRequest = effectiveRequest(for: videoId)
+        guard let found = try await resolver.upgradeFor(matcherTarget, playing: format, servedBy: servedBy, request: activeRequest) else { return nil }
         return isWorthSwapping(found) ? found : nil
     }
 }
@@ -123,8 +169,13 @@ final class SourceUpgradeSearch: QualityUpgradeSearching, @unchecked Sendable {
 final class QualityUpgradeController {
     /// The playing track's upgrade, or nil when none was ever in question.
     private(set) var status: QualityUpgradeStatus?
+    /// Ephemeral one-track lossless override (`videoId`) set when the user explicitly taps
+    /// "Upgrade to Lossless" on a single track (e.g. while Cellular is set to High/Medium).
+    /// Cleared immediately on any track switch, stop, revert, or queue end.
+    private(set) var singleTrackLosslessOverrideID: String?
 
     @ObservationIgnored let upgrade: QualityUpgrade
+    @ObservationIgnored private let singleTrackOverride: SingleTrackLosslessOverride
     @ObservationIgnored weak var player: PlayerController?
     @ObservationIgnored private let search: SourceUpgradeSearch?
     @ObservationIgnored private let nerdStats: NerdStats
@@ -203,6 +254,7 @@ final class QualityUpgradeController {
     init(
         upgrade: QualityUpgrade,
         search: SourceUpgradeSearch? = nil,
+        singleTrackOverride: SingleTrackLosslessOverride = SingleTrackLosslessOverride(),
         nerdStats: NerdStats = .shared,
         settings: AppSettings,
         isPinned: @escaping (String) -> Bool = { OriginalVersion.shared.isPinned($0) },
@@ -214,6 +266,7 @@ final class QualityUpgradeController {
     ) {
         self.upgrade = upgrade
         self.search = search
+        self.singleTrackOverride = singleTrackOverride
         self.nerdStats = nerdStats
         self.settings = settings
         self.isPinned = isPinned
@@ -253,10 +306,28 @@ final class QualityUpgradeController {
         start(for: song, playing: stream.format, generation: 1)
     }
 
-    /// A new track (or a repeat) started: the previous one's search is abandoned, and a fresh
+    func activateSingleTrackLossless(for videoId: String) {
+        singleTrackLosslessOverrideID = videoId
+        singleTrackOverride.activate(for: videoId)
+    }
+
+    func clearSingleTrackLosslessOverride() {
+        if singleTrackLosslessOverrideID != nil {
+            singleTrackLosslessOverrideID = nil
+        }
+        singleTrackOverride.clear()
+    }
+
+    /// A new track (or a repeat) started: the previous one's search is abandoned, any ephemeral
+    /// single-track lossless override for a different track is cleared immediately, and a fresh
     /// play of this one may be looked at again.
     func trackStarted(_ song: Song, previous: Song?) {
-        if let previous, previous.videoId != song.videoId { setAside(previous) }
+        if let previous, previous.videoId != song.videoId {
+            setAside(previous)
+        }
+        if singleTrackLosslessOverrideID != nil && singleTrackLosslessOverrideID != song.videoId {
+            clearSingleTrackLosslessOverride()
+        }
         upgrade.onPlaybackStarted(song.videoId, rendition: player?.sources.renditionTag(for: song))
         if status?.videoId != song.videoId { status = nil }
     }
@@ -338,6 +409,9 @@ final class QualityUpgradeController {
     /// swapped in, shelved. A return to a row whose opened audio the engine still holds resolves
     /// nothing, so without this the row came back on its old copy for good.
     private func setAside(_ song: Song) {
+        if singleTrackLosslessOverrideID == song.videoId {
+            clearSingleTrackLosslessOverride()
+        }
         if jobVideoId == song.videoId {
             job?.cancel()
             job = nil
@@ -354,6 +428,9 @@ final class QualityUpgradeController {
 
     /// Stops anything running for `song` (it stopped playing, or the listener pinned it).
     func forget(_ song: Song) {
+        if singleTrackLosslessOverrideID == song.videoId {
+            clearSingleTrackLosslessOverride()
+        }
         if jobVideoId == song.videoId {
             job?.cancel()
             job = nil
@@ -362,6 +439,32 @@ final class QualityUpgradeController {
         }
         upgrade.forget(song.videoId)
         if status?.videoId == song.videoId, status?.isUpgrading == true { status = nil }
+    }
+
+    /// Ephemeral one-track lossless upgrade requested from the song action menu (works even when
+    /// the current network ceiling is non-lossless, e.g. Cellular set to High/Medium, without ever
+    /// modifying the user's saved Wi-Fi or Cellular quality settings).
+    func requestSingleTrackLossless(for song: Song, playing: ResolvedStream?) -> ManualUpgradeResult {
+        guard !song.isVideo else { return .nothingToSearch }
+        if jobVideoId == song.videoId { return .alreadyRunning }
+        activateSingleTrackLossless(for: song.videoId)
+        player?.sources.streamChoice.forget(song.videoId)
+        switch upgrade.requestByHand(song.videoId, nowMs: nowMs(), upgradeRunning: jobVideoId == song.videoId) {
+        case .alreadyRunning:
+            return .alreadyRunning
+        case .coolingDown(let remaining):
+            clearSingleTrackLosslessOverride()
+            return .coolingDown(remainingMs: remaining)
+        case .accepted:
+            break
+        }
+        let target = QualityUpgrade.Target(song: song)
+        guard upgrade.settledForLess(song.videoId, target: target, playing: playing?.format, servedBy: playing?.sourceConfigId) else {
+            clearSingleTrackLosslessOverride()
+            return .nothingToSearch
+        }
+        start(for: song, playing: playing?.format, generation: generation(for: song), adoptCached: false, afresh: true)
+        return .searching
     }
 
     /// "Upgrade quality" pressed (Android `upgradeQualityNow`).
