@@ -1,5 +1,6 @@
 import BitChordCore
 import Canvas
+import Observation
 import SwiftUI
 import Theming
 import UIKit
@@ -338,6 +339,9 @@ struct CollectionsSongRow: View {
     var downloadedTint: Color? = .accentColor
     var activeTint: Color = .accentColor
     var swipeToQueue = true
+    /// Trailing padding clear of any right-edge fast-scroll thumb so the `•••` button never
+    /// overlaps the scrollbar's touch zone.
+    var trailingPadding: CGFloat = CollectionsMetrics.gutter
     let onTap: () -> Void
     let onMore: () -> Void
 
@@ -377,13 +381,15 @@ struct CollectionsSongRow: View {
                 Image(systemName: AppSymbol.more)
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.secondary)
+                    .frame(minWidth: 36, minHeight: 36)
                     .frame(width: 36, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(L10n.more)
         }
-        .padding(.horizontal, CollectionsMetrics.gutter)
+        .padding(.leading, CollectionsMetrics.gutter)
+        .padding(.trailing, trailingPadding)
         .padding(.vertical, 4)
         .background(isCurrent ? activeTint.opacity(0.14) : .clear)
         .contentShape(Rectangle())
@@ -602,22 +608,69 @@ extension View {
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
-    /// Tracks vertical scroll progress (`0...1`) on iOS 18+ without fighting an active scrollbar
-    /// drag. No-op on iOS 17 where the custom thumb tracks drag gestures directly.
+    /// Tracks vertical scroll progress (`0...1`) into an isolated ``PlaylistScrollState`` on
+    /// iOS 18+ so normal scrolling never invalidates the parent list's body.
     @ViewBuilder
-    func trackPlaylistScrollProgress(_ progress: Binding<Double>, isDragging: Bool) -> some View {
+    func trackPlaylistScrollProgress(_ state: PlaylistScrollState) -> some View {
         if #available(iOS 18.0, *) {
-            modifier(PlaylistScrollProgressModifier(progress: progress, isDragging: isDragging))
+            modifier(PlaylistScrollProgressModifier(state: state))
         } else {
             self
         }
     }
 }
 
+/// Isolated observable scroll state for ``PlaylistFastScrollbar``.
+///
+/// Observed ONLY by ``PlaylistFastScrollbar`` so 60/120 Hz scroll updates never trigger parent
+/// `AlbumPlaylistScreen` / `HistoryScreen` body recomputation.
+@MainActor
+@Observable
+final class PlaylistScrollState {
+    var progress: Double = 0
+    var isDragging: Bool = false
+    var isVisible: Bool = false
+
+    @ObservationIgnored private var hideTask: Task<Void, Never>?
+
+    func updateFromScroll(_ newProgress: Double) {
+        guard !isDragging else { return }
+        if abs(newProgress - progress) > 0.002 {
+            progress = newProgress
+            revealTemporarily()
+        }
+    }
+
+    func beginDrag() {
+        hideTask?.cancel()
+        hideTask = nil
+        if !isDragging { isDragging = true }
+        if !isVisible { isVisible = true }
+    }
+
+    func endDrag() {
+        if isDragging { isDragging = false }
+        scheduleFadeOut()
+    }
+
+    private func revealTemporarily() {
+        if !isVisible { isVisible = true }
+        scheduleFadeOut()
+    }
+
+    private func scheduleFadeOut() {
+        hideTask?.cancel()
+        hideTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1_200))
+            guard !Task.isCancelled, let self, !self.isDragging else { return }
+            self.isVisible = false
+        }
+    }
+}
+
 @available(iOS 18.0, *)
 private struct PlaylistScrollProgressModifier: ViewModifier {
-    @Binding var progress: Double
-    let isDragging: Bool
+    let state: PlaylistScrollState
 
     func body(content: Content) -> some View {
         content.onScrollGeometryChange(for: Double.self) { geo in
@@ -626,97 +679,91 @@ private struct PlaylistScrollProgressModifier: ViewModifier {
             let offset = geo.contentOffset.y + geo.contentInsets.top
             return min(max(Double(offset / scrollable), 0), 1)
         } action: { _, newValue in
-            guard !isDragging else { return }
-            if abs(newValue - progress) > 0.004 {
-                progress = newValue
-            }
+            state.updateFromScroll(newValue)
         }
     }
 }
 
-/// Interactive right-edge fast-scroll thumb for long playlists and track lists.
+/// Spotify-style right-edge draggable fast-scroll thumb for long playlists and track lists.
 ///
-/// Widens the touch hit target to 36 pt (inward from the trailing edge by 5 pt so it never fights
-/// iOS system edge gestures), thickens the visual pill for effortless grabbing, and fires subtle
-/// `UISelectionFeedbackGenerator` ticks as the listener scrubs across tracks.
+/// Keeps a narrow 22 pt touch column flush to the trailing screen edge so it never overlaps the
+/// song rows' `•••` button (which sits >= 28 pt inward, preserving at least a 6 pt safety gap).
+/// Appears smoothly while scrolling or dragging and fades out 1.2 s after scrolling settles.
 struct PlaylistFastScrollbar: View {
+    /// Width of the right-edge touch column (22–24 pt, flush to trailing edge).
+    static let hitWidth: CGFloat = 22
+    /// Trailing padding for song rows when this scrollbar is active: 22 pt hit zone + 6 pt gap.
+    static let rowTrailingClearance: CGFloat = hitWidth + 6
+
     let itemCount: Int
-    @Binding var progress: Double
-    @Binding var isDragging: Bool
+    let state: PlaylistScrollState
     var tint: Color = .primary
     var accent: Color = .accentColor
     var onJumpToIndex: (Int) -> Void
 
     @State private var activeIndex: Int?
     @State private var lastHapticBucket: Int = -1
+    @State private var verticalDragLocked: Bool?
     @State private var selectionFeedback: UISelectionFeedbackGenerator?
 
-    private static let hitWidth: CGFloat = 34
-    private static let edgeInset: CGFloat = 5
-    private static let restingBarWidth: CGFloat = 5.5
-    private static let activeBarWidth: CGFloat = 7.5
+    private static let visualEdgeInset: CGFloat = 3
+    private static let restingBarWidth: CGFloat = 6
+    private static let activeBarWidth: CGFloat = 8
+    private static let thumbHeight: CGFloat = 48
 
     var body: some View {
+        let dragging = state.isDragging
+        let visible = state.isVisible || dragging
+        let clamped = min(max(state.progress, 0), 1)
+
         GeometryReader { geo in
             let trackHeight = max(geo.size.height, 1)
-            let thumbHeight = min(max(trackHeight * 0.14, 46), 84)
-            let travel = max(trackHeight - thumbHeight, 1)
-            let clamped = min(max(progress, 0), 1)
+            let thumbH = min(Self.thumbHeight, max(trackHeight * 0.25, 36))
+            let travel = max(trackHeight - thumbH, 1)
             let thumbTop = CGFloat(clamped) * travel
 
             ZStack(alignment: .topTrailing) {
-                // Subtle rail visible while scrubbing so the thumb reads as a physical track.
+                // Pure Spotify-style pill thumb: translucent dark backing with crisp light border
+                // and inner high-contrast grip bar so it stays legible on any artwork backdrop.
                 Capsule()
-                    .fill(tint.opacity(isDragging ? 0.16 : 0))
-                    .frame(width: 3, height: trackHeight)
-                    .padding(.trailing, (Self.activeBarWidth - 3) / 2)
-                    .animation(.easeOut(duration: 0.18), value: isDragging)
-
-                // Floating position badge to the left of the thumb during active scrubbing.
-                if isDragging, let activeIndex {
-                    Text("\(activeIndex + 1) / \(itemCount)")
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(
-                            Capsule()
-                                .fill(Color.black.opacity(0.74))
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
-                        )
-                        .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
-                        .offset(x: -(Self.hitWidth + 6), y: max(0, min(thumbTop + (thumbHeight - 26) / 2, trackHeight - 26)))
-                        .allowsHitTesting(false)
-                        .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
-                }
-
-                // Visual scroll indicator pill, thickened for easy visibility and touch feedback.
-                Capsule()
-                    .fill(isDragging ? accent.opacity(0.95) : tint.opacity(0.46))
+                    .fill(dragging ? Color.black.opacity(0.68) : Color.black.opacity(0.46))
                     .overlay(
                         Capsule()
-                            .strokeBorder(Color.white.opacity(isDragging ? 0.35 : 0.16), lineWidth: 0.5)
+                            .fill(dragging ? accent.opacity(0.92) : Color.white.opacity(0.86))
+                            .padding(.horizontal, 1.5)
+                            .padding(.vertical, 4)
                     )
-                    .shadow(color: .black.opacity(isDragging ? 0.35 : 0.18), radius: isDragging ? 4 : 2, y: 1)
-                    .frame(width: isDragging ? Self.activeBarWidth : Self.restingBarWidth, height: thumbHeight)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.white.opacity(dragging ? 0.45 : 0.24), lineWidth: 0.75)
+                    )
+                    .shadow(color: .black.opacity(dragging ? 0.36 : 0.22), radius: dragging ? 4 : 2, y: 1)
+                    .frame(width: dragging ? Self.activeBarWidth : Self.restingBarWidth, height: thumbH)
+                    .padding(.trailing, Self.visualEdgeInset)
                     .offset(y: thumbTop)
-                    .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.85), value: isDragging)
+                    .opacity(visible ? 1 : 0)
+                    .animation(.interactiveSpring(response: 0.2, dampingFraction: 0.86), value: dragging)
+                    .animation(.easeOut(duration: visible ? 0.14 : 0.35), value: visible)
             }
             .frame(width: Self.hitWidth, height: trackHeight, alignment: .topTrailing)
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 3)
+                DragGesture(minimumDistance: 4)
                     .onChanged { value in
                         guard itemCount > 1 else { return }
-                        if !isDragging {
-                            isDragging = true
+                        if verticalDragLocked == nil {
+                            verticalDragLocked = abs(value.translation.height) >= abs(value.translation.width)
+                        }
+                        guard verticalDragLocked == true else { return }
+                        if !state.isDragging {
+                            state.beginDrag()
                             let generator = selectionFeedback ?? UISelectionFeedbackGenerator()
                             selectionFeedback = generator
                             generator.prepare()
                         }
-                        let rawY = value.location.y - thumbHeight / 2
+                        let rawY = value.location.y - thumbH / 2
                         let fraction = min(max(Double(rawY / travel), 0), 1)
-                        progress = fraction
+                        state.progress = fraction
                         let index = min(max(Int((fraction * Double(itemCount - 1)).rounded()), 0), itemCount - 1)
                         if activeIndex != index {
                             activeIndex = index
@@ -730,15 +777,17 @@ struct PlaylistFastScrollbar: View {
                         }
                     }
                     .onEnded { _ in
-                        isDragging = false
+                        verticalDragLocked = nil
                         activeIndex = nil
                         lastHapticBucket = -1
+                        if state.isDragging {
+                            state.endDrag()
+                        }
                     }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
         }
         .frame(width: Self.hitWidth)
-        .padding(.trailing, Self.edgeInset)
         .accessibilityHidden(true)
     }
 }

@@ -37,8 +37,7 @@ struct AlbumPlaylistScreen: View {
     @State private var highlightClearTask: Task<Void, Never>?
     @State private var showingReorderSheet = false
     @State private var reorderFocusSong: Song?
-    @State private var scrollProgress: Double = 0
-    @State private var scrollbarDragging = false
+    @State private var scrollState = PlaylistScrollState()
     @FocusState private var searchFocused: Bool
 
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
@@ -150,7 +149,7 @@ struct AlbumPlaylistScreen: View {
                         AboutSection(title: L10n.aboutAlbum, text: description, palette: palette)
                             .padding(.bottom, 12)
                     }
-                    trackRows(page: page, palette: palette, queue: tracks.rows, allSorted: tracks.sorted, numbers: tracks.numbers, downloadedTint: downloadedTint)
+                    trackRows(page: page, palette: palette, queue: tracks.rows, allSorted: tracks.sorted, numbers: tracks.numbers, downloadedTint: downloadedTint, reservesScrollbarSpace: showFastScrollbar)
                     if !suggested.isEmpty {
                         DetailSectionHeading(title: L10n.suggested, palette: palette)
                         ForEach(Array(suggested.enumerated()), id: \.element.videoId) { index, song in
@@ -170,7 +169,7 @@ struct AlbumPlaylistScreen: View {
                 .padding(.bottom, listBottomInset)
             }
             .scrollIndicators(showFastScrollbar ? .hidden : .automatic)
-            .trackPlaylistScrollProgress($scrollProgress, isDragging: scrollbarDragging)
+            .trackPlaylistScrollProgress(scrollState)
             .ignoresSafeArea(edges: .top)
             // While the list is being searched the rows scroll up under the bar, so the bar gets
             // its material (DetailBar) and a soft edge instead of the artwork-friendly hidden one:
@@ -183,8 +182,7 @@ struct AlbumPlaylistScreen: View {
                 if showFastScrollbar {
                     PlaylistFastScrollbar(
                         itemCount: tracks.rows.count,
-                        progress: $scrollProgress,
-                        isDragging: $scrollbarDragging,
+                        state: scrollState,
                         tint: palette.onBackgroundColor,
                         accent: palette.accentColor
                     ) { targetIndex in
@@ -296,7 +294,7 @@ struct AlbumPlaylistScreen: View {
                                 .padding(.top, 8)
                                 .padding(.bottom, 12)
                         }
-                        trackRows(page: page, palette: palette, queue: tracks.rows, allSorted: tracks.sorted, numbers: tracks.numbers, downloadedTint: downloadedTint)
+                        trackRows(page: page, palette: palette, queue: tracks.rows, allSorted: tracks.sorted, numbers: tracks.numbers, downloadedTint: downloadedTint, reservesScrollbarSpace: showFastScrollbar)
                         if !suggested.isEmpty {
                             DetailSectionHeading(title: L10n.suggested, palette: palette)
                             ForEach(Array(suggested.enumerated()), id: \.element.videoId) { index, song in
@@ -316,14 +314,13 @@ struct AlbumPlaylistScreen: View {
                     .padding(.bottom, max(20, bottomInset + 12))
                 }
                 .scrollIndicators(showFastScrollbar ? .hidden : .automatic)
-                .trackPlaylistScrollProgress($scrollProgress, isDragging: scrollbarDragging)
+                .trackPlaylistScrollProgress(scrollState)
                 .scrollDismissesKeyboard(.interactively)
                 .overlay(alignment: .trailing) {
                     if showFastScrollbar {
                         PlaylistFastScrollbar(
                             itemCount: tracks.rows.count,
-                            progress: $scrollProgress,
-                            isDragging: $scrollbarDragging,
+                            state: scrollState,
                             tint: palette.onBackgroundColor,
                             accent: palette.accentColor
                         ) { targetIndex in
@@ -494,7 +491,7 @@ struct AlbumPlaylistScreen: View {
 
     @ViewBuilder
     private func trackRows(page: DetailPage, palette: ArtworkPalette, queue: [Song], allSorted: [Song], numbers: [String: Int],
-                           downloadedTint: Color?) -> some View {
+                           downloadedTint: Color?, reservesScrollbarSpace: Bool = false) -> some View {
         switch page.songs {
         case .loading:
             ForEach(0..<8, id: \.self) { _ in SongRowSkeleton() }
@@ -504,6 +501,7 @@ struct AlbumPlaylistScreen: View {
             // Every row on an album carries the same sleeve, so an album numbers its rows instead.
             let numbered = page.type == .album
             let isFilteredSearch: Bool = searching && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let rowTrailingPadding: CGFloat = reservesScrollbarSpace ? PlaylistFastScrollbar.rowTrailingClearance : CollectionsMetrics.gutter
             if queue.isEmpty && !all.isEmpty {
                 MessageState(message: L10n.nothingMatches(query), textColor: palette.onBackgroundVariantColor)
             }
@@ -518,7 +516,8 @@ struct AlbumPlaylistScreen: View {
                     subtitleColor: palette.onBackgroundVariantColor,
                     titleColor: palette.onBackgroundColor,
                     downloadedTint: downloadedTint,
-                    activeTint: palette.accentColor
+                    activeTint: palette.accentColor,
+                    trailingPadding: rowTrailingPadding
                 ) {
                     if isFilteredSearch {
                         let fullIndex: Int = fullPlaylistIndex(of: song, in: allSorted) ?? position

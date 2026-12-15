@@ -108,7 +108,10 @@ struct SongActionsSheet: View {
 
         versionRows(palette: palette)
 
-        if store.service.isSignedIn && !isOffline {
+        // Section 2: Rating, playlist management, and album navigation.
+        let canManageLibrary = store.service.isSignedIn && !isOffline
+        let hasMiddleSection = canManageLibrary || albumId != nil || resolvingLinks
+        if canManageLibrary {
             let status = player.likeStatus(of: song)
             let liked = status == .like
             let disliked = status == .dislike
@@ -127,15 +130,10 @@ struct SongActionsSheet: View {
                 let next = player.toggleDislike(song)
                 Task { await store.ratingChanged(song.videoId, from: status, to: next) }
             }
-            SheetActionRow(symbol: AppSymbol.playlistAdd, label: L10n.addToPlaylist, accent: palette.accentColor,
-                           identifier: "songActions.addToPlaylist") {
-                // The picker is the next step, replacing this sheet rather than stacking on it.
-                model.router.present(.playlistPicker([song]))
-            }
             if let editable = editablePlaylist {
                 SheetActionRow(
                     symbol: "arrow.up.arrow.down",
-                    label: LanguageBundle.isTraditionalChinese ? "調整歌曲位置" : "Adjust song position",
+                    label: LanguageBundle.isTraditionalChinese ? "調整歌曲順序" : "Reorder song",
                     accent: palette.accentColor,
                     identifier: "songActions.adjustPosition"
                 ) {
@@ -147,27 +145,7 @@ struct SongActionsSheet: View {
                         song: targetSong
                     )
                 }
-                SheetActionRow(symbol: "text.badge.minus", label: L10n.removeFromPlaylist, accent: palette.accentColor,
-                               identifier: "songActions.removeFromPlaylist") {
-                    close()
-                    Task { await store.removeFromPlaylist(editable.browseId, song: song) }
-                }
             }
-            SheetDivider(color: palette.dividerColor, vertical: 6)
-        }
-
-        SongDownloadRow(song: song, isOffline: isOffline, accent: palette.accentColor)
-        SheetActionRow(symbol: AppSymbol.radio, label: L10n.startRadio, accent: palette.accentColor, identifier: "songActions.radio") {
-            close()
-            Task { await player.startRadio(from: song) }
-        }
-        SheetActionRow(symbol: AppSymbol.playNext, label: L10n.playNext, accent: palette.accentColor, identifier: "songActions.playNext") {
-            close()
-            player.playNext([song])
-        }
-        SheetActionRow(symbol: AppSymbol.addToQueue, label: L10n.addToQueue, accent: palette.accentColor, identifier: "songActions.addToQueue") {
-            close()
-            player.addToQueue([song])
         }
         if let albumId {
             SheetActionRow(symbol: AppSymbol.album, label: L10n.openAlbum, accent: palette.accentColor, identifier: "songActions.openAlbum") {
@@ -178,6 +156,40 @@ struct SongActionsSheet: View {
         } else if resolvingLinks {
             loadingRow(symbol: AppSymbol.album, label: L10n.openAlbum, palette: palette)
         }
+        if canManageLibrary {
+            SheetActionRow(symbol: AppSymbol.playlistAdd, label: L10n.addToPlaylist, accent: palette.accentColor,
+                           identifier: "songActions.addToPlaylist") {
+                // The picker is the next step, replacing this sheet rather than stacking on it.
+                model.router.present(.playlistPicker([song]))
+            }
+            if let editable = editablePlaylist {
+                SheetActionRow(symbol: "text.badge.minus", label: L10n.removeFromPlaylist, accent: palette.accentColor,
+                               identifier: "songActions.removeFromPlaylist") {
+                    close()
+                    Task { await store.removeFromPlaylist(editable.browseId, song: song) }
+                }
+            }
+        }
+        if hasMiddleSection {
+            SheetDivider(color: palette.dividerColor, vertical: 6)
+        }
+
+        // Section 3: Share first, followed by queue, artist, radio, and download actions.
+        if !isOffline, !song.videoId.isEmpty, let url = DetailText.shareURL(videoId: song.videoId) {
+            ShareLink(item: url, subject: Text(song.title)) {
+                SheetActionRowLabel(symbol: AppSymbol.share, label: L10n.share, accent: palette.accentColor)
+            }
+            .buttonStyle(SheetRowButtonStyle())
+            .accessibilityIdentifier("songActions.share")
+        }
+        SheetActionRow(symbol: AppSymbol.playNext, label: L10n.playNext, accent: palette.accentColor, identifier: "songActions.playNext") {
+            close()
+            player.playNext([song])
+        }
+        SheetActionRow(symbol: AppSymbol.addToQueue, label: L10n.addToQueue, accent: palette.accentColor, identifier: "songActions.addToQueue") {
+            close()
+            player.addToQueue([song])
+        }
         if let artistId {
             SheetActionRow(symbol: "person", label: L10n.openArtist, accent: palette.accentColor, identifier: "songActions.openArtist") {
                 // Never the track's cover for an artist: that page loads its own picture.
@@ -187,6 +199,11 @@ struct SongActionsSheet: View {
         } else if resolvingLinks {
             loadingRow(symbol: "person", label: L10n.openArtist, palette: palette)
         }
+        SheetActionRow(symbol: AppSymbol.radio, label: L10n.startRadio, accent: palette.accentColor, identifier: "songActions.radio") {
+            close()
+            Task { await player.startRadio(from: song) }
+        }
+        SongDownloadRow(song: song, isOffline: isOffline, accent: palette.accentColor)
         if fromPlayer {
             SheetActionRow(symbol: AppSymbol.sleepTimer, label: L10n.sleepTimer, value: sleepTimerStatus,
                            accent: palette.accentColor, identifier: "songActions.sleepTimer") {
@@ -197,15 +214,6 @@ struct SongActionsSheet: View {
                            identifier: "songActions.lyricsOffset") {
                 model.router.present(.lyricsOffset)
             }
-        }
-        if !isOffline, !song.videoId.isEmpty, let url = DetailText.shareURL(videoId: song.videoId) {
-            ShareLink(item: url, subject: Text(song.title)) {
-                SheetActionRowLabel(symbol: AppSymbol.share, label: L10n.share, accent: palette.accentColor)
-            }
-            .buttonStyle(SheetRowButtonStyle())
-            .accessibilityIdentifier("songActions.share")
-        }
-        if fromPlayer {
             // Last, and only from the player: it is about the track playing now.
             SheetActionRow(symbol: "ladybug", label: L10n.copyLog, accent: palette.accentColor, identifier: "songActions.copyLog") {
                 let text = TrackLog.shared.forTrack(song)
