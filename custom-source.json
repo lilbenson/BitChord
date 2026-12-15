@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.29",
-      "versionDate": "2026-12-15T14:21:38Z",
-      "versionDescription": "- 修復自動無損升級卡在「正在升級音質」與「切換無損版本」無法取得串流的問題：移除開啟抽屜時批次預探 10 筆 `/stream` 導致外掛 429 限流與空串流快取 5 分鐘的缺陷，改為 4.5 秒上限漸進式快速呈現搜尋結果、點擊時才按需取得 FLAC 串流並支援失敗回退重試，同時修正網路重檢避免打斷進行中的無損升級\n- 修正歌單頁「搜尋此清單」頂部導覽列標題與歌單統計資訊重疊的排版問題\n- 優化歌單搜尋互動：搜尋後點擊播放曲目自動退出搜尋並捲動定位＋短暫高亮該曲目於完整歌單中的實際位置\n- 歌單歌曲操作選單新增「調整歌曲位置」：自動退出搜尋、定位該曲目並開啟聚焦排序模式，支援直接上移／下移或拖曳調整後同步儲存",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.29-49.ipa",
-      "size": 34343086,
+      "version": "1.3.30",
+      "versionDate": "2026-12-15T15:37:17Z",
+      "versionDescription": "- 「來源」清單新增左滑刪除（紅色「刪除」＋垃圾桶圖示與震動回饋）：徹底移除自訂外掛並立即更新列表，內建來源不顯示刪除手勢；排序改為右上角「排序／完成」按鈕切換（編輯模式下 iOS 不允許左滑）\n- 徹底修復歌單搜尋時底欄漂浮：根容器忽略鍵盤安全區，且鍵盤升起時不再以鍵盤高度誤算底部安全區，TabBar 與 MiniPlayer 不再被頂起或卡在畫面中間\n- 修正歌單「搜尋此清單」捲動時內容滑進頂部返回鍵、標題與排序按鈕後方：搜尋期間導覽列顯示材質背景並改用柔邊\n- 歌單搜尋後點擊播放自動退出搜尋，等列表重排完成後再捲動定位至完整歌單中的實際位置；「調整歌曲位置」維持先退出搜尋、定位後進入排序模式\n- 「音訊管線」曲目資訊新增「無損狀態」列：歌曲未能升級無損而使用 YouTube AAC 時，顯示查詢的外掛名稱與具體原因（音質設定未開無損、無啟用來源、HTTP 403/429、外掛回傳空串流、曲庫無匹配等），僅記錄結果，不改動無損取流邏輯",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.30-50.ipa",
+      "size": 34394102,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.30",
+          "buildVersion": "50",
+          "date": "2026-12-15T15:37:17Z",
+          "localizedDescription": "- 「來源」清單新增左滑刪除（紅色「刪除」＋垃圾桶圖示與震動回饋）：徹底移除自訂外掛並立即更新列表，內建來源不顯示刪除手勢；排序改為右上角「排序／完成」按鈕切換（編輯模式下 iOS 不允許左滑）\n- 徹底修復歌單搜尋時底欄漂浮：根容器忽略鍵盤安全區，且鍵盤升起時不再以鍵盤高度誤算底部安全區，TabBar 與 MiniPlayer 不再被頂起或卡在畫面中間\n- 修正歌單「搜尋此清單」捲動時內容滑進頂部返回鍵、標題與排序按鈕後方：搜尋期間導覽列顯示材質背景並改用柔邊\n- 歌單搜尋後點擊播放自動退出搜尋，等列表重排完成後再捲動定位至完整歌單中的實際位置；「調整歌曲位置」維持先退出搜尋、定位後進入排序模式\n- 「音訊管線」曲目資訊新增「無損狀態」列：歌曲未能升級無損而使用 YouTube AAC 時，顯示查詢的外掛名稱與具體原因（音質設定未開無損、無啟用來源、HTTP 403/429、外掛回傳空串流、曲庫無匹配等），僅記錄結果，不改動無損取流邏輯",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.30-50.ipa",
+          "size": 34394102,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.29",
           "buildVersion": "49",
