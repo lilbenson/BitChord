@@ -614,10 +614,14 @@ private struct BottomGlyph: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 21, weight: .medium))
-                .foregroundStyle(.white.opacity(highlighted ? 1 : 0.75))
+                .font(.system(size: 20, weight: highlighted ? .semibold : .medium))
+                .foregroundStyle(highlighted ? Color.black.opacity(0.88) : Color.white.opacity(0.75))
                 .frame(width: 44, height: 44)
-                .background(Circle().fill(Color.white.opacity(highlighted ? 0.2 : 0)))
+                .background(
+                    Circle()
+                        .fill(highlighted ? Color.white.opacity(0.92) : Color.clear)
+                        .shadow(color: Color.black.opacity(highlighted ? 0.18 : 0), radius: 3, y: 1)
+                )
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -634,15 +638,21 @@ private struct Pill<Content: View>: View {
 
     var body: some View {
         HStack(spacing: 0) { content }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 3)
             .frame(height: 44)
-            .background(Capsule().fill(Color.white.opacity(0.12)))
+            .background(Capsule().fill(Color.white.opacity(0.14)))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
             .clipShape(Capsule())
     }
 }
 
 private struct PillDivider: View {
     var body: some View {
-        Rectangle().fill(Color.white.opacity(0.2)).frame(width: 1, height: 44)
+        Rectangle()
+            .fill(Color.white.opacity(0.18))
+            .frame(width: 1, height: 20)
+            .padding(.horizontal, 2)
     }
 }
 
@@ -658,16 +668,20 @@ private struct PillSegment: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: symbol)
-                    .font(.system(size: 19, weight: .medium))
+                    .font(.system(size: 18, weight: highlighted ? .semibold : .medium))
                     .contentTransition(.symbolEffect(.replace))
                 if let trailing {
                     Text(trailing).font(.footnote.weight(.bold))
                 }
             }
-            .foregroundStyle(.white.opacity(highlighted ? 1 : 0.75))
-            .frame(width: width, height: 44)
-            .background(Color.white.opacity(highlighted ? 0.14 : 0))
-            .contentShape(Rectangle())
+            .foregroundStyle(highlighted ? Color.black.opacity(0.88) : Color.white.opacity(0.62))
+            .frame(width: width, height: 38)
+            .background(
+                Capsule()
+                    .fill(highlighted ? Color.white.opacity(0.95) : Color.clear)
+                    .shadow(color: Color.black.opacity(highlighted ? 0.18 : 0), radius: 3, y: 1)
+            )
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
