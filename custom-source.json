@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.30",
-      "versionDate": "2026-12-15T15:37:17Z",
-      "versionDescription": "- 「來源」清單新增左滑刪除（紅色「刪除」＋垃圾桶圖示與震動回饋）：徹底移除自訂外掛並立即更新列表，內建來源不顯示刪除手勢；排序改為右上角「排序／完成」按鈕切換（編輯模式下 iOS 不允許左滑）\n- 徹底修復歌單搜尋時底欄漂浮：根容器忽略鍵盤安全區，且鍵盤升起時不再以鍵盤高度誤算底部安全區，TabBar 與 MiniPlayer 不再被頂起或卡在畫面中間\n- 修正歌單「搜尋此清單」捲動時內容滑進頂部返回鍵、標題與排序按鈕後方：搜尋期間導覽列顯示材質背景並改用柔邊\n- 歌單搜尋後點擊播放自動退出搜尋，等列表重排完成後再捲動定位至完整歌單中的實際位置；「調整歌曲位置」維持先退出搜尋、定位後進入排序模式\n- 「音訊管線」曲目資訊新增「無損狀態」列：歌曲未能升級無損而使用 YouTube AAC 時，顯示查詢的外掛名稱與具體原因（音質設定未開無損、無啟用來源、HTTP 403/429、外掛回傳空串流、曲庫無匹配等），僅記錄結果，不改動無損取流邏輯",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.30-50.ipa",
-      "size": 34394102,
+      "version": "1.3.31",
+      "versionDate": "2026-12-15T17:59:58Z",
+      "versionDescription": "- 新增無損外掛本機快取（以標準化歌名＋歌手＋時長為 Key，成功匹配快取於記憶體與本機，曲庫無匹配負向快取 24 小時）、In-Flight 請求去重，並關閉佇列背景預載無損（僅對目前播放曲目查詢無損），大幅節省外部外掛 API 額度\n- 歌單與歷史播放清單右側新增大感應區快速捲動輪軸（34pt 觸控熱區、內縮螢幕右緣 5pt 避開系統手勢、加粗視覺指示條與拖曳曲目提示，附帶輕微觸覺回饋）\n- 優化直向播放頁排版：縮小專輯封面左右邊距至 20pt 並收斂頂部留白讓封面更飽滿，並將專輯資訊、單行歌詞＋進度條與播放控制列整體下移並保持等距\n- 放大橫向播放頁左側專輯封面尺寸上限與垂直佔比，減少上下留白並維持左右對稱",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.31-51.ipa",
+      "size": 34454618,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.31",
+          "buildVersion": "51",
+          "date": "2026-12-15T17:59:58Z",
+          "localizedDescription": "- 新增無損外掛本機快取（以標準化歌名＋歌手＋時長為 Key，成功匹配快取於記憶體與本機，曲庫無匹配負向快取 24 小時）、In-Flight 請求去重，並關閉佇列背景預載無損（僅對目前播放曲目查詢無損），大幅節省外部外掛 API 額度\n- 歌單與歷史播放清單右側新增大感應區快速捲動輪軸（34pt 觸控熱區、內縮螢幕右緣 5pt 避開系統手勢、加粗視覺指示條與拖曳曲目提示，附帶輕微觸覺回饋）\n- 優化直向播放頁排版：縮小專輯封面左右邊距至 20pt 並收斂頂部留白讓封面更飽滿，並將專輯資訊、單行歌詞＋進度條與播放控制列整體下移並保持等距\n- 放大橫向播放頁左側專輯封面尺寸上限與垂直佔比，減少上下留白並維持左右對稱",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.31-51.ipa",
+          "size": 34454618,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.30",
           "buildVersion": "50",
