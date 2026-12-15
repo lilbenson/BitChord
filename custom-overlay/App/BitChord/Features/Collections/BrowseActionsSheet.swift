@@ -21,6 +21,7 @@ struct BrowseActionsSheet: View {
     @State private var renaming = false
     @State private var editing = false
     @State private var addingSongs = false
+    @State private var showingCoverPicker = false
     @State private var confirmingDelete = false
     @State private var confirmingDeleteDownload = false
 
@@ -72,13 +73,26 @@ struct BrowseActionsSheet: View {
         .sheet(isPresented: $addingSongs) {
             AddSongsSheet(item: item, ownedPlaylist: playlist,
                           suggested: store.page(item.browseId)?.suggestedSongs ?? [],
-                          existingVideoIds: Set(songs.map(\.videoId)))
+                          existingVideoIds: Set(songs.map(\.videoId)),
+                          seedSongs: songs)
                 .task {
                     if store.page(item.browseId)?.songs.value == nil {
                         await store.openPage(item.browseId, seed: item, type: .playlist)
                     }
                 }
         }
+        .playlistCoverPicker(
+            playlistId: item.browseId,
+            isPresented: $showingCoverPicker,
+            onSaved: {
+                let message = LanguageBundle.isTraditionalChinese ? "已更新歌單封面" : "Playlist cover updated"
+                player.notice = QueueNotice(message: message, symbol: "photo")
+            },
+            onRemoved: {
+                let message = LanguageBundle.isTraditionalChinese ? "已恢復預設封面" : "Default cover restored"
+                player.notice = QueueNotice(message: message, symbol: "arrow.uturn.backward")
+            }
+        )
         .onDisappear { store.pageMenuContext = nil }
         .task(id: item.browseId) {
             await store.loadPlaylistsIfNeeded()
@@ -134,6 +148,15 @@ struct BrowseActionsSheet: View {
                     player.notice = QueueNotice(message: L10n.pinnedPlaylistLimit(AppSettings.maxPinnedPlaylists), symbol: AppSymbol.pin)
                 }
                 close()
+            }
+        }
+        if item.type == .playlist, CustomPlaylistCoverStore.canCustomize(browseId: item.browseId) {
+            SheetActionRow(
+                symbol: "photo.on.rectangle.angled",
+                label: LanguageBundle.isTraditionalChinese ? "變更封面圖片" : "Change cover image",
+                identifier: "browseActions.changeCover"
+            ) {
+                showingCoverPicker = true
             }
         }
         // Edit (rename, multi-select delete, drag reorder, add songs) is only for playlists
@@ -225,8 +248,13 @@ struct BrowseSheetHeader: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            ArtworkImage(item.thumbnailUrl, pixels: ArtworkSize.row, cornerRadius: item.type == .artist ? 26 : AppTheme.artCorner)
-                .artworkFrame(52, cornerRadius: item.type == .artist ? 26 : AppTheme.artCorner)
+            PlaylistCoverImage(
+                playlistId: item.type == .playlist ? item.browseId : nil,
+                fallback: item.thumbnailUrl,
+                pixels: ArtworkSize.row,
+                cornerRadius: item.type == .artist ? 26 : AppTheme.artCorner
+            )
+            .artworkFrame(52, cornerRadius: item.type == .artist ? 26 : AppTheme.artCorner)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
                     .font(CollectionsType.title)

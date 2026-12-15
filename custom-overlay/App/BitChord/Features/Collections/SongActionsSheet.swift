@@ -3,6 +3,7 @@ import Downloads
 import InnerTube
 import Playback
 import PlaybackPolicy
+import Sources
 import SwiftUI
 import Theming
 
@@ -23,6 +24,8 @@ struct SongActionsSheet: View {
     @Environment(PlayerController.self) private var player
     @Environment(\.dismiss) private var dismiss
     @State private var pickingSleepTimer = false
+    @State private var pickingLosslessVersion = false
+    @State private var manualMappingRevision = 0
     @State private var confirmCellularLossless = false
     @State private var links: Song?
     @State private var resolvingLinks = false
@@ -72,6 +75,14 @@ struct SongActionsSheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.songActions")
         .inAppLayoutDirection()
+        .sheet(isPresented: $pickingLosslessVersion) {
+            LosslessVersionPickerSheet(
+                song: song,
+                isCurrentSong: player.currentSong?.videoId == song.videoId
+            ) {
+                manualMappingRevision += 1
+            }
+        }
         .alert(
             LanguageBundle.isTraditionalChinese ? "升級此歌曲為無損音質？" : "Upgrade this song to Lossless?",
             isPresented: $confirmCellularLossless
@@ -226,12 +237,17 @@ struct SongActionsSheet: View {
             && hasYouTubeOriginal
             && (isLosslessNow || (!showsSingleTrackLossless && menuQuality == .revertToOriginal))
         let showsFallbackUpgrade: Bool = !showsRevert && !showsSingleTrackLossless && (menuQuality != nil)
+        let canPickLosslessVersion: Bool = !isOffline
+            && !song.isVideo
+            && !player.isInParty
+            && hasYouTubeOriginal
+            && hasLosslessAddons
 
         // Offered from the player outside a party (every member plays the same cut). Android showed
         // it only once the other cut was known to exist; the iOS player looks for it when asked and
         // says so if there is none.
         let offersVersion: Bool = fromPlayer && !player.isInParty && !isOffline
-        if showsRevert || showsSingleTrackLossless || showsFallbackUpgrade || offersVersion {
+        if showsRevert || showsSingleTrackLossless || showsFallbackUpgrade || canPickLosslessVersion || offersVersion {
             if showsRevert {
                 SheetActionRow(symbol: "arrow.uturn.backward", label: L10n.revertToOriginal, accent: palette.accentColor) {
                     player.revertToOriginal()
@@ -240,7 +256,7 @@ struct SongActionsSheet: View {
             } else if showsSingleTrackLossless {
                 let upgradeLabel: String = LanguageBundle.isTraditionalChinese ? "升級為無損音質" : "Upgrade to Lossless"
                 SheetActionRow(symbol: "hifispeaker", label: upgradeLabel, accent: palette.accentColor, enabled: !isUpgradingNow) {
-                    if model.network.status.isMetered == true {
+                    if model.network.refreshStatus().isMetered == true {
                         confirmCellularLossless = true
                     } else {
                         player.upgradeCurrentTrackToLossless()
@@ -251,6 +267,21 @@ struct SongActionsSheet: View {
                 SheetActionRow(symbol: "sparkles", label: L10n.upgradeQuality, accent: palette.accentColor, enabled: enabled) {
                     player.upgradeQuality()
                     close()
+                }
+            }
+            if canPickLosslessVersion {
+                let isTC: Bool = LanguageBundle.isTraditionalChinese
+                let hasManual: Bool = manualMappingRevision >= 0 && ManualLosslessMappingStore.shared.hasMapping(for: song.videoId)
+                let pickLabel: String = isTC ? "切換無損版本" : "Switch lossless version"
+                let pickValue: String? = hasManual ? (isTC ? "已指定" : "Pinned") : nil
+                SheetActionRow(
+                    symbol: "waveform.and.magnifyingglass",
+                    label: pickLabel,
+                    value: pickValue,
+                    accent: palette.accentColor,
+                    identifier: "songActions.switchLossless"
+                ) {
+                    pickingLosslessVersion = true
                 }
             }
             if offersVersion {

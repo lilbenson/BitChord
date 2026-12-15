@@ -445,6 +445,23 @@ final class PlaybackSourceFactory {
         upgradeSlotOrigins[key] = origin
     }
 
+    /// Discards cached substitute and upgrade renditions for `videoId` other than `keepingTag`
+    /// (and never drops whichever cache entry is currently playing) when saving or clearing a
+    /// manual lossless version mapping so future plays load the newly selected version.
+    func discardUpgradeRenditions(for videoId: String, keepingTag: String? = nil) async {
+        guard let cache else { return }
+        let activeKey: String? = playingKeys.key(for: videoId)
+        let entries = await cache.renditions(ofTrack: videoId)
+        for entry in entries {
+            let key: AudioCacheKey = entry.key
+            guard key.isSubstitute || Self.isUpgradeCopy(key) else { continue }
+            if let keepingTag, key.rendition == keepingTag { continue }
+            if let activeKey, key.rawValue == activeKey { continue }
+            await cache.discardRendition(key)
+            upgradeSlotOrigins[key] = nil
+        }
+    }
+
     /// The upgrade slot this session filled from `stream`, if any: where a shelved copy's bytes
     /// already are, so proving it again reads them instead of fetching them into the other slot.
     func upgradeSlot(holding stream: ResolvedStream, for song: Song) -> AudioCacheKey? {

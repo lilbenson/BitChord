@@ -190,6 +190,9 @@ final class QualityUpgradeController {
     @ObservationIgnored private var candidate: ResolvedStream?
     /// The ceiling ``follow(_:)`` last saw.
     @ObservationIgnored private var ceilingInForce: AudioQuality?
+    /// Weak reference to the live quality ceiling so playback transport commands can trigger an
+    /// immediate active network path refresh (Play / Resume / Previous / Next / Replay).
+    @ObservationIgnored private weak var ceiling: PlaybackQualityCeiling?
     /// Reads the ceiling again at every change of connection.
     @ObservationIgnored private var connectionWatch: Task<Void, Never>?
     /// The least of the track left for a swap to go ahead; see ``roomToSwap(length:)``.
@@ -197,6 +200,8 @@ final class QualityUpgradeController {
     @ObservationIgnored private let proofClock: ProofClock
     /// The monotonic clock the manual throttle counts in.
     @ObservationIgnored private let nowMs: () -> Int64
+    /// Monotonic suffix for manual lossless version swaps so each pick opens under a fresh cache key.
+    @ObservationIgnored private var manualSwapCounter = 0
 
     /// How long a proof may take before the upgrade is let go (Android `UPGRADE_AUDITION_MS`),
     /// unless its copy is still arriving faster than it plays (see ``proof(of:stream:tag:against:)``).
@@ -316,6 +321,124 @@ final class QualityUpgradeController {
             singleTrackLosslessOverrideID = nil
         }
         singleTrackOverride.clear()
+    }
+
+    func didRevertToOriginal(_ song: Song) {
+        ManualLosslessMappingStore.shared.clearActive(videoId: song.videoId)
+        forget(song)
+    }
+
+    /// Saves a permanent manual lossless mapping for `song` and, if `song` is currently loaded,
+    /// seamlessly switches to `stream` at the current playback position without restarting from 0.
+    func applyManualLosslessStream(_ stream: ResolvedStream, for song: Song, selected: LosslessCandidate) {
+        let previousFormat: StreamFormat? = player?.currentStream?.format
+        if jobVideoId == song.videoId {
+            job?.cancel()
+            job = nil
+            jobVideoId = nil
+            candidate = nil
+        }
+        OriginalVersion.shared.unpin(song.videoId)
+        upgrade.forget(song.videoId)
+        upgrade.force(song.videoId, stream: stream)
+
+        let formatLabel: String = LosslessCandidate.formatSpecLabel(from: stream.format)
+        let mapping = ManualLosslessMapping(
+            videoId: song.videoId,
+            sourceConfigId: selected.sourceConfigId,
+            sourceDisplayName: selected.sourceDisplayName,
+            trackId: selected.trackId,
+            title: selected.title,
+            artist: selected.artist,
+            albumName: selected.albumName,
+            durationText: selected.durationText,
+            formatLabel: formatLabel
+        )
+        ManualLosslessMappingStore.shared.set(mapping)
+        nerdStats.onLosslessRaceEnd(song.videoId)
+
+        guard let player else { return }
+        player.sources.streamChoice.allowSubstitutes(for: song.videoId)
+        player.sources.streamChoice.forget(song.videoId)
+        player.sources.invalidateReadAhead()
+
+        let sources = player.sources
+        let videoId: String = song.videoId
+        let isCurrent: Bool = player.currentSong?.videoId == videoId
+        guard isCurrent else {
+            Task {
+                await sources.discardUpgradeRenditions(for: videoId, keepingTag: nil)
+            }
+            return
+        }
+
+        activateSingleTrackLossless(for: videoId)
+        ManualLosslessMappingStore.shared.recordActive(
+            videoId: videoId,
+            sourceConfigId: selected.sourceConfigId,
+            trackId: selected.trackId
+        )
+        manualSwapCounter += 1
+        let tag: String = "hifi-m\(manualSwapCounter)"
+        status = QualityUpgradeStatus(videoId: videoId, phase: .swapping(stream.format))
+        player.reopenCurrent(onRendition: tag, stream: stream)
+        let expectedItemID: String = sources.engineItemID(for: song)
+        let newFormat: StreamFormat = stream.format
+        jobVideoId = videoId
+        job = Task { @MainActor [weak self] in
+            let deadline: ContinuousClock.Instant = ContinuousClock.now + .seconds(15)
+            while ContinuousClock.now < deadline, !Task.isCancelled {
+                guard let self, let currentPlayer = self.player, currentPlayer.currentSong?.videoId == videoId else { return }
+                if currentPlayer.engine.currentItem?.id == expectedItemID {
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(120))
+            }
+            guard !Task.isCancelled, let self else { return }
+            if self.jobVideoId == videoId {
+                self.jobVideoId = nil
+                self.job = nil
+            }
+            if self.player?.currentSong?.videoId == videoId, self.status?.videoId == videoId {
+                self.status = QualityUpgradeStatus(videoId: videoId, phase: .upgraded(from: previousFormat, to: newFormat))
+            }
+            await sources.discardUpgradeRenditions(for: videoId, keepingTag: tag)
+        }
+    }
+
+    /// Removes the permanent manual lossless mapping for `song`, discards cached override copies,
+    /// and re-resolves via automatic matching at the current playback position if `song` is active.
+    func restoreAutomaticLossless(for song: Song) {
+        let videoId: String = song.videoId
+        ManualLosslessMappingStore.shared.remove(for: videoId)
+        ManualLosslessMappingStore.shared.clearActive(videoId: videoId)
+        OriginalVersion.shared.unpin(videoId)
+        forget(song)
+
+        guard let player else { return }
+        player.sources.streamChoice.allowSubstitutes(for: videoId)
+        player.sources.streamChoice.forget(videoId)
+        player.sources.invalidateReadAhead()
+
+        let sources = player.sources
+        let isCurrent: Bool = player.currentSong?.videoId == videoId
+        guard isCurrent else {
+            Task {
+                await sources.discardUpgradeRenditions(for: videoId, keepingTag: nil)
+            }
+            return
+        }
+
+        if status?.videoId == videoId { status = nil }
+        _ = refreshNetworkNow(reason: "restore-auto")
+        manualSwapCounter += 1
+        let tag: String = "auto-\(manualSwapCounter)"
+        player.reopenCurrent(onRendition: tag, stream: nil)
+        Task { @MainActor [weak self] in
+            await sources.discardUpgradeRenditions(for: videoId, keepingTag: nil)
+            guard let self, self.player?.currentSong?.videoId == videoId else { return }
+            self.recheckNetworkAndUpgradeIfEligible(reason: "restore-auto", isReplay: true)
+        }
     }
 
     /// A new track (or a repeat) started: the previous one's search is abandoned, any ephemeral
@@ -495,6 +618,7 @@ final class QualityUpgradeController {
     /// Follows the ceiling in force (Settings, or the connection it is read on) and lets go of what a
     /// lowered one no longer pays for (Android's settings observer calling `onCeilingLowered`).
     func follow(_ ceiling: PlaybackQualityCeiling) {
+        self.ceiling = ceiling
         // The connection through its provider's own updates: observing `effectiveQuality` sees a
         // change of network only when the provider is itself observable.
         connectionWatch?.cancel()
@@ -519,6 +643,51 @@ final class QualityUpgradeController {
         ceilingRead(quality)
     }
 
+    /// Actively refreshes the live network path before starting or skipping playback so stream
+    /// resolution and read-ahead immediately observe the latest Wi-Fi / Cellular state.
+    @discardableResult
+    func refreshNetworkNow(reason: String = "transport") -> NetworkStatus? {
+        guard let ceiling else { return nil }
+        let netStatus: NetworkStatus = ceiling.refreshNetwork()
+        let effective: AudioQuality = ceiling.effectiveQuality
+        ceilingRead(effective)
+        TrackLog.d("PlaybackPolicy", "active network refresh (\(reason)): \(netStatus.interface?.rawValue ?? "offline"), ceiling=\(effective)",
+                   about: player?.currentSong?.videoId)
+        return netStatus
+    }
+
+    /// Actively re-checks the live network path on Play / Resume / Previous / Next / Replay.
+    /// - Confirmed Wi-Fi (or wired) with Wi-Fi quality set to Lossless: immediately starts a
+    ///   background lossless upgrade if the current track is already loaded and not yet lossless.
+    /// - Confirmed Cellular (metered): strictly maintains the cellular quality setting without
+    ///   auto-upgrading (manual single-track lossless overrides remain respected for that track).
+    func recheckNetworkAndUpgradeIfEligible(reason: String, isReplay: Bool = false) {
+        guard let ceiling else { return }
+        let previousQuality: AudioQuality? = ceilingInForce
+        let netStatus: NetworkStatus = ceiling.refreshNetwork()
+        let currentQuality: AudioQuality = ceiling.effectiveQuality
+        let qualityChanged: Bool = previousQuality != nil && previousQuality != currentQuality
+        ceilingRead(currentQuality)
+
+        guard netStatus.interface == .wifi || netStatus.interface == .wired else {
+            return
+        }
+        guard currentQuality == .lossless else { return }
+        guard let player, let song = player.currentSong else { return }
+        if isReplay {
+            upgrade.onPlaybackStarted(song.videoId, rendition: nil)
+            if status?.videoId == song.videoId, status?.phase == .unavailable {
+                status = nil
+            }
+        }
+        // Avoid repeatedly hitting addons on pause/resume for a track already confirmed unavailable
+        // during this same play unless the network quality just changed or the user replayed it.
+        if !isReplay, !qualityChanged, status?.videoId == song.videoId, status?.phase == .unavailable {
+            return
+        }
+        attemptImmediateWiFiUpgrade(reason: reason, requireLoadedStream: true)
+    }
+
     /// Acts on a reading of the ceiling whenever available source tiers drop (Wi-Fi -> Cellular)
     /// or rise (Cellular -> Wi-Fi / user raises ceiling to Lossless).
     private func ceilingRead(_ quality: AudioQuality) {
@@ -526,11 +695,13 @@ final class QualityUpgradeController {
         guard let previous = ceilingInForce else { return }
         let lowered: Bool = SourceKind.allCases.contains { previous.permits($0) && !quality.permits($0) }
         if lowered {
+            player?.sources.invalidateReadAhead()
             ceilingLowered(to: quality)
             return
         }
         let raised: Bool = SourceKind.allCases.contains { !previous.permits($0) && quality.permits($0) }
         if raised {
+            player?.sources.invalidateReadAhead()
             ceilingRaised(to: quality)
         }
     }
@@ -539,8 +710,12 @@ final class QualityUpgradeController {
     /// non-lossless track is currently playing and eligible, immediately kick off a background
     /// lossless upgrade and seamless hot-swap without waiting for the next track.
     private func ceilingRaised(to quality: AudioQuality) {
-        guard quality == .lossless,
-              let player,
+        guard quality == .lossless else { return }
+        attemptImmediateWiFiUpgrade(reason: "ceiling-raised", requireLoadedStream: false)
+    }
+
+    private func attemptImmediateWiFiUpgrade(reason: String, requireLoadedStream: Bool) {
+        guard let player,
               let song = player.currentSong,
               !song.isVideo,
               song.localUri == nil,
@@ -552,11 +727,16 @@ final class QualityUpgradeController {
               !PlayerQuality.isCurrentlyLossless(player: player),
               jobVideoId != song.videoId else { return }
 
+        if requireLoadedStream {
+            let hasLoadedStream: Bool = player.currentStream != nil || player.sources.playingFromCache(for: song.videoId)
+            guard hasLoadedStream else { return }
+        }
         guard roomToSwap(length: player.engine.duration) else { return }
-        TrackLog.d("PlaybackPolicy", "quality ceiling raised to \(quality) (e.g. Cellular -> Wi-Fi); auto-upgrading '\(song.title)'", about: song.videoId)
-        let playing = player.currentStream?.format
+        let playing: StreamFormat? = player.currentStream?.format
+        let servedBy: String? = player.currentStream?.sourceConfigId
         let target = QualityUpgrade.Target(song: song)
-        guard upgrade.settledForLess(song.videoId, target: target, playing: playing, servedBy: player.currentStream?.sourceConfigId) else { return }
+        guard upgrade.settledForLess(song.videoId, target: target, playing: playing, servedBy: servedBy) else { return }
+        TrackLog.d("PlaybackPolicy", "Wi-Fi lossless check (\(reason)): auto-upgrading '\(song.title)'", about: song.videoId)
         start(for: song, playing: playing, generation: generation(for: song), adoptCached: false, afresh: false)
     }
 

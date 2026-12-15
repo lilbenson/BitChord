@@ -4,6 +4,7 @@ import InnerTube
 import PlaybackQueue
 import SwiftUI
 import Theming
+import UIKit
 
 /// An album or playlist page (ports ui/screens/DetailScreen.kt's release half, placed the way
 /// MainActivity.kt places it).
@@ -44,9 +45,12 @@ struct AlbumPlaylistScreen: View {
 
     private var type: BrowseType { BrowseType.of(browseId: browseId, fallback: seed?.type ?? .playlist) }
 
+    private var isPlaylist: Bool { type == .playlist }
+
     var body: some View {
         let page = page
-        ArtworkPaletteReader(artwork: page.thumbnailUrl) { palette in
+        let paletteArtwork: String? = (isPlaylist ? CustomPlaylistCoverStore.shared.artworkURLString(for: browseId) : nil) ?? page.thumbnailUrl
+        ArtworkPaletteReader(artwork: paletteArtwork) { palette in
             GeometryReader { proxy in
                 content(page: page, palette: palette, size: proxy.size, topInset: proxy.safeAreaInsets.top,
                         bottomInset: proxy.safeAreaInsets.bottom)
@@ -258,14 +262,24 @@ struct AlbumPlaylistScreen: View {
 
     private func landscapeArtwork(page: DetailPage, palette: ArtworkPalette, side: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let customCover: UIImage? = page.type == .playlist ? CustomPlaylistCoverStore.shared.image(for: browseId) : nil
         return ZStack {
-            ArtworkImage(page.thumbnailUrl, pixels: ArtworkSize.header, cornerRadius: 14)
-                .frame(width: side, height: side)
-                .background(palette.elevatedColor)
-            if let canvas {
-                PlayerCanvasView(canvas: canvas, isPlaying: true)
+            if let customCover {
+                Image(uiImage: customCover)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
                     .frame(width: side, height: side)
-                    .accessibilityIdentifier("detail.canvas")
+                    .clipped()
+                    .background(palette.elevatedColor)
+            } else {
+                ArtworkImage(page.thumbnailUrl, pixels: ArtworkSize.header, cornerRadius: 14)
+                    .frame(width: side, height: side)
+                    .background(palette.elevatedColor)
+                if let canvas {
+                    PlayerCanvasView(canvas: canvas, isPlaying: true)
+                        .frame(width: side, height: side)
+                        .accessibilityIdentifier("detail.canvas")
+                }
             }
         }
         .frame(width: side, height: side)
@@ -280,9 +294,12 @@ struct AlbumPlaylistScreen: View {
         // A browse card's subtitle sometimes omits the artist; the tracks know who it is.
         let credit = lines.credit.isEmpty ? (songs.first?.artist ?? "") : lines.credit
         let artist = songs.first
+        let customCover: UIImage? = page.type == .playlist ? CustomPlaylistCoverStore.shared.image(for: browseId) : nil
         return ZStack(alignment: .bottom) {
             DetailArtworkHeaderBackground(artwork: page.thumbnailUrl, palette: palette, artHeight: artHeight,
-                                          reduceBlur: settings.reduceDynamicBlur, canvas: canvas)
+                                          reduceBlur: settings.reduceDynamicBlur,
+                                          canvas: customCover == nil ? canvas : nil,
+                                          customImage: customCover)
             VStack(spacing: 0) {
                 Text(page.title)
                     .font(CollectionsType.headline)

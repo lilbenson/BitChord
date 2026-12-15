@@ -11,6 +11,7 @@
 
 import BitChordCore
 import InnerTube
+import Sources
 import SwiftUI
 
 struct PlaylistReorderSheet: View {
@@ -25,6 +26,7 @@ struct PlaylistReorderSheet: View {
     @State private var name = ""
     @State private var nameLoaded = false
     @State private var showingAddSongs = false
+    @State private var showingCoverPicker = false
     @State private var deleting = false
     @State private var committing = false
 
@@ -72,8 +74,21 @@ struct PlaylistReorderSheet: View {
         .sheet(isPresented: $showingAddSongs) {
             AddSongsSheet(item: item, ownedPlaylist: ownedPlaylist,
                           suggested: page?.suggestedSongs ?? [],
-                          existingVideoIds: Set(rows.map(\.song.videoId)))
+                          existingVideoIds: Set(rows.map(\.song.videoId)),
+                          seedSongs: rows.map(\.song))
         }
+        .playlistCoverPicker(
+            playlistId: item.browseId,
+            isPresented: $showingCoverPicker,
+            onSaved: {
+                let message = LanguageBundle.isTraditionalChinese ? "已更新歌單封面" : "Playlist cover updated"
+                store.notify(message, "photo")
+            },
+            onRemoved: {
+                let message = LanguageBundle.isTraditionalChinese ? "已恢復預設封面" : "Default cover restored"
+                store.notify(message, "arrow.uturn.backward")
+            }
+        )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.playlistEdit")
         .inAppLayoutDirection()
@@ -126,9 +141,46 @@ struct PlaylistReorderSheet: View {
     }
 
     private var header: some View {
-        VStack(spacing: 8) {
-            ArtworkImage(page?.thumbnailUrl ?? item.thumbnailUrl, pixels: ArtworkSize.card, cornerRadius: AppTheme.artCorner)
-                .artworkFrame(72, cornerRadius: AppTheme.artCorner)
+        let canEditCover: Bool = CustomPlaylistCoverStore.canCustomize(browseId: item.browseId)
+        return VStack(spacing: 8) {
+            if canEditCover {
+                Button {
+                    Haptics.shared.play(.tap)
+                    showingCoverPicker = true
+                } label: {
+                    ZStack(alignment: .bottomTrailing) {
+                        PlaylistCoverImage(
+                            playlistId: item.browseId,
+                            fallback: page?.thumbnailUrl ?? item.thumbnailUrl,
+                            pixels: ArtworkSize.card,
+                            cornerRadius: AppTheme.artCorner
+                        )
+                        .artworkFrame(84, cornerRadius: AppTheme.artCorner)
+                        Image(systemName: "camera.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(Color.black.opacity(0.68)))
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.75))
+                            .offset(x: 4, y: 4)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("playlistEdit.changeCoverArtwork")
+                Button {
+                    Haptics.shared.play(.tap)
+                    showingCoverPicker = true
+                } label: {
+                    Text(LanguageBundle.isTraditionalChinese ? "變更封面圖片" : "Change cover image")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("playlistEdit.changeCover")
+            } else {
+                ArtworkImage(page?.thumbnailUrl ?? item.thumbnailUrl, pixels: ArtworkSize.card, cornerRadius: AppTheme.artCorner)
+                    .artworkFrame(72, cornerRadius: AppTheme.artCorner)
+            }
             if ownedPlaylist != nil {
                 TextField(item.title, text: $name)
                     .font(.title3.bold())
@@ -392,6 +444,7 @@ struct AddSongsSheet: View {
     let ownedPlaylist: UserPlaylist?
     let suggested: [Song]
     let existingVideoIds: Set<String>
+    var seedSongs: [Song] = []
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -403,84 +456,55 @@ struct AddSongsSheet: View {
     @State private var terms: [String] = []
     @State private var liveTask: Task<Void, Never>?
     @State private var liveCache: [String: [Song]] = [:]
+    @State private var recommendations: [Song] = []
+    @State private var loadingRecommendations = false
+    @State private var recommendationsLoaded = false
+    @State private var previousRecommendationIds: Set<String> = []
+    @State private var recommendationTask: Task<Void, Never>?
     @FocusState private var fieldFocused: Bool
 
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
-    private var shown: [Song] {
-        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return suggested.isEmpty ? (store.page(item.browseId)?.suggestedSongs ?? []) : suggested
-        }
-        return results
+    private var isTC: Bool { LanguageBundle.isTraditionalChinese }
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isShowingRecommendations: Bool { trimmedQuery.isEmpty }
+
+    private var availableSeeds: [Song] {
+        let pageSongs: [Song] = store.page(item.browseId)?.songs.value ?? []
+        return pageSongs.isEmpty ? seedSongs : pageSongs
     }
+
+    private var fallbackSuggested: [Song] {
+        suggested.isEmpty ? (store.page(item.browseId)?.suggestedSongs ?? []) : suggested
+    }
+
     private var knownExisting: Set<String> {
-        existingVideoIds.union((store.page(item.browseId)?.songs.value ?? []).map(\.videoId))
+        let pageSongs: [Song] = store.page(item.browseId)?.songs.value ?? []
+        var ids: Set<String> = existingVideoIds
+        for song in pageSongs { ids.insert(song.videoId) }
+        for song in seedSongs { ids.insert(song.videoId) }
+        return ids
+    }
+
+    private var displayedSongs: [Song] {
+        isShowingRecommendations ? recommendations : results
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(LanguageBundle.isTraditionalChinese ? "新增歌曲" : "Add songs")
-                    .font(.title3.bold())
-                Spacer()
-                Button(L10n.done) { dismiss() }
-                    .font(.body.weight(.semibold))
-                    .accessibilityIdentifier("playlistEdit.addSongs.done")
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 20)
-            .padding(.bottom, 12)
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                TextField(L10n.search, text: $query)
-                    .focused($fieldFocused)
-                    .submitLabel(.search)
-                    .onSubmit { fieldFocused = false; Task { await search() } }
-                    .accessibilityIdentifier("playlistEdit.addSongs.search")
-                if searching { ProgressView().controlSize(.small) }
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 44)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.07)))
-            .padding(.horizontal, 20)
-            .padding(.bottom, 8)
-            if shown.isEmpty && terms.isEmpty {
-                MessageState(message: query.isEmpty ? L10n.noTracksHere : L10n.searchEmpty)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .onTapGesture { fieldFocused = false }
-            } else {
-                List {
-                    ForEach(terms, id: \.self) { term in
-                        HStack(spacing: 12) {
-                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                            Text(term).lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture { query = term }
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 20))
-                    }
-                    ForEach(Array(shown.enumerated()), id: \.offset) { _, song in
-                        addRow(song)
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 20))
-                            .listRowSeparatorTint(.primary.opacity(0.08))
-                    }
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .scrollDismissesKeyboard(.immediately)
+            headerBar
+            searchBar
+            sheetContent
+        }
+        .onChange(of: query) { _, newValue in scheduleLiveSearch(newValue) }
+        .task(id: availableSeeds.count) {
+            if !recommendationsLoaded && !loadingRecommendations {
+                loadRecommendations(forceRefresh: false)
             }
         }
-        .simultaneousGesture(
-            SpatialTapGesture()
-                .onEnded { value in
-                    if value.location.y > 130 { fieldFocused = false }
-                }
-        )
-        .onChange(of: query) { _, newValue in scheduleLiveSearch(newValue) }
+        .onDisappear {
+            liveTask?.cancel()
+            recommendationTask?.cancel()
+        }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .accessibilityElement(children: .contain)
@@ -488,35 +512,332 @@ struct AddSongsSheet: View {
         .inAppLayoutDirection()
     }
 
+    private var headerBar: some View {
+        HStack {
+            Text(isTC ? "新增歌曲" : "Add songs")
+                .font(.title3.bold())
+            Spacer()
+            Button(L10n.done) { dismiss() }
+                .font(.body.weight(.semibold))
+                .accessibilityIdentifier("playlistEdit.addSongs.done")
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 20)
+        .padding(.bottom, 12)
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField(L10n.search, text: $query)
+                .focused($fieldFocused)
+                .submitLabel(.search)
+                .onSubmit {
+                    fieldFocused = false
+                    Task { await search() }
+                }
+                .accessibilityIdentifier("playlistEdit.addSongs.search")
+            if searching {
+                ProgressView().controlSize(.small)
+            } else if !query.isEmpty {
+                Button {
+                    query = ""
+                    terms = []
+                    results = []
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.clear)
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 44)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.07)))
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
+        if isShowingRecommendations {
+            recommendationsContent
+        } else if results.isEmpty && terms.isEmpty && !searching {
+            MessageState(message: L10n.searchEmpty)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture { fieldFocused = false }
+        } else {
+            List {
+                ForEach(terms, id: \.self) { term in
+                    HStack(spacing: 12) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        Text(term).lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        query = term
+                        fieldFocused = false
+                        Task { await search() }
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 20))
+                }
+                ForEach(Array(results.enumerated()), id: \.offset) { _, song in
+                    addRow(song)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 14))
+                        .listRowSeparatorTint(.primary.opacity(0.08))
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.immediately)
+        }
+    }
+
+    @ViewBuilder
+    private var recommendationsContent: some View {
+        let pageLoading: Bool = (store.page(item.browseId)?.songs.isLoading == true) && availableSeeds.isEmpty
+        if (loadingRecommendations || pageLoading) && recommendations.isEmpty {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text(isTC ? "正在依歌單風格尋找推薦…" : "Finding recommendations for this playlist…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture { fieldFocused = false }
+        } else if recommendations.isEmpty {
+            VStack(spacing: 0) {
+                if !availableSeeds.isEmpty {
+                    recommendationsHeader
+                }
+                MessageState(message: L10n.noTracksHere)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture { fieldFocused = false }
+            }
+        } else {
+            List {
+                recommendationsHeader
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 4, trailing: 20))
+                    .listRowSeparator(.hidden)
+                ForEach(recommendations, id: \.videoId) { song in
+                    addRow(song)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 14))
+                        .listRowSeparatorTint(.primary.opacity(0.08))
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.immediately)
+        }
+    }
+
+    private var recommendationsHeader: some View {
+        HStack(spacing: 8) {
+            Text(isTC ? "為此歌單推薦" : "Recommended for this playlist")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.primary)
+            Spacer()
+            Button {
+                Haptics.shared.play(.tap)
+                loadRecommendations(forceRefresh: true)
+            } label: {
+                HStack(spacing: 4) {
+                    if loadingRecommendations {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.caption.weight(.semibold))
+                    }
+                    Text(isTC ? "換一批" : "Refresh")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(Color.accentColor)
+                .padding(.vertical, 4)
+                .padding(.horizontal, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(loadingRecommendations || availableSeeds.isEmpty)
+            .accessibilityIdentifier("playlistEdit.addSongs.refresh")
+        }
+    }
+
     private func addRow(_ song: Song) -> some View {
-        let alreadyIn = knownExisting.contains(song.videoId) || addedVideoIds.contains(song.videoId)
-        let adding = addingVideoIds.contains(song.videoId)
+        let alreadyIn: Bool = knownExisting.contains(song.videoId) || addedVideoIds.contains(song.videoId)
+        let adding: Bool = addingVideoIds.contains(song.videoId)
         return HStack(spacing: 12) {
             ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: AppTheme.artCorner)
                 .artworkFrame(44, cornerRadius: 7)
             VStack(alignment: .leading, spacing: 2) {
                 ExplicitSongTitle(song: song, font: CollectionsType.title)
-                Text(song.artist)
-                    .font(CollectionsType.bodySmall)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(song.artist)
+                        .font(CollectionsType.bodySmall)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if let duration = song.durationText, !duration.isEmpty {
+                        Text("· \(duration)")
+                            .font(CollectionsType.bodySmall)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if adding {
-                ProgressView().controlSize(.small)
-            } else {
-                Image(systemName: alreadyIn ? "checkmark.circle.fill" : "plus.circle")
-                    .font(.title3)
-                    .foregroundStyle(alreadyIn ? Color.accentColor : Color.secondary)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if fieldFocused { fieldFocused = false }
+            }
+            // Dedicated trailing add button only (never whole-row tap) to prevent accidental adds.
+            Button {
+                guard !alreadyIn, !adding else { return }
+                Haptics.shared.play(.tap)
+                Task { await add(song) }
+            } label: {
+                ZStack {
+                    if adding {
+                        ProgressView().controlSize(.small)
+                    } else if alreadyIn {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    } else {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 22, weight: .regular))
+                            .foregroundStyle(Color.primary.opacity(0.82))
+                    }
+                }
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(alreadyIn || adding)
+            .accessibilityLabel(alreadyIn ? (isTC ? "已加入" : "Added") : (isTC ? "加入歌單" : "Add to playlist"))
+        }
+        .opacity(alreadyIn ? 0.65 : 1.0)
+    }
+
+    private func loadRecommendations(forceRefresh: Bool) {
+        recommendationTask?.cancel()
+        let seedsPool: [Song] = availableSeeds
+        let pageLoaded: Bool = store.page(item.browseId)?.songs.value != nil
+        let existingSnapshot: Set<String> = forceRefresh ? knownExisting.union(addedVideoIds) : knownExisting
+        let priorIds: Set<String> = forceRefresh ? previousRecommendationIds : []
+        let fallbackList: [Song] = fallbackSuggested
+
+        var eligible: [Song] = []
+        for song in seedsPool {
+            if !song.videoId.isEmpty, song.localUri == nil, SourceRegistry.parseTrackKey(song.videoId) == nil {
+                eligible.append(song)
             }
         }
-        .contentShape(Rectangle())
-        .opacity(alreadyIn ? 0.55 : 1)
-        .onTapGesture {
-            guard !alreadyIn, !adding else { return }
-            Task { await add(song) }
+        guard !eligible.isEmpty else {
+            let filtered: [Song] = Self.selectRecommendations(
+                batches: [],
+                fallback: fallbackList,
+                excluding: existingSnapshot,
+                deprioritizing: priorIds,
+                limit: 15
+            )
+            recommendations = filtered
+            loadingRecommendations = false
+            if pageLoaded || !filtered.isEmpty {
+                recommendationsLoaded = true
+            }
+            return
         }
-        .accessibilityAddTraits(.isButton)
+
+        let seedCount: Int = min(eligible.count, 5)
+        let chosenSeeds: [Song] = Array(eligible.shuffled().prefix(seedCount))
+        let repository = model.repository
+        loadingRecommendations = true
+
+        recommendationTask = Task {
+            let batches: [[Song]] = await withTaskGroup(of: [Song].self) { group in
+                for seed in chosenSeeds {
+                    let seedVideoId: String = seed.videoId
+                    group.addTask {
+                        let fetched: [Song]? = try? await repository.radio(videoId: seedVideoId)
+                        return fetched ?? []
+                    }
+                }
+                var collected: [[Song]] = []
+                for await list in group {
+                    if !list.isEmpty { collected.append(list) }
+                }
+                return collected
+            }
+            guard !Task.isCancelled else { return }
+            let picked: [Song] = Self.selectRecommendations(
+                batches: batches,
+                fallback: fallbackList,
+                excluding: existingSnapshot,
+                deprioritizing: priorIds,
+                limit: 15
+            )
+            recommendations = picked
+            previousRecommendationIds = Set(picked.map(\.videoId))
+            recommendationsLoaded = true
+            loadingRecommendations = false
+        }
+    }
+
+    private static func selectRecommendations(
+        batches: [[Song]],
+        fallback: [Song],
+        excluding: Set<String>,
+        deprioritizing: Set<String>,
+        limit: Int
+    ) -> [Song] {
+        var interleaved: [Song] = []
+        let shuffledBatches: [[Song]] = batches.map { $0.shuffled() }
+        var maxLen = 0
+        for batch in shuffledBatches {
+            if batch.count > maxLen { maxLen = batch.count }
+        }
+        if maxLen > 0 {
+            for idx in 0..<maxLen {
+                for batch in shuffledBatches {
+                    if idx < batch.count { interleaved.append(batch[idx]) }
+                }
+            }
+        }
+        interleaved.append(contentsOf: fallback)
+
+        var seenIds: Set<String> = excluding
+        var seenSignatures: Set<String> = []
+        var fresh: [Song] = []
+        var recycled: [Song] = []
+
+        for song in interleaved {
+            let vid: String = song.videoId
+            guard !vid.isEmpty, !seenIds.contains(vid) else { continue }
+            let sig: String = "\(song.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())|\(song.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+            guard !seenSignatures.contains(sig) else { continue }
+            seenIds.insert(vid)
+            seenSignatures.insert(sig)
+            if deprioritizing.contains(vid) {
+                recycled.append(song)
+            } else {
+                fresh.append(song)
+            }
+        }
+
+        if fresh.count >= limit {
+            return Array(fresh.prefix(limit))
+        }
+        let needed: Int = limit - fresh.count
+        return fresh + Array(recycled.prefix(needed))
     }
 
     /// Live recommendations as you type: debounced, stale requests cancelled, answers

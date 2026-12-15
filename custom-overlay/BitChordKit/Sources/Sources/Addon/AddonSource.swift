@@ -349,6 +349,22 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
         }
     }
 
+    /// Returns a human-readable quality hint (e.g. `Hi-Res FLAC`, `FLAC`, `Dolby Atmos`) derived
+    /// from the most recent search row for `trackId`, before `/stream` is probed.
+    func cachedQualityHint(for trackId: String) -> String? {
+        let track: AddonTrack? = rowsLock.withLock { rows[trackId] }
+        guard let track else { return nil }
+        let fallback: SourceQuality? = track.isDolbyAtmos
+            ? SourceQuality.immersive
+            : ModuleSource.sourceQuality("\(track.audioQuality) \(track.format)")
+        return LosslessCandidate.formatHintLabel(
+            audioQuality: track.audioQuality,
+            format: track.format,
+            isDolbyAtmos: track.isDolbyAtmos,
+            fallback: fallback
+        )
+    }
+
     /// Containers that name their own codec. `mp4` and `ogg` hold several things and say nothing.
     private static let selfDescribingContainers: Set<String> = ["flac", "wav", "mp3", "aiff"]
 

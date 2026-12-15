@@ -349,6 +349,10 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         guard target.title.nonBlank != nil, !target.isVideo else { return nil }
         let active = registry.activeForPlayback(request)
         guard let youtube = active.first(where: { $0.kind == .youtube }) else { return nil }
+        if let (source, manual) = await resolveManualMapping(for: target, active: active, request: request, provesFirstBytes: true) {
+            SourcesLog.d("manual lossless mapping: '\(target.title)' served by \(source.displayName) over YouTube at \(manual.format.summary)")
+            return manual
+        }
         let enriched = await enrichedTarget(target)
         guard let (source, stream) = try await bestAcross(Self.rankedAbove(youtube.configId, active), enriched, request.tier, provesFirstBytes: true) else {
             return nil
@@ -403,6 +407,10 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         guard target.title.nonBlank != nil, target.durationSec != nil, !target.isVideo else { return nil }
         let active = registry.activeForPlayback(request)
         guard let youtube = active.first(where: { $0.kind == .youtube }) else { return nil }
+        if let (source, manual) = await resolveManualMapping(for: target, active: active, request: request, provesFirstBytes: true) {
+            SourcesLog.d("manual lossless upgrade: '\(target.title)' served by \(source.displayName) at \(manual.format.summary)")
+            return manual
+        }
         let enriched = await enrichedTarget(target)
         let candidates = Self.rankedAbove(youtube.configId, active).filter { $0.configId != servedBy }
         guard let (source, chosen) = try await bestAcross(
@@ -451,6 +459,10 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         let youtubeId = active.first { $0.kind == .youtube }?.configId ?? ""
         let ranked = Self.rankedAbove(youtubeId, active)
         guard !ranked.isEmpty else { return nil }
+        if wantsLossless, let (source, manual) = await resolveManualMapping(for: target, active: active, request: request, provesFirstBytes: true) {
+            SourcesLog.d("manual lossless download: '\(target.title)' from \(source.displayName) at \(manual.format.summary)")
+            return manual
+        }
         let strictLength = target.durationSec != nil
         let bitExact = wantsLossless ? ranked.filter { $0.kind.canServeLossless } : []
         let elsewhere = ranked.filter { source in !bitExact.contains { $0 === source } }
@@ -510,6 +522,188 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     /// lets the cache and read-ahead decide how to treat a YouTube id before asking anyone.
     public func canSubstituteForYouTube(_ request: StreamRequest) -> Bool {
         (registry.activeForPlayback(request).firstIndex { $0.kind == .youtube } ?? 0) > 0
+    }
+
+    // MARK: Manual lossless version selection
+
+    /// Enabled non-YouTube sources capable of serving lossless / Hi-Res streams, in user rank order.
+    public func losslessCandidateSources() -> [MusicSource] {
+        registry.active().filter { $0.kind != .youtube && $0.kind.canServeLossless }
+    }
+
+    /// Searches all enabled lossless-capable sources for candidate recordings matching `query`.
+    /// Passing `target` lightly ranks each source's results on initial open without filtering out
+    /// alternate editions (Live / Acoustic / Remastered / Clean / Explicit).
+    public func searchLosslessCandidates(
+        query: String,
+        target: TrackMatcher.Target? = nil,
+        limit: Int = 10
+    ) async -> [LosslessCandidate] {
+        let trimmed: String = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, limit > 0 else { return [] }
+        let sources: [MusicSource] = losslessCandidateSources()
+        guard !sources.isEmpty else { return [] }
+        let perSourceLimit: Int = max(limit, 8)
+        let matcherTarget: TrackMatcher.Target? = target
+
+        let perSourceResults: [(Int, [LosslessCandidate])] = await withTaskGroup(of: (Int, [LosslessCandidate]).self) { group in
+            for (rank, source) in sources.enumerated() {
+                group.addTask {
+                    let candidates: [LosslessCandidate] = await self.fetchCandidates(
+                        from: source,
+                        query: trimmed,
+                        target: matcherTarget,
+                        limit: perSourceLimit
+                    )
+                    return (rank, candidates)
+                }
+            }
+            var collected: [(Int, [LosslessCandidate])] = []
+            for await pair in group {
+                collected.append(pair)
+            }
+            return collected.sorted { $0.0 < $1.0 }
+        }
+
+        var merged: [LosslessCandidate] = []
+        var maxCount = 0
+        for (_, list) in perSourceResults {
+            if list.count > maxCount { maxCount = list.count }
+        }
+        var seenGlobal: Set<String> = []
+        if maxCount > 0 {
+            for idx in 0..<maxCount {
+                for (_, list) in perSourceResults where idx < list.count {
+                    let item: LosslessCandidate = list[idx]
+                    if seenGlobal.insert(item.id).inserted {
+                        merged.append(item)
+                    }
+                    if merged.count >= limit { return merged }
+                }
+            }
+        }
+        return merged
+    }
+
+    private func fetchCandidates(
+        from source: MusicSource,
+        query: String,
+        target: TrackMatcher.Target?,
+        limit: Int
+    ) async -> [LosslessCandidate] {
+        let fetched: [Song]
+        do {
+            // Pass `target: nil` so addons always honor the user's exact typed keywords.
+            let answer: [Song]? = try await withTimeout(Self.candidateSearchTimeout) {
+                try await source.search(query, limit: limit, waitForAll: true, tier: .lossless, target: nil)
+            }
+            fetched = answer ?? []
+        } catch {
+            fetched = []
+        }
+        let orderedSongs: [Song]
+        if let target, !fetched.isEmpty {
+            let matched: [Song] = TrackMatcher.ranked(fetched, target)
+            var seenMatched: Set<String> = []
+            for song in matched { seenMatched.insert(song.videoId) }
+            var remainder: [Song] = []
+            for song in fetched where !seenMatched.contains(song.videoId) {
+                remainder.append(song)
+            }
+            orderedSongs = matched + remainder
+        } else {
+            orderedSongs = fetched
+        }
+        let configId: String = source.configId
+        let displayName: String = source.displayName
+        let addonSource: AddonSource? = source as? AddonSource
+        var built: [LosslessCandidate] = []
+        var seenIds: Set<String> = []
+        for song in orderedSongs {
+            let rawTrackId: String = SourceRegistry.parseTrackKey(song.videoId)?.trackId ?? song.videoId
+            guard !rawTrackId.isEmpty, seenIds.insert(rawTrackId).inserted else { continue }
+            let hint: String = addonSource?.cachedQualityHint(for: rawTrackId)
+                ?? LosslessCandidate.formatHintLabel(
+                    audioQuality: "",
+                    format: "",
+                    isDolbyAtmos: song.sourceQuality == .dolby,
+                    fallback: song.sourceQuality
+                )
+            let candidate = LosslessCandidate(
+                sourceConfigId: configId,
+                sourceDisplayName: displayName,
+                trackId: rawTrackId,
+                title: song.title,
+                artist: song.artist,
+                albumName: song.albumName,
+                thumbnailUrl: song.thumbnailUrl,
+                durationText: song.durationText,
+                durationSec: TrackMatcher.secondsOf(song.durationText),
+                isExplicit: song.isExplicit == true,
+                sourceQuality: song.sourceQuality,
+                qualityLabel: hint
+            )
+            built.append(candidate)
+        }
+        return built
+    }
+
+    /// Resolves a specific track `(configId, trackId)` on the lossless tier without automatic
+    /// duration filtering. Pass `videoId: nil` when only probing format metadata in the picker.
+    public func resolveSpecificTrack(configId: String, trackId: String, videoId: String? = nil) async -> ResolvedStream? {
+        guard !configId.isEmpty, !trackId.isEmpty else { return nil }
+        let source: MusicSource? = registry.instance(configId) ?? registry.active().first(where: { $0.configId == configId })
+        guard let source, source.kind != .youtube else { return nil }
+        let resolved: ResolvedStream?
+        do {
+            resolved = try await attempt(source, { try await source.stream(trackId: trackId, tier: .lossless) })
+        } catch {
+            resolved = nil
+        }
+        guard var stream = resolved else { return nil }
+        stream.sourceConfigId = configId
+        if let videoId, !videoId.isEmpty {
+            ManualLosslessMappingStore.shared.recordActive(videoId: videoId, sourceConfigId: configId, trackId: trackId)
+        }
+        return stream
+    }
+
+    /// Checks whether the listener pinned a specific lossless candidate for `target.videoId`.
+    /// Honored only when the request allows lossless (`request.tier == .lossless`) and the pinned
+    /// source is currently active in `active`.
+    private func resolveManualMapping(
+        for target: TrackMatcher.Target,
+        active: [MusicSource],
+        request: StreamRequest,
+        provesFirstBytes: Bool
+    ) async -> (MusicSource, ResolvedStream)? {
+        guard request.tier == .lossless,
+              let videoId = target.videoId?.nonBlank,
+              SourceRegistry.parseTrackKey(videoId) == nil,
+              let mapping = ManualLosslessMappingStore.shared.mapping(for: videoId),
+              let source = active.first(where: { $0.configId == mapping.sourceConfigId && $0.kind != .youtube })
+        else { return nil }
+        let fetched: ResolvedStream?
+        do {
+            fetched = try await attempt(source, { try await source.stream(trackId: mapping.trackId, tier: .lossless) })
+        } catch {
+            fetched = nil
+        }
+        guard var stream = fetched else {
+            SourcesLog.w("manual lossless mapping \(source.displayName)/\(mapping.trackId) returned no stream for '\(target.title)'; falling back")
+            return nil
+        }
+        stream.sourceConfigId = source.configId
+        if provesFirstBytes, !(await firstBytesArrive(stream, timeout: Self.upgradeFirstBytesTimeout)) {
+            SourcesLog.w("manual lossless mapping \(source.displayName)/\(mapping.trackId) failed reachability for '\(target.title)'; falling back")
+            return nil
+        }
+        ManualLosslessMappingStore.shared.recordActive(videoId: videoId, sourceConfigId: source.configId, trackId: mapping.trackId)
+        let spec: String = LosslessCandidate.formatSpecLabel(from: stream.format)
+        if !spec.isEmpty {
+            ManualLosslessMappingStore.shared.updateFormatLabel(spec, for: videoId, sourceConfigId: source.configId, trackId: mapping.trackId)
+        }
+        return (source, stream)
     }
 
     // MARK: The race
@@ -769,6 +963,9 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                 + "explicit=\(match.isExplicit.map(String.init) ?? "?")"
             if !wantsLossless || served.isLossless == true || served.isDolbyAtmos || Self.statesNothingLossy(served) {
                 SourcesLog.d("\(source.displayName) matched \(row) → \(served.summary)")
+                if let videoId = target.videoId?.nonBlank, SourceRegistry.parseTrackKey(videoId) == nil, source.kind != .youtube {
+                    ManualLosslessMappingStore.shared.recordActive(videoId: videoId, sourceConfigId: source.configId, trackId: trackId)
+                }
                 return stream
             }
             SourcesLog.d("\(source.displayName) offered \(served.summary) for \(row); looking further")
@@ -984,4 +1181,6 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     static let downloadLookupTimeout: TimeInterval = 60
     /// Short cap on the lightweight `hl=en` canonical metadata lookup so it never stalls playback.
     static let canonicalMetadataTimeout: TimeInterval = 2.5
+    /// Per-source timeout for the interactive manual lossless version picker search.
+    static let candidateSearchTimeout: TimeInterval = 12
 }

@@ -52,6 +52,12 @@ public final class PlaybackQualityCeiling: Observable, @unchecked Sendable {
     /// The connection as it stands.
     public var networkStatus: NetworkStatus { network.status }
 
+    /// Actively refreshes the underlying network path right away and returns the latest status.
+    @discardableResult
+    public func refreshNetwork() -> NetworkStatus {
+        network.refreshStatus()
+    }
+
     /// The connection now, then every change to it: the half of ``effectiveQuality`` its
     /// observation doesn't cover for every provider.
     public func networkUpdates() -> AsyncStream<NetworkStatus> { network.statusUpdates() }

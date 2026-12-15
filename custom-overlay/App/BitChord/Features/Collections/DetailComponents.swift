@@ -2,6 +2,7 @@ import BitChordCore
 import Canvas
 import SwiftUI
 import Theming
+import UIKit
 
 // The pieces of ui/screens/DetailScreen.kt both page kinds share: the artwork backdrop and the
 // glass across its foot, the circular action buttons and the white Play pill, the About block,
@@ -104,6 +105,7 @@ struct DetailArtworkHeaderBackground: View {
     /// page. Always running — there is no transport here to follow, and the page is only up while
     /// it is being read.
     var canvas: CanvasArtwork?
+    var customImage: UIImage? = nil
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -146,10 +148,19 @@ struct DetailArtworkHeaderBackground: View {
 
     private var art: some View {
         GeometryReader { proxy in
-            ArtworkImage(artwork, pixels: ArtworkSize.header, cornerRadius: 0)
-                .frame(width: proxy.size.width, height: proxy.size.height)
-                .clipped()
-                .background(palette.elevatedColor)
+            if let customImage {
+                Image(uiImage: customImage)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
+                    .background(palette.elevatedColor)
+            } else {
+                ArtworkImage(artwork, pixels: ArtworkSize.header, cornerRadius: 0)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
+                    .background(palette.elevatedColor)
+            }
         }
     }
 }

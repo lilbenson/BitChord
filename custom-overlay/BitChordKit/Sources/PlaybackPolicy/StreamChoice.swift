@@ -155,6 +155,12 @@ public final class StreamChoice: @unchecked Sendable {
         }
     }
 
+    /// Lifts a temporary substitution refusal for `videoId` (e.g. when the user manually picks a
+    /// working lossless version or restores automatic matching).
+    public func allowSubstitutes(for videoId: String) {
+        _ = lock.withLock { refusedSubstitutes.removeValue(forKey: videoId) }
+    }
+
     /// Whether a substitution has broken `videoId` recently enough to still count.
     public func substitutesRefused(for videoId: String) -> Bool {
         lock.withLock {

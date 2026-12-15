@@ -52,6 +52,18 @@ public protocol NetworkStatusProviding: AnyObject, Sendable {
     var status: NetworkStatus { get }
     /// Yields the current status immediately, then every change, until the task is cancelled.
     func statusUpdates() -> AsyncStream<NetworkStatus>
+    /// Re-evaluates the underlying network path asynchronously.
+    func refreshNow()
+    /// Actively re-evaluates the underlying network path right away and returns the latest status.
+    @discardableResult
+    func refreshStatus() -> NetworkStatus
+}
+
+public extension NetworkStatusProviding {
+    func refreshNow() {}
+
+    @discardableResult
+    func refreshStatus() -> NetworkStatus { status }
 }
 
 /// Watches the default route with `NWPathMonitor`.
@@ -64,6 +76,7 @@ public protocol NetworkStatusProviding: AnyObject, Sendable {
 public final class NetworkMonitor: NetworkStatusProviding, Observable, @unchecked Sendable {
     private let monitor: NWPathMonitor
     private let queue = DispatchQueue(label: "com.music.bitchord.network-monitor")
+    private let queueKey = DispatchSpecificKey<UInt8>()
     private let lock = NSLock()
     private var current = NetworkStatus.offline
     private var continuations: [UUID: AsyncStream<NetworkStatus>.Continuation] = [:]
@@ -74,6 +87,7 @@ public final class NetworkMonitor: NetworkStatusProviding, Observable, @unchecke
 
     public init() {
         monitor = NWPathMonitor()
+        queue.setSpecific(key: queueKey, value: 1)
         monitor.pathUpdateHandler = { [weak self] path in
             self?.publish(Self.status(of: path))
         }
@@ -112,6 +126,23 @@ public final class NetworkMonitor: NetworkStatusProviding, Observable, @unchecke
         queue.async { [weak self] in
             guard let self else { return }
             self.publish(Self.status(of: self.monitor.currentPath))
+        }
+    }
+
+    /// Synchronously reads `monitor.currentPath` on the monitor queue (prioritizing active Wi-Fi)
+    /// and updates the cached status immediately so callers (such as Play/Next/Previous/Replay)
+    /// observe the latest network state on the very same call.
+    @discardableResult
+    public func refreshStatus() -> NetworkStatus {
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            let fresh: NetworkStatus = Self.status(of: monitor.currentPath)
+            publish(fresh)
+            return fresh
+        }
+        return queue.sync {
+            let fresh: NetworkStatus = Self.status(of: self.monitor.currentPath)
+            self.publish(fresh)
+            return fresh
         }
     }
 

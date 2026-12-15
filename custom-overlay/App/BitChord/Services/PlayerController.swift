@@ -288,6 +288,7 @@ final class PlayerController {
     /// the list around it as context. `source` names where it was started, for "Playing from".
     @discardableResult
     func play(_ songs: [Song], startAt index: Int = 0, source: QueueSource? = nil) -> QueueEditResult {
+        qualityUpgrades?.refreshNetworkNow(reason: "play-list")
         let result: QueueEditResult
         if let source {
             result = queue.playFrom(songs, index: index, source: source)
@@ -302,6 +303,7 @@ final class PlayerController {
     /// queue follows, and AutoPlay carries on from it.
     @discardableResult
     func playSong(_ song: Song, source: QueueSource) -> QueueEditResult {
+        qualityUpgrades?.refreshNetworkNow(reason: "play-song")
         let result = queue.playSong(song, source: source)
         announce(result)
         return result
@@ -353,7 +355,10 @@ final class PlayerController {
     }
 
     @discardableResult
-    func jump(to index: Int) -> QueueEditResult { refusalNotice(queue.jump(to: index)) }
+    func jump(to index: Int) -> QueueEditResult {
+        qualityUpgrades?.refreshNetworkNow(reason: "jump")
+        return refusalNotice(queue.jump(to: index))
+    }
 
     @discardableResult
     func move(from: Int, to: Int) -> QueueEditResult { refusalNotice(queue.moveInQueue(from: from, to: to)) }
@@ -385,11 +390,13 @@ final class PlayerController {
     private func playNow() {
         guard currentSong != nil else { return }
         if engine.currentItem == nil, let song = currentSong {
+            qualityUpgrades?.refreshNetworkNow(reason: "play-load")
             // Restored or failed before it ever opened: load it now.
             engine.load(sources.item(for: song), startingAt: 0, playWhenReady: true)
             return
         }
-        if engine.hasEnded {
+        let replaying: Bool = engine.hasEnded
+        if replaying {
             // Replaying a queue that ran out goes through the queue, or a late AutoPlay batch
             // would start over the replay (PlaybackQueue report, known gaps).
             followingEngine = true
@@ -398,6 +405,7 @@ final class PlayerController {
             engine.seek(to: 0)
         }
         engine.play()
+        qualityUpgrades?.recheckNetworkAndUpgradeIfEligible(reason: replaying ? "replay" : "resume", isReplay: replaying)
     }
 
     func pause() {
@@ -417,13 +425,15 @@ final class PlayerController {
     /// Next. Returns false when there is nowhere to go or a party host holds the controls.
     @discardableResult
     func next() -> Bool {
-        refusalNotice(queue.skipToNext()) == .done
+        qualityUpgrades?.refreshNetworkNow(reason: "next")
+        return refusalNotice(queue.skipToNext()) == .done
     }
 
     /// Previous: back a track within the first 10 s, otherwise to the start of this one.
     @discardableResult
     func previous() -> Bool {
-        refusalNotice(queue.skipToPrevious(positionMs: Int64(engine.position * 1_000))) == .done
+        qualityUpgrades?.refreshNetworkNow(reason: "previous")
+        return refusalNotice(queue.skipToPrevious(positionMs: Int64(engine.position * 1_000))) == .done
     }
 
     func seek(to seconds: TimeInterval) {
@@ -431,12 +441,16 @@ final class PlayerController {
             notice = QueueNotice(message: L10n.listenTogetherHostOnlyNotice, symbol: nil)
             return
         }
+        let previousPosition: TimeInterval = engine.position
         engine.seek(to: seconds)
         // Here rather than in the checkpoint handler, which drops zeros: a seek to the start is real. The engine's
         // position is the clamped target.
         if let song = currentSong { lastCheckpointMs[Self.itemID(for: song)] = Int64(engine.position * 1_000) }
         queue.recordPlayhead(positionMs: Int64(seconds * 1_000), isPlaying: engine.isPlaying)
         if isInParty { partySeekIntent?() }
+        if seconds <= 0.5, previousPosition > 5.0, currentSong != nil {
+            qualityUpgrades?.recheckNetworkAndUpgradeIfEligible(reason: "replay-seek", isReplay: true)
+        }
     }
 
     func toggleShuffle() { queue.toggleShuffle() }
@@ -527,7 +541,7 @@ final class PlayerController {
     /// Reverts the playing track to YouTube's own upload (pinned until "Upgrade quality").
     func revertToOriginal() {
         guard let song = currentSong, OriginalVersion.shared.revert(song) != nil else { return }
-        qualityUpgrades?.forget(song)
+        qualityUpgrades?.didRevertToOriginal(song)
         // A new identity, so the engine opens YouTube's copy rather than reusing the asset it has.
         sources.setRendition("original", stream: nil, for: song)
         reopenCurrent()
@@ -902,6 +916,7 @@ final class PlayerController {
         if change.reason == .restartCurrent, engineBase == itemID {
             engine.seek(to: 0)
             if playWhenReady == true { engine.play() }
+            qualityUpgrades?.recheckNetworkAndUpgradeIfEligible(reason: "replay-restart", isReplay: true)
             return
         }
         if engineBase != itemID { currentStream = nil }
@@ -1102,6 +1117,7 @@ final class PlayerController {
         // A repeat starts the row over: the last lap's end is not where this lap stands.
         lastCheckpointMs = reason == .repeated ? [:] : lastCheckpointMs.filter { $0.key == Self.itemID(for: song) }
         awaitingFirstCheckpoint = Self.itemID(for: song)
+        qualityUpgrades?.refreshNetworkNow(reason: reason == .repeated ? "repeat-one" : "track-started")
         // Before the renditions are dropped: an upgraded copy the queue moves off is shelved from them.
         qualityUpgrades?.trackStarted(song, previous: previous)
         // Another row's reopened copy (an upgrade, a revert) is forgotten once it stops playing:
@@ -1123,6 +1139,12 @@ final class PlayerController {
         // (which never went through the resolver) is offered its second look from the moment it
         // starts — Android called this from `onTrackBecameCurrent`.
         qualityUpgrades?.lookForBetterCopy()
+        if engine.playWhenReady {
+            qualityUpgrades?.recheckNetworkAndUpgradeIfEligible(
+                reason: reason == .repeated ? "replay-repeat" : "track-started",
+                isReplay: reason == .repeated
+            )
+        }
         scheduleAddonCachePurge()
     }
 
