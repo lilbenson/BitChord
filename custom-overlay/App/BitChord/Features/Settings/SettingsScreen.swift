@@ -21,6 +21,7 @@ struct SettingsScreen: View {
     @Environment(AppSettings.self) private var settings
     @Environment(AppRouter.self) private var router
     @Environment(PlayerController.self) private var player
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var metered: Bool?
     @State private var picking: QualityTarget?
@@ -77,8 +78,16 @@ struct SettingsScreen: View {
         .navigationBarTitleDisplayMode(.large)
         .navigationDestination(isPresented: $openingSpotifyCanvas) { SpotifyCanvasSetupScreen() }
         .task {
+            (app.network as? NetworkMonitor)?.refreshNow()
+            metered = app.network.status.isMetered
             for await status in app.network.statusUpdates() {
                 metered = status.isMetered
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                (app.network as? NetworkMonitor)?.refreshNow()
+                metered = app.network.status.isMetered
             }
         }
         .sheet(item: $picking) { target in qualitySheet(target) }

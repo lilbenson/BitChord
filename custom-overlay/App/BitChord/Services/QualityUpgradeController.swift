@@ -519,13 +519,45 @@ final class QualityUpgradeController {
         ceilingRead(quality)
     }
 
-    /// Acts on a reading of the ceiling that lost a source kind the last one paid for. Both
-    /// watches can report the same change; the second finds nothing lost.
+    /// Acts on a reading of the ceiling whenever available source tiers drop (Wi-Fi -> Cellular)
+    /// or rise (Cellular -> Wi-Fi / user raises ceiling to Lossless).
     private func ceilingRead(_ quality: AudioQuality) {
         defer { ceilingInForce = quality }
-        guard let previous = ceilingInForce,
-              SourceKind.allCases.contains(where: { previous.permits($0) && !quality.permits($0) }) else { return }
-        ceilingLowered(to: quality)
+        guard let previous = ceilingInForce else { return }
+        let lowered: Bool = SourceKind.allCases.contains { previous.permits($0) && !quality.permits($0) }
+        if lowered {
+            ceilingLowered(to: quality)
+            return
+        }
+        let raised: Bool = SourceKind.allCases.contains { !previous.permits($0) && quality.permits($0) }
+        if raised {
+            ceilingRaised(to: quality)
+        }
+    }
+
+    /// Network or quality ceiling moved up (e.g. Cellular High/Medium -> Wi-Fi Lossless): if a
+    /// non-lossless track is currently playing and eligible, immediately kick off a background
+    /// lossless upgrade and seamless hot-swap without waiting for the next track.
+    private func ceilingRaised(to quality: AudioQuality) {
+        guard quality == .lossless,
+              let player,
+              let song = player.currentSong,
+              !song.isVideo,
+              song.localUri == nil,
+              PlaybackSourceFactory.localFileURL(of: song) == nil,
+              player.sources.savedFile(song) == nil,
+              player.sources.networkSource(song) == nil,
+              SourceRegistry.parseTrackKey(song.videoId) == nil,
+              !isPinned(song.videoId),
+              !PlayerQuality.isCurrentlyLossless(player: player),
+              jobVideoId != song.videoId else { return }
+
+        guard roomToSwap(length: player.engine.duration) else { return }
+        TrackLog.d("PlaybackPolicy", "quality ceiling raised to \(quality) (e.g. Cellular -> Wi-Fi); auto-upgrading '\(song.title)'", about: song.videoId)
+        let playing = player.currentStream?.format
+        let target = QualityUpgrade.Target(song: song)
+        guard upgrade.settledForLess(song.videoId, target: target, playing: playing, servedBy: player.currentStream?.sourceConfigId) else { return }
+        start(for: song, playing: playing, generation: generation(for: song), adoptCached: false, afresh: false)
     }
 
     /// Android `onCeilingLowered`, for the upgrade's part. Android leaves an audition running and

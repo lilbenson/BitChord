@@ -431,6 +431,8 @@ private struct FloatingPortraitBottomChrome: View {
     @State private var isDraggingTabBar = false
     @State private var dragTabX: CGFloat = 0
     @State private var hoveredTab: AppTab?
+    @State private var dragStartTab: AppTab?
+    @State private var dragCrossedTab = false
     @GestureState private var tabBarDragActive = false
 
     private static let barHeight: CGFloat = 52
@@ -492,28 +494,29 @@ private struct FloatingPortraitBottomChrome: View {
 
     private func expandedTabBar(collapsed: Bool) -> some View {
         let shape = Capsule(style: .continuous)
-        let tabs = AppTab.allCases
-        let count = max(tabs.count, 1)
+        let tabs: [AppTab] = AppTab.allCases
+        let count: Int = max(tabs.count, 1)
         let inset: CGFloat = 4
-        let trackWidth = max(tabBarWidth - inset * 2, 1)
-        let slotWidth = trackWidth / CGFloat(count)
-        let activeTab = hoveredTab ?? selection
-        let selectedIndex = tabs.firstIndex(of: selection) ?? 0
-        let indicatorWidth = isDraggingTabBar ? min(slotWidth * 1.06, trackWidth) : slotWidth
-        let restingX = CGFloat(selectedIndex) * slotWidth
-        let draggedX = min(max(dragTabX - indicatorWidth / 2, 0), max(trackWidth - indicatorWidth, 0))
-        let indicatorX = isDraggingTabBar ? draggedX : restingX
+        let trackWidth: CGFloat = max(tabBarWidth - inset * 2, 1)
+        let slotWidth: CGFloat = trackWidth / CGFloat(count)
+        let activeTab: AppTab = hoveredTab ?? selection
+        let selectedIndex: Int = tabs.firstIndex(of: selection) ?? 0
+        let restingX: CGFloat = CGFloat(selectedIndex) * slotWidth
+        let clampedCenter: CGFloat = min(max(dragTabX, slotWidth / 2), max(trackWidth - slotWidth / 2, slotWidth / 2))
+        let draggedX: CGFloat = clampedCenter - slotWidth / 2
+        let indicatorX: CGFloat = isDraggingTabBar ? draggedX : restingX
 
         return ZStack(alignment: .leading) {
-            // Sliding iOS 26 Liquid Glass selection pill: follows finger 1:1 on horizontal drag
-            // with subtle swell & specular rim, snapping smoothly to the chosen tab on release.
+            // Sliding iOS 26 Apple Music Liquid Glass lens: continuously tracks fingertip X at
+            // 120 Hz while lifted & magnified (~1.16x–1.18x), snapping smoothly onto the chosen
+            // tab only upon finger release so passing middle tabs never triggers premature reloads.
             if tabBarWidth > inset * 2 {
-                tabIndicatorPill(width: indicatorWidth, x: inset + indicatorX)
+                tabIndicatorPill(width: slotWidth, x: inset + indicatorX)
             }
 
             HStack(spacing: 0) {
                 ForEach(tabs) { tab in
-                    let highlighted = activeTab == tab
+                    let highlighted: Bool = activeTab == tab
                     Button {
                         selection = tab
                     } label: {
@@ -530,8 +533,8 @@ private struct FloatingPortraitBottomChrome: View {
                                 .animation(.easeOut(duration: 0.10), value: collapsed)
                         }
                         .foregroundStyle(highlighted ? AppTheme.accentRed : Color.primary.opacity(0.72))
-                        .scaleEffect(isDraggingTabBar && highlighted ? 1.05 : 1.0)
-                        .animation(.spring(response: 0.22, dampingFraction: 0.78), value: highlighted)
+                        .scaleEffect(isDraggingTabBar && highlighted ? 1.07 : 1.0)
+                        .animation(.spring(response: 0.20, dampingFraction: 0.78), value: highlighted)
                         .frame(maxWidth: .infinity)
                         .frame(height: Self.barHeight - 8)
                         .contentShape(Capsule(style: .continuous))
@@ -543,6 +546,7 @@ private struct FloatingPortraitBottomChrome: View {
             .padding(.horizontal, inset)
         }
         .frame(height: Self.barHeight)
+        .contentShape(shape)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
             if abs(width - tabBarWidth) > 0.5 { tabBarWidth = width }
         }
@@ -550,43 +554,83 @@ private struct FloatingPortraitBottomChrome: View {
         .background {
             FloatingChromeSurface(shape: shape, reduceBlur: settings.reduceDynamicBlur)
         }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 8, coordinateSpace: .local)
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 2, coordinateSpace: .local)
                 .updating($tabBarDragActive) { _, state, _ in state = true }
                 .onChanged { value in
                     guard !collapsed, tabBarWidth > inset * 2 else { return }
-                    if !isDraggingTabBar {
-                        guard abs(value.translation.width) >= abs(value.translation.height) else { return }
-                        isDraggingTabBar = true
+                    let innerX: CGFloat = min(max(value.location.x - inset, 0), trackWidth)
+                    let idx: Int = min(max(Int(innerX / slotWidth), 0), count - 1)
+                    let target: AppTab = tabs[idx]
+
+                    if dragStartTab == nil {
+                        let startInnerX: CGFloat = min(max(value.startLocation.x - inset, 0), trackWidth)
+                        let startIdx: Int = min(max(Int(startInnerX / slotWidth), 0), count - 1)
+                        dragStartTab = tabs[startIdx]
                     }
-                    let innerX = min(max(value.location.x - inset, 0), trackWidth)
+
+                    // Enter continuous Liquid Glass slide once horizontal travel exceeds tap jitter.
+                    if !isDraggingTabBar {
+                        let dx: CGFloat = abs(value.translation.width)
+                        let dy: CGFloat = abs(value.translation.height)
+                        guard dx >= 6 && dx >= dy else { return }
+                        isDraggingTabBar = true
+                        hoveredTab = target
+                        dragTabX = innerX
+                        if target != dragStartTab {
+                            dragCrossedTab = true
+                            UISelectionFeedbackGenerator().selectionChanged()
+                        }
+                        return
+                    }
+
                     dragTabX = innerX
-                    let index = min(max(Int(innerX / slotWidth), 0), count - 1)
-                    let target = tabs[index]
                     if hoveredTab != target {
                         hoveredTab = target
-                        let feedback = UISelectionFeedbackGenerator()
-                        feedback.selectionChanged()
+                        dragCrossedTab = true
+                        UISelectionFeedbackGenerator().selectionChanged()
                     }
                 }
-                .onEnded { _ in
-                    guard isDraggingTabBar else { return }
-                    let target = hoveredTab
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                .onEnded { value in
+                    let wasDragging: Bool = isDraggingTabBar
+                    let crossed: Bool = dragCrossedTab
+                    let finalHover: AppTab? = hoveredTab
+                    let innerX: CGFloat = min(max(value.location.x - inset, 0), trackWidth)
+                    let endIdx: Int = min(max(Int(innerX / slotWidth), 0), count - 1)
+                    let endTab: AppTab = tabs[endIdx]
+
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
                         isDraggingTabBar = false
                         hoveredTab = nil
                     }
-                    if let target, target != selection {
-                        selection = target
+                    dragStartTab = nil
+                    dragCrossedTab = false
+
+                    if wasDragging {
+                        // Commit tab switch only on finger release so intermediate tabs never reload.
+                        let target: AppTab = finalHover ?? endTab
+                        if target != selection {
+                            selection = target
+                        } else if !crossed {
+                            selection = target
+                        }
+                    } else {
+                        // Short tap with 2..6pt finger jitter: preserve normal tap & re-tap scroll-to-top.
+                        let totalMove: CGFloat = hypot(value.translation.width, value.translation.height)
+                        if totalMove < 16 {
+                            selection = endTab
+                        }
                     }
                 }
         )
         .onChange(of: tabBarDragActive) { _, active in
-            if !active && isDraggingTabBar {
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+            if !active && (isDraggingTabBar || dragStartTab != nil) {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
                     isDraggingTabBar = false
                     hoveredTab = nil
                 }
+                dragStartTab = nil
+                dragCrossedTab = false
             }
         }
     }
@@ -594,27 +638,40 @@ private struct FloatingPortraitBottomChrome: View {
     private func tabIndicatorPill(width: CGFloat, x: CGFloat) -> some View {
         let isDark: Bool = colorScheme == .dark
         let dragging: Bool = isDraggingTabBar
-        let baseFill: Color = dragging
-            ? (isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.10))
-            : AppTheme.accentRed.opacity(0.15)
-        let accentTint: Color = AppTheme.accentRed.opacity(dragging ? 0.16 : 0.0)
-        let rimOpacity: Double = dragging ? (isDark ? 0.34 : 0.45) : (isDark ? 0.10 : 0.0)
-        let rimWidth: CGFloat = dragging ? 0.75 : 0.5
-        let pillHeight: CGFloat = Self.barHeight - (dragging ? 4 : 8)
-        let slideAnim: Animation = dragging
-            ? .interactiveSpring(response: 0.16, dampingFraction: 0.86)
-            : .spring(response: 0.32, dampingFraction: 0.82)
+        let pillHeight: CGFloat = Self.barHeight - 8
+        let glassGradient = LinearGradient(
+            colors: [
+                Color.white.opacity(isDark ? 0.32 : 0.65),
+                Color.white.opacity(isDark ? 0.12 : 0.25),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        let restingFill: Color = AppTheme.accentRed.opacity(0.15)
+        let rimColor: Color = Color.white.opacity(dragging ? (isDark ? 0.52 : 0.78) : (isDark ? 0.10 : 0.0))
+        let rimWidth: CGFloat = dragging ? 1.0 : 0.5
+        let scaleX: CGFloat = dragging ? 1.16 : 1.0
+        let scaleY: CGFloat = dragging ? 1.18 : 1.0
 
         return Capsule(style: .continuous)
-            .fill(baseFill)
-            .overlay(Capsule(style: .continuous).fill(accentTint))
-            .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(rimOpacity), lineWidth: rimWidth))
-            .shadow(color: .black.opacity(dragging ? 0.22 : 0), radius: dragging ? 8 : 0, y: dragging ? 2 : 0)
+            .fill(dragging ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(restingFill))
+            .overlay {
+                if dragging {
+                    Capsule(style: .continuous).fill(glassGradient)
+                }
+            }
+            .overlay(Capsule(style: .continuous).strokeBorder(rimColor, lineWidth: rimWidth))
+            .shadow(
+                color: .black.opacity(dragging ? (isDark ? 0.42 : 0.22) : 0),
+                radius: dragging ? 14 : 0,
+                y: dragging ? 4 : 0
+            )
             .frame(width: width, height: pillHeight)
-            .scaleEffect(dragging ? 1.03 : 1.0)
+            .scaleEffect(x: scaleX, y: scaleY, anchor: .center)
+            .animation(.spring(response: 0.24, dampingFraction: 0.74), value: dragging)
             .offset(x: x)
-            .animation(slideAnim, value: x)
-            .animation(.spring(response: 0.24, dampingFraction: 0.78), value: dragging)
+            // Zero lag while sliding continuously with fingertip; spring snap on release.
+            .animation(dragging ? nil : .spring(response: 0.32, dampingFraction: 0.78), value: x)
             .allowsHitTesting(false)
     }
 
