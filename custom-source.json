@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.34",
-      "versionDate": "2026-12-16T11:16:25Z",
-      "versionDescription": "- 歌單頂部改為「下拉彈性放大封面（Stretchy Header）」並疊加頂部漸層保護層（Top Scrim）：封面向上延伸覆蓋狀態列安全區，下拉時等比例流暢放大徹底消除上方空白，同時確保狀態列與返回／排序按鈕在亮色封面上依然清晰\n- 「新增歌曲」頁面支援點擊專輯封面或曲目列 30 秒就地試聽（參考 Spotify 縮圖疊加播放／暫停圖示與強調色標題）：使用獨立輕量 `AVPlayer` 並強制拉取 YouTube 標準有損 AAC 音軌，不覆蓋主播放佇列、完全跳過無損外掛與快取以保護額度，關閉頁面自動停止釋放\n- 新增「外部歌單連結／文字匯入」與「歌單匯出分享」：支援 Apple Music／Spotify 公開歌單連結與多行「歌名 - 歌手」／CSV 文字匯入，自動過濾 MV／翻唱並優先匹配官方專輯音軌（不預耗無損 API 額度），搭配即時進度條與結果摘要；歌單 `•••` 選單同步新增「匯出歌單清單」，支援分享文字格式（可選含專輯名稱）與 `.csv` 檔案",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.34-54.ipa",
-      "size": 34833733,
+      "version": "1.3.35",
+      "versionDate": "2026-12-16T11:49:10Z",
+      "versionDescription": "- 修復「音樂庫」建立新歌單後在「已釘選的播放清單」與「你的聆聽體驗」之間出現大塊空白，以及底部導覽列下方殘影溢出的排版錯誤（改用 `VStack`＋穩定卡片識別鍵、移除橫向列 `.scrollClipDisabled()` 並套用 `.clipped()` 與標準底部安全留白）\n- 移除首頁「歌曲合輯」下方重複出現的第二個「你的媒體庫」區塊，僅保留上方「最近播放」下方的第一組「你的媒體庫」\n- 全螢幕播放頁（直向／橫向）封面支援原始長寬比與高畫質載入：取消 1:1 強制裁切並改用最高解析度原比例 URL（`s1600` / `maxresdefault` 自動回退），直式專輯封面與 16:9 MV 封面完整呈現並動態微調上下留白\n- 偵測音訊輸出裝置節省無損額度：僅在連接耳機／USB DAC／藍牙／AirPlay／CarPlay 等外接音訊輸出時查詢與載入無損；手機內建喇叭直接播放標準 YouTube AAC 並於「音訊管線」標示「內建喇叭輸出：使用標準 AAC 節省無損額度」，播放途中插入耳機或連上藍牙自動觸發當前曲目無損升級",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.35-55.ipa",
+      "size": 34858077,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.35",
+          "buildVersion": "55",
+          "date": "2026-12-16T11:49:10Z",
+          "localizedDescription": "- 修復「音樂庫」建立新歌單後在「已釘選的播放清單」與「你的聆聽體驗」之間出現大塊空白，以及底部導覽列下方殘影溢出的排版錯誤（改用 `VStack`＋穩定卡片識別鍵、移除橫向列 `.scrollClipDisabled()` 並套用 `.clipped()` 與標準底部安全留白）\n- 移除首頁「歌曲合輯」下方重複出現的第二個「你的媒體庫」區塊，僅保留上方「最近播放」下方的第一組「你的媒體庫」\n- 全螢幕播放頁（直向／橫向）封面支援原始長寬比與高畫質載入：取消 1:1 強制裁切並改用最高解析度原比例 URL（`s1600` / `maxresdefault` 自動回退），直式專輯封面與 16:9 MV 封面完整呈現並動態微調上下留白\n- 偵測音訊輸出裝置節省無損額度：僅在連接耳機／USB DAC／藍牙／AirPlay／CarPlay 等外接音訊輸出時查詢與載入無損；手機內建喇叭直接播放標準 YouTube AAC 並於「音訊管線」標示「內建喇叭輸出：使用標準 AAC 節省無損額度」，播放途中插入耳機或連上藍牙自動觸發當前曲目無損升級",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.35-55.ipa",
+          "size": 34858077,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.34",
           "buildVersion": "54",
