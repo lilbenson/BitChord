@@ -194,6 +194,12 @@ public struct Song: Codable, Hashable, Sendable, Identifiable {
     /// ``artworkAt(_:)`` as a URL.
     public func artworkURL(at px: Int) -> URL? { artworkAt(px).flatMap(URL.init(string:)) }
 
+    /// Uncropped artwork preserving the original aspect ratio (portrait album covers and 16:9 MVs),
+    /// sized so its longest edge is at most `px` pixels.
+    public func uncroppedArtworkURL(maxPixels px: Int) -> URL? {
+        Artwork.uncropped(thumbnailUrl, maxPixels: px).flatMap(URL.init(string:))
+    }
+
     /// The first credited artist. See ``ArtistCredit/primary(of:)``.
     public var primaryArtist: String { ArtistCredit.primary(of: artist) }
 
@@ -303,6 +309,46 @@ public enum Artwork {
     public static func resized(_ url: String?, to px: Int) -> String? {
         guard let url else { return nil }
         return url.replacing(sizeHint, with: "w\(px)-h\(px)")
+    }
+
+    /// `url` rewritten to preserve the cover's native aspect ratio (no server-side 1:1 crop) with
+    /// its longest edge capped at `px` pixels. Pure string parsing — never compiles regexes.
+    ///
+    /// - Google / YouTube Music (`googleusercontent.com`, `ggpht.com`): replaces the trailing
+    ///   `=w...-h...` parameter with `=s<px>-l<quality>-rj`, which scales the long edge while
+    ///   preserving portrait (e.g. 3:4) and landscape covers intact.
+    /// - YouTube video thumbnails (`i.ytimg.com/vi/`): uses true 16:9 `mqdefault.jpg` for small
+    ///   list thumbnails (avoiding `hqdefault.jpg`'s 4:3 black letterbox bars) and `maxresdefault.jpg`
+    ///   for large surfaces (`px > 360`).
+    public static func uncropped(_ url: String?, maxPixels px: Int) -> String? {
+        guard let url, !url.isEmpty else { return nil }
+        let lower = url.lowercased()
+        if lower.contains("googleusercontent.com") || lower.contains("ggpht.com") {
+            let quality = px >= 500 ? 95 : 90
+            if let eqIndex = url.lastIndex(of: "=") {
+                let prefix = String(url[..<eqIndex])
+                return "\(prefix)=s\(px)-l\(quality)-rj"
+            }
+            return "\(url)=s\(px)-l\(quality)-rj"
+        }
+        if lower.contains("i.ytimg.com/vi/") {
+            if px <= 360 {
+                for barred in ["/hqdefault.jpg", "/default.jpg"] {
+                    if let range = url.range(of: barred, options: .caseInsensitive) {
+                        return url.replacingCharacters(in: range, with: "/mqdefault.jpg")
+                    }
+                }
+                return url
+            } else {
+                for lowRes in ["/hqdefault.jpg", "/mqdefault.jpg", "/sddefault.jpg", "/default.jpg"] {
+                    if let range = url.range(of: lowRes, options: .caseInsensitive) {
+                        return url.replacingCharacters(in: range, with: "/maxresdefault.jpg")
+                    }
+                }
+                return url
+            }
+        }
+        return resized(url, to: px)
     }
 
     /// Built once: every cover a list row draws comes through here on the main thread, and a regex

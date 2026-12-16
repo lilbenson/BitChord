@@ -156,6 +156,16 @@ final class PlayerController {
     /// How many resolved-but-not-yet-current streams to keep. Two decks preload at most a couple of
     /// items; a handful covers a rapid skip through the queue.
     private static let heldStreamLimit = 8
+    /// Monotonically increasing playback generation token incremented on every track change so
+    /// stale async resolves and debounced skips can never overwrite the active track.
+    @ObservationIgnored private(set) var playbackGeneration: UInt64 = 0
+    /// Debounce timer for rapid consecutive track skips (~170 ms).
+    @ObservationIgnored private var skipDebounceTask: Task<Void, Never>?
+    /// Timestamp of the last track switch, used to detect rapid repeated skipping while keeping
+    /// the first single skip instantaneous.
+    @ObservationIgnored private var lastTrackSwitchAt: ContinuousClock.Instant?
+    private static let rapidSkipWindow: Duration = .milliseconds(350)
+    private static let rapidSkipDebounce: Duration = .milliseconds(170)
 
     init(
         engine: AudioPlayerEngine,
@@ -436,13 +446,14 @@ final class PlayerController {
         return refusalNotice(queue.skipToPrevious(positionMs: Int64(engine.position * 1_000))) == .done
     }
 
-    func seek(to seconds: TimeInterval) {
+    func seek(to seconds: TimeInterval, completion: (@MainActor (Bool) -> Void)? = nil) {
         guard !controlsLocked else {
             notice = QueueNotice(message: L10n.listenTogetherHostOnlyNotice, symbol: nil)
+            completion?(false)
             return
         }
         let previousPosition: TimeInterval = engine.position
-        engine.seek(to: seconds)
+        engine.seek(to: seconds, completion: completion)
         // Here rather than in the checkpoint handler, which drops zeros: a seek to the start is real. The engine's
         // position is the clamped target.
         if let song = currentSong { lastCheckpointMs[Self.itemID(for: song)] = Int64(engine.position * 1_000) }
@@ -883,7 +894,13 @@ final class PlayerController {
     // MARK: - Queue → engine
 
     private func queueDidChangeItem(_ change: QueueItemChange) {
+        skipDebounceTask?.cancel()
+        skipDebounceTask = nil
         guard let song = change.song else {
+            playbackGeneration &+= 1
+            sources.setActivePlaybackGeneration(playbackGeneration)
+            qualityUpgrades?.cancelActiveUpgrade()
+            addonCachePurge?.cancel()
             engine.stop()
             currentStream = nil
             heldStreams.removeAll()
@@ -920,9 +937,31 @@ final class PlayerController {
             return
         }
         if engineBase != itemID { currentStream = nil }
+        playbackGeneration &+= 1
+        let generation = playbackGeneration
+        sources.setActivePlaybackGeneration(generation)
+        qualityUpgrades?.cancelActiveUpgrade()
+        addonCachePurge?.cancel()
         let start = TimeInterval(max(change.startPositionMs, 0)) / 1_000
         let play = change.reason == .restored ? false : playWhenReady
-        engine.load(sources.item(for: song), startingAt: start, playWhenReady: play)
+        let now = ContinuousClock.now
+        let isRapidSkip = change.reason != .restored
+            && (lastTrackSwitchAt.map { now - $0 < Self.rapidSkipWindow } ?? false)
+        lastTrackSwitchAt = now
+        if isRapidSkip {
+            // Rapid consecutive skip: immediately cancel any in-flight stream/AVPlayerItem load and
+            // show the newly targeted track, then settle after ~170 ms before hitting the network.
+            let targetItem = sources.item(for: song, generation: generation)
+            engine.cancelPendingLoad(showing: targetItem, playWhenReady: play)
+            skipDebounceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: Self.rapidSkipDebounce)
+                guard !Task.isCancelled, let self, self.playbackGeneration == generation else { return }
+                self.skipDebounceTask = nil
+                self.engine.load(self.sources.item(for: song, generation: generation), startingAt: start, playWhenReady: nil)
+            }
+            return
+        }
+        engine.load(sources.item(for: song, generation: generation), startingAt: start, playWhenReady: play)
     }
 
     private func bindQueue() {

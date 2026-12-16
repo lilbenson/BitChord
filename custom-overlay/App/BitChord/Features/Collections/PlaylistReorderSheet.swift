@@ -536,8 +536,8 @@ private struct EditTrackRow: View {
             }
             .buttonStyle(.borderless)
             .accessibilityLabel(isSelected ? "Deselect" : "Select")
-            ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: AppTheme.artCorner)
-                .artworkFrame(44, cornerRadius: 7)
+            ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: 7, preserveAspectRatio: true)
+                .frame(width: 44, height: 44)
             VStack(alignment: .leading, spacing: 2) {
                 ExplicitSongTitle(song: song, font: CollectionsType.title)
                 HStack(spacing: 6) {
@@ -809,8 +809,8 @@ struct AddSongsSheet: View {
         return HStack(spacing: 12) {
             HStack(spacing: 12) {
                 ZStack {
-                    ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: AppTheme.artCorner)
-                        .artworkFrame(44, cornerRadius: 7)
+                    ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: 7, preserveAspectRatio: true)
+                        .frame(width: 44, height: 44)
                     Circle()
                         .fill(Color.black.opacity(isPreviewActive ? 0.58 : 0.38))
                         .frame(width: 26, height: 26)

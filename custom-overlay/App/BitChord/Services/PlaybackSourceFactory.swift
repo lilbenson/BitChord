@@ -1,6 +1,7 @@
 import AudioCache
 import AVFoundation
 import BitChordCore
+import os
 import Playback
 import PlaybackPolicy
 import Sources
@@ -131,6 +132,14 @@ final class PlaybackSourceFactory {
     /// The cache key each video id's playing copy was last opened under, for Automix's
     /// `cacheKey(of:)`. Written from the asset factories, read from the analyzer's queue.
     let playingKeys = PlayingCacheKeys()
+    /// Monotonic generation token shared with `PlayerController`; active stream resolutions check
+    /// this lock-fast token so obsolete resolves from rapid skipping are discarded before mutating
+    /// stream facts or handing back an `AVURLAsset`.
+    private let activeGeneration = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+
+    func setActivePlaybackGeneration(_ generation: UInt64) {
+        activeGeneration.withLock { $0 = generation }
+    }
     /// The streams read-ahead's source race found for the tracks ahead (Direct source stream's
     /// Queue only), played by the track each was found for.
     let readAheadStreams = ReadAheadStreams()
@@ -170,10 +179,14 @@ final class PlaybackSourceFactory {
         self.onRefused = onRefused
     }
 
-    /// The engine item for `song`: id per queue slot, lock-screen artwork, the catalogue duration.
-    func item(for song: Song) -> PlayableItem {
-        var item = PlayableItem(song: song, source: source(for: song), loudnessDb: facts.trackLoudness(song.videoId))
+    /// The engine item for `song`: id per queue slot, uncropped high-res lock-screen artwork,
+    /// and the catalogue duration.
+    func item(for song: Song, generation: UInt64? = nil) -> PlayableItem {
+        var item = PlayableItem(song: song, source: source(for: song, generation: generation), loudnessDb: facts.trackLoudness(song.videoId))
         item.id = engineItemID(for: song)
+        if let uncropped = song.uncroppedArtworkURL(maxPixels: max(ArtworkSize.lockScreen, 1024)) {
+            item.artworkURL = uncropped
+        }
         if let stream = facts.stream(for: item.id), stream.format != StreamFormat() {
             item.declaredFormat = stream.format
         } else if let badge = Self.declaredFormat(ofDownloadBadge: song.downloadFormat) {
@@ -298,7 +311,7 @@ final class PlaybackSourceFactory {
     /// 2. otherwise a stream, resolved when the engine asks and served through the audio cache
     ///    (range-chunked with the stream's headers, written to disk as it plays), except HLS, which
     ///    AVFoundation fetches itself (a converted DASH manifest through SourcePlaylistLoader).
-    func source(for song: Song) -> PlayableItem.Source {
+    func source(for song: Song, generation: UInt64? = nil) -> PlayableItem.Source {
         if let local = Self.localFileURL(of: song) {
             return .file(local)
         }
@@ -316,7 +329,7 @@ final class PlaybackSourceFactory {
         if let rendition = renditions[Self.itemID(for: song)], let stream = rendition.stream {
             return .asset(forcedAssetFactory(for: song, stream: stream, tag: rendition.tag))
         }
-        return .resolvedAsset(streamAssetFactory(for: song))
+        return .resolvedAsset(streamAssetFactory(for: song, expectedGeneration: generation))
     }
 
     /// What the engine reopens a failed item with (the engine's ``PlaybackSourceRecovery``;
@@ -595,7 +608,7 @@ final class PlaybackSourceFactory {
 
     /// Opens the row and says what it opened: the stream it resolved, or nil for a copy played whole
     /// off the disk, so the engine never takes the format of an earlier resolve for it.
-    private func streamAssetFactory(for song: Song) -> PlayableItem.ResolvedAssetFactory {
+    private func streamAssetFactory(for song: Song, expectedGeneration: UInt64? = nil) -> PlayableItem.ResolvedAssetFactory {
         let youTube = self.youTube
         let pinned = isPinnedToYouTube(song)
         let resolver = pinned ? youTube! : self.resolver
@@ -614,7 +627,15 @@ final class PlaybackSourceFactory {
         let readAheadStreams = self.readAheadStreams
         let canSubstitute = self.canSubstitute
         let soundingWait = self.soundingWait
+        let generationLock = self.activeGeneration
+        let ensureCurrentGeneration: @Sendable () throws -> Void = {
+            try Task.checkCancellation()
+            if let expectedGeneration, generationLock.withLock({ $0 }) != expectedGeneration {
+                throw CancellationError()
+            }
+        }
         return { [weak self] in
+            try ensureCurrentGeneration()
             let wanted = request()
             let atmos = atmosAllowed()
             let started = ContinuousClock.now
@@ -641,6 +662,7 @@ final class PlaybackSourceFactory {
                     }
                 }
                 if let cachedKey {
+                    try ensureCurrentGeneration()
                     TrackLog.d(PlaybackSourceFactory.logCategory, "'\(song.title)' is whole on disk (\(cachedKey)); no resolve, \(TrackLog.ms(since: started))ms",
                                about: song.videoId)
                     playingKeys.set(cachedKey.rawValue, for: song.videoId, item: itemID, fromCache: true)
@@ -751,6 +773,7 @@ final class PlaybackSourceFactory {
                 TrackLog.d(PlaybackSourceFactory.logCategory, "resolved '\(song.title)' in \(TrackLog.ms(since: started))ms: \(picked.origin) \(picked.format.summary)"
                     + (picked.belowRequest ? " (below request)" : ""), about: song.videoId)
             }
+            try ensureCurrentGeneration()
             var stamped = picked
             if refind != nil, stamped.origin != .youtube {
                 // A copy found ahead counts as expired past its freshness, so the byte source finds

@@ -137,13 +137,24 @@ struct LyricsPanel: View {
         )
     }
 
-    /// Tapping a line lands on it with the listener's offset applied.
+    /// Tapping a line lands on it with the listener's offset applied, locking the lyric clock
+    /// during the seek (~0.35 s or until AVPlayer's seek callback finishes) so stale timestamps
+    /// never snap the highlight back to the previous line.
     private func seek(to lineTimeMs: Int) {
         guard let player else { return }
-        let target = LyricsOffset.seekTarget(lineTimeMs: lineTimeMs, offsetMs: settings.lyricsOffsetMs)
+        let offset = settings.lyricsOffsetMs
+        let target = LyricsOffset.seekTarget(lineTimeMs: lineTimeMs, offsetMs: offset)
         Haptics.shared.play(.select)
-        player.seek(to: Double(target) / 1_000)
-        clock.report(positionMs: lineTimeMs, isPlaying: player.isPlaying)
+        let playingNow = player.isPlaying && !player.isBuffering
+        let frameClock = clock
+        let lockToken = frameClock.lockForSeek(positionMs: lineTimeMs, isPlaying: playingNow, duration: 0.35)
+        player.seek(to: Double(target) / 1_000) { [weak player] finished in
+            guard let player else { return }
+            let isStillPlaying = player.isPlaying && !player.isBuffering
+            let liveMs = LyricsOffset.adjustedPosition(positionMs: Int(player.engine.livePosition * 1_000), offsetMs: offset)
+            let settledMs = (finished && abs(liveMs - lineTimeMs) <= 1_500) ? liveMs : lineTimeMs
+            frameClock.endSeekLock(token: lockToken, actualPositionMs: settledMs, isPlaying: isStillPlaying)
+        }
     }
 }
 
@@ -180,9 +191,9 @@ struct LyricClockFeed: View {
         let offset = offsetMs
         clock.source = { [weak player] in
             guard let player else { return (0, false) }
-            // Read the engine's live decoded playback clock directly so word highlights stay
-            // tightly aligned to actual audio output with the listener's offset applied.
-            let liveSeconds = player.engine.position
+            // Read `CMTimeGetSeconds(player.currentTime())` directly via `livePosition` so word
+            // highlights stay tightly aligned to actual audio output with the listener's offset applied.
+            let liveSeconds = player.engine.livePosition
             let posMs = LyricsOffset.adjustedPosition(positionMs: Int(liveSeconds * 1_000), offsetMs: offset)
             return (posMs, player.isPlaying && !player.isBuffering)
         }
@@ -251,12 +262,18 @@ struct LyricsPanelContent: View {
         }
         .onChange(of: lines, initial: true) {
             model.setLines(lines)
-            model.update(positionMs: clock.positionMs)
+            model.update(positionMs: clock.positionMs, isPlaying: isPlaying)
+        }
+        .onChange(of: isPlaying) {
+            model.update(positionMs: clock.positionMs, isPlaying: isPlaying)
         }
         .onAppear {
             let panel = model
-            clock.onTick = { [weak panel] position in panel?.update(positionMs: position) }
-            model.update(positionMs: clock.positionMs)
+            let frameClock = clock
+            clock.onTick = { [weak panel, weak frameClock] position in
+                panel?.update(positionMs: position, isPlaying: frameClock?.isPlaying ?? false)
+            }
+            model.update(positionMs: clock.positionMs, isPlaying: isPlaying)
         }
         // A container: without this the identifier lands on every child and hides theirs.
         .accessibilityElement(children: .contain)
@@ -356,7 +373,7 @@ private struct LyricsList: View {
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(model.lines.enumerated()), id: \.offset) { index, line in
-                        row(index: index, line: line)
+                        row(index: index, line: line, proxy: proxy)
                             .modifier(LyricFanOut(
                                 elapsedMs: fan.elapsedMs,
                                 delta: fan.delta,
@@ -409,23 +426,20 @@ private struct LyricsList: View {
                 catchUpAt = nil
                 follow(proxy, catchingUp: true)
             }
-            .task(id: BrowseTimer(browsing: model.browsing, activeOnScreen: activeOnScreen, scrolling: model.isScrolling, playing: playing)) {
-                // Paused, there's no song to follow back to: a hand scroll stays where it was left.
-                guard playing, model.browsing, activeOnScreen, !model.isScrolling else { return }
-                try? await Task.sleep(for: .milliseconds(600))
-                if !Task.isCancelled { model.browsing = false }
-            }
-            .task(id: BrowseTimer(browsing: model.browsing, activeOnScreen: false, scrolling: model.isScrolling, playing: playing)) {
+            .task(id: BrowseTimer(browsing: model.browsing, scrolling: model.isScrolling, playing: playing)) {
+                // Paused: freeze auto-scroll and keep the listener's exact position.
+                // Playing: smoothly resume auto-centering ~2 seconds after manual scrolling stops.
                 guard playing, model.browsing, !model.isScrolling else { return }
-                try? await Task.sleep(for: .seconds(5))
-                if !Task.isCancelled { model.browsing = false }
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled, playing, !model.isScrolling {
+                    model.browsing = false
+                }
             }
         }
     }
 
     private struct BrowseTimer: Hashable {
         var browsing: Bool
-        var activeOnScreen: Bool
         var scrolling: Bool
         var playing: Bool
     }
@@ -433,6 +447,7 @@ private struct LyricsList: View {
     private struct FollowKey: Equatable {
         var focus: Int
         var browsing: Bool
+        var playing: Bool
         var picking: Bool
         var controlsOpen: Bool
         var active: Bool
@@ -441,11 +456,10 @@ private struct LyricsList: View {
     }
 
     private var followKey: FollowKey {
-        FollowKey(focus: model.focusLine, browsing: model.browsing, picking: picking, controlsOpen: chrome.controlsOpen,
-                  active: chrome.active, track: trackKey, height: viewportHeight > 0 ? 1 : 0)
+        FollowKey(focus: model.focusLine, browsing: model.browsing, playing: playing, picking: picking,
+                  controlsOpen: chrome.controlsOpen, active: chrome.active, track: trackKey,
+                  height: viewportHeight > 0 ? 1 : 0)
     }
-
-    private var activeOnScreen: Bool { visibleRows.contains(model.focusLine) }
 
     /// Keeps the line being sung at the top of the page, arriving on the run-up's own duration
     /// and curve so the move ends as the words start.
@@ -454,6 +468,12 @@ private struct LyricsList: View {
         let gap = model.lines.indices.contains(focus) && model.lines[focus].isGap ? focus : nil
         guard chrome.active, model.isSynced, !model.browsing, !picking, model.lines.indices.contains(focus), viewportHeight > 0 else {
             // No move to ride on: the break still opens and closes, on its own.
+            if gap != openGap { withAnimation(LyricMotion.settle) { openGap = gap } }
+            return
+        }
+        // Freeze automatic scrolling while paused (preserve the listener's current position once
+        // the track has been placed initially; explicit tap-to-seek scrolls directly in `seek`).
+        if placedTrack == trackKey, !playing {
             if gap != openGap { withAnimation(LyricMotion.settle) { openGap = gap } }
             return
         }
@@ -574,7 +594,7 @@ private struct LyricsList: View {
     // MARK: Rows
 
     @ViewBuilder
-    private func row(index: Int, line: LyricLine) -> some View {
+    private func row(index: Int, line: LyricLine, proxy: ScrollViewProxy) -> some View {
         let synced = model.isSynced
         if !synced && GeniusProvider.isSectionHeader(line.text) {
             LyricSectionHeader(text: line.text, first: index == 0)
@@ -597,7 +617,7 @@ private struct LyricsList: View {
                     systemReduceMotion: systemReduceMotion,
                     picking: picking,
                     canSeek: synced,
-                    onTap: { seek(line) }
+                    onTap: { seek(index: index, line: line, proxy: proxy) }
                 )
             } else {
                 let focus = model.focusLine
@@ -622,7 +642,7 @@ private struct LyricsList: View {
                     picking: picking,
                     picked: picks.contains(index),
                     canPick: canPick,
-                    onTap: { seek(line) },
+                    onTap: { seek(index: index, line: line, proxy: proxy) },
                     onPick: { onPick(index) },
                     onToggle: { onToggle(index) }
                 )
@@ -630,12 +650,22 @@ private struct LyricsList: View {
         }
     }
 
-    private func seek(_ line: LyricLine) {
+    private func seek(index: Int, line: LyricLine, proxy: ScrollViewProxy) {
         guard model.isSynced else { return }
         // A lower-half tap that just brought the controls back isn't also a seek. The two
         // gestures end on the same touch, in either order, so the check waits a turn.
         DispatchQueue.main.async {
             if let revealed = tapRevealedAt, Date().timeIntervalSince(revealed) < 0.4 { return }
+            catchUpAt = nil
+            model.lockToLine(index)
+            placedTrack = trackKey
+            let gap = line.isGap ? index : nil
+            if fan.elapsedMs != 0 { endFan(run: fan.run) }
+            followScroll.began(track: trackKey, now: Date(), duration: 0.28)
+            withAnimation(LyricMotion.easing(milliseconds: 280, reduceMotion: systemReduceMotion)) {
+                openGap = gap
+                proxy.scrollTo(index, anchor: LyricsPanelMetrics.followAnchor)
+            }
             onSeek(line.timeMs)
         }
     }

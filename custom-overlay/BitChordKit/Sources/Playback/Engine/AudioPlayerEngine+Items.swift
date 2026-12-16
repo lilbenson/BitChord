@@ -21,8 +21,9 @@ extension AudioPlayerEngine {
     /// Opens `item` on the session deck at `start`. `reason` nil is a retry of the same item
     /// (no announcement, and the retry budget carries over).
     func openItem(_ item: PlayableItem, at start: TimeInterval, reason: ItemChangeReason?, source: PlayableItem.Source? = nil) {
-        loadGeneration += 1
-        let generation = loadGeneration
+        let gen = bumpPlaybackGeneration()
+        let generation = gen.load
+        let token = gen.token
         // The item's own preload, still opening it (a skip or a track end that came first): the load
         // joins that open before the preload lets go of it. Cancelled first, the preload was its only
         // waiter, so the resolve under way was thrown away and started again from nothing.
@@ -56,14 +57,14 @@ extension AudioPlayerEngine {
             do {
                 let opening = ContinuousClock.now
                 let entry = try await self.makeEntry(for: item, on: deck, source: source, joined: joined, preciselyTimed: start > 0)
-                guard generation == self.loadGeneration, deck === self.active else { return }
+                guard !Task.isCancelled, generation == self.loadGeneration, token == self.playbackGeneration, deck === self.active else { return }
                 let opened = TrackLog.ms(since: opening)
                 var at = start
                 if self.skipSilence, start <= 0.05, let lead = await self.leadingSkipTarget(for: item.id) {
                     at = lead
                 }
                 PlaybackLog.debug("\(item.id) opened in \(opened)ms (source and tracks); starting at \(at)s", about: item.trackID)
-                guard generation == self.loadGeneration, deck === self.active else { return }
+                guard !Task.isCancelled, generation == self.loadGeneration, token == self.playbackGeneration, deck === self.active else { return }
                 deck.rate = self.rate
                 deck.volume = 1
                 #if os(iOS)
@@ -79,7 +80,7 @@ extension AudioPlayerEngine {
             } catch is CancellationError {
                 return
             } catch {
-                guard generation == self.loadGeneration else { return }
+                guard !Task.isCancelled, generation == self.loadGeneration, token == self.playbackGeneration else { return }
                 self.isLoadingItem = false
                 self.updatePlayingState()
                 self.handleFailure(itemID: item.id, error: error)
@@ -376,17 +377,18 @@ extension AudioPlayerEngine {
         preloadingItemID = next.id
         preloadGeneration += 1
         let generation = preloadGeneration
+        let token = playbackGeneration
         preloadTask = Task { [weak self] in
             guard let self else { return }
             // Done, one way or another: the next refresh may start it again (a failed open is retried).
             defer { if generation == self.preloadGeneration { self.preloadingItemID = nil } }
             do {
                 let entry = try await self.makeEntry(for: next, on: deck)
-                guard self.upcomingItem?.id == next.id, deck === self.active, deck.current === currentEntry else { return }
+                guard !Task.isCancelled, token == self.playbackGeneration, self.upcomingItem?.id == next.id, deck === self.active, deck.current === currentEntry else { return }
                 if self.skipSilence, let target = self.silenceMaps[next.id]?.startPosition(policy: self.configuration.skipSilencePolicy) {
                     // Pre-seeked while queued, so the gapless advance lands past the silent intro.
                     await entry.playerItem.seek(to: CMTime(seconds: target, preferredTimescale: 1_000), toleranceBefore: .zero, toleranceAfter: .zero)
-                    guard self.upcomingItem?.id == next.id, deck === self.active, deck.current === currentEntry else { return }
+                    guard !Task.isCancelled, token == self.playbackGeneration, self.upcomingItem?.id == next.id, deck === self.active, deck.current === currentEntry else { return }
                 }
                 deck.enqueue(entry)
             } catch is CancellationError {

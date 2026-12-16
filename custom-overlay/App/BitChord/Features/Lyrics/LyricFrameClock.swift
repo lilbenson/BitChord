@@ -36,6 +36,11 @@ final class LyricFrameClock {
     private let listeners = NSHashTable<AnyObject>.weakObjects()
     /// Frames the clock must keep ticking for even while paused (the translation particles).
     private var animatingUntil: CFTimeInterval = 0
+    /// Seek protection guard: locks `positionMs` to a freshly tapped lyric timestamp until the
+    /// player finishes seeking (or the protection window elapses) so stale ticks never snap back.
+    private var seekLockUntil: CFTimeInterval = 0
+    private var seekLockedPositionMs: Int?
+    private var seekLockToken: UInt64 = 0
     /// Whether the panel is on screen and the app is in the foreground. The loop is a request to
     /// render continuously; that is right for a lyric being read and wrong for a phone in a pocket.
     /// Coming back re-syncs at once (Android restarts its clock effect on `foreground`).
@@ -72,6 +77,9 @@ final class LyricFrameClock {
     /// A new track: forget the last one's reports so its position can't be taken for a seek.
     func reset(positionMs: Int, isPlaying: Bool) {
         let at = now()
+        seekLockUntil = 0
+        seekLockedPositionMs = nil
+        seekLockToken &+= 1
         reconciler = LyricClockReconciler(initialReportedMs: positionMs, initialObservedAtMs: Int((at * 1_000).rounded()), initialPlaying: isPlaying)
         self.positionMs = positionMs
         self.isPlaying = isPlaying
@@ -82,8 +90,56 @@ final class LyricFrameClock {
         updateLink()
     }
 
+    /// Locks the lyric clock onto a tapped lyric timestamp for `duration` seconds (default 0.35 s)
+    /// until the underlying `AVPlayer.seek` completion callback settles.
+    @discardableResult
+    func lockForSeek(positionMs targetMs: Int, isPlaying: Bool, duration: CFTimeInterval = 0.35) -> UInt64 {
+        let at = now()
+        seekLockToken &+= 1
+        let token = seekLockToken
+        seekLockedPositionMs = targetMs
+        seekLockUntil = at + duration
+        reconciler = LyricClockReconciler(initialReportedMs: targetMs, initialObservedAtMs: Int((at * 1_000).rounded()), initialPlaying: isPlaying)
+        self.positionMs = targetMs
+        self.isPlaying = isPlaying
+        reportedMs = targetMs
+        reportedAt = at
+        publish()
+        updateLink()
+        return token
+    }
+
+    /// Releases the active seek protection lock once `AVPlayer.seek` completes.
+    func endSeekLock(token: UInt64, actualPositionMs: Int?, isPlaying: Bool) {
+        guard token == seekLockToken else { return }
+        let at = now()
+        seekLockUntil = 0
+        seekLockedPositionMs = nil
+        let settled = actualPositionMs ?? positionMs
+        reconciler = LyricClockReconciler(initialReportedMs: settled, initialObservedAtMs: Int((at * 1_000).rounded()), initialPlaying: isPlaying)
+        self.positionMs = settled
+        self.isPlaying = isPlaying
+        reportedMs = settled
+        reportedAt = at
+        publish()
+        updateLink()
+    }
+
+    private var isSeekLocked: Bool {
+        guard seekLockedPositionMs != nil else { return false }
+        if now() < seekLockUntil { return true }
+        seekLockedPositionMs = nil
+        seekLockUntil = 0
+        return false
+    }
+
     /// A position report from the player, already shifted by the lyrics offset.
     func report(positionMs reported: Int, isPlaying: Bool) {
+        if isSeekLocked {
+            self.isPlaying = isPlaying
+            updateLink()
+            return
+        }
         let at = now()
         let displayed = positionMs
         positionMs = reconciler.reconcile(
@@ -105,7 +161,7 @@ final class LyricFrameClock {
     /// while nobody was looking) jump. A playing engine that hasn't reported anything new since the
     /// last report is itself stale, so the report plus the time since it stays the best estimate.
     func resync() {
-        guard let source else { return }
+        guard !isSeekLocked, let source else { return }
         let current = source()
         if current.isPlaying, isPlaying, current.positionMs == reportedMs { return }
         report(positionMs: current.positionMs, isPlaying: current.isPlaying)
@@ -113,12 +169,18 @@ final class LyricFrameClock {
 
     /// One frame: advance from the authoritative report, not the held display value — otherwise
     /// each small correction would accumulate into permanent drift. Re-polls `source()` when a
-    /// report is more than 120 ms old so buffering stalls or audio clock shifts reconcile at once.
+    /// report is more than 100 ms old so buffering stalls or audio clock shifts reconcile at once.
     func advance() {
         let at = now()
         let resumed = lastFrameAt.map { at - $0 > Self.frameGap } ?? true
         lastFrameAt = at
-        if resumed || (isPlaying && at - reportedAt >= 0.12) { resync() }
+        if isSeekLocked {
+            if let locked = seekLockedPositionMs { positionMs = locked }
+            publish()
+            if !isPlaying && now() >= animatingUntil { updateLink() }
+            return
+        }
+        if resumed || (isPlaying && at - reportedAt >= 0.10) { resync() }
         if reconciler.isAdvancing {
             let elapsed = Int(((now() - reportedAt) * 1_000).rounded())
             // Cap free-running interpolation to 300 ms between engine polls so a silent stall can

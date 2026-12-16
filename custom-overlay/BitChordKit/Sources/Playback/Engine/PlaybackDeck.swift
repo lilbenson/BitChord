@@ -232,7 +232,7 @@ final class PlaybackDeck: TransitionDeck {
     func observePeriodically(every interval: TimeInterval, handler: @escaping @MainActor (PlaybackDeck) -> Void) {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: interval, preferredTimescale: 1_000),
+            forInterval: CMTime(seconds: interval, preferredTimescale: 600),
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -458,8 +458,29 @@ final class PlaybackDeck: TransitionDeck {
     }
 
     private func detachAll() {
-        if let current { unwatch(current) }
-        if let queued { unwatch(queued) }
+        stopHolding()
+        resetPreroll()
+        player.pause()
+        if let current {
+            unwatch(current)
+            current.playerItem.cancelPendingSeeks()
+            current.playerItem.audioMix = nil
+        }
+        if let queued {
+            unwatch(queued)
+            queued.playerItem.cancelPendingSeeks()
+            queued.playerItem.audioMix = nil
+        }
+        // Defensively clear any remaining observers so rapid item swaps can never leak or stall.
+        for observations in itemObservations.values {
+            observations.forEach { $0.invalidate() }
+        }
+        itemObservations.removeAll()
+        for tokens in itemNotifications.values {
+            tokens.forEach(NotificationCenter.default.removeObserver)
+        }
+        itemNotifications.removeAll()
+        current = nil
         queued = nil
         player.removeAllItems()
     }
@@ -665,8 +686,8 @@ final class PlaybackDeck: TransitionDeck {
     var position: TimeInterval {
         if let pendingSeek { return pendingSeek }
         guard current != nil else { return 0 }
-        let time = player.currentTime()
-        return time.isNumeric && time.seconds.isFinite ? max(time.seconds, 0) : 0
+        let seconds = CMTimeGetSeconds(player.currentTime())
+        return seconds.isFinite ? max(seconds, 0) : 0
     }
 
     var knownDuration: TimeInterval? { current?.duration }
@@ -756,15 +777,16 @@ final class PlaybackDeck: TransitionDeck {
                     }
                 }
             },
-            // Bytes arriving while the player waits are what lets it start (see `startIfBuffered`).
+            // Bytes arriving while waiting or held let playback start/resume (single KVO per item).
             entry.playerItem.observe(\.loadedTimeRanges, options: [.new]) { [weak self] _, _ in
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.startIfBuffered() } }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        self?.startIfBuffered()
+                        self?.resumeIfBytesArrived()
+                    }
+                }
             },
         ]
-        // Bytes arriving are what ends a hold.
-        itemObservations[key]?.append(entry.playerItem.observe(\.loadedTimeRanges, options: [.new]) { [weak self] _, _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.resumeIfBytesArrived() } }
-        })
         let center = NotificationCenter.default
         itemNotifications[key] = [
             center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: entry.playerItem, queue: .main) { [weak self, weak entry] _ in

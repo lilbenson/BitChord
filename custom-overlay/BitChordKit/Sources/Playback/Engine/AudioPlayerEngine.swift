@@ -53,7 +53,7 @@ public final class AudioPlayerEngine {
             artworkSession: URLSession = BitChordHTTP.session,
             skipSilencePolicy: SkipSilencePolicy = .standard,
             scansAheadForSilence: Bool = true,
-            positionUpdateInterval: TimeInterval = 0.25,
+            positionUpdateInterval: TimeInterval = 0.1,
             sampleInterval: TimeInterval = 5
         ) {
             self.audioProcessorFactory = audioProcessorFactory
@@ -82,8 +82,10 @@ public final class AudioPlayerEngine {
     public internal(set) var isBuffering = false
     /// The last item finished with nothing after it; ``play()`` starts it over.
     public internal(set) var hasEnded = false
-    /// Seconds into ``currentItem``.
+    /// Seconds into ``currentItem`` (sampled every 0.1 s).
     public internal(set) var position: TimeInterval = 0
+    /// Direct live playhead read via `CMTimeGetSeconds(player.currentTime())` for high-precision lyrics sync.
+    public var livePosition: TimeInterval { active.position }
     /// Length of ``currentItem``: the decoder's once known, else the catalogue's; 0 when unknown.
     public internal(set) var duration: TimeInterval = 0
     /// Length of ``currentItem`` reported by the decoder (or known segmented playlist length), nil
@@ -213,6 +215,9 @@ public final class AudioPlayerEngine {
     /// The player said it was playing at `from` and its clock hasn't been seen to move since.
     @ObservationIgnored var clockWatch: (entry: DeckEntry, from: TimeInterval, since: ContinuousClock.Instant, after: String)?
     @ObservationIgnored var loadGeneration = 0
+    /// Monotonically increasing generation token guarding every async stream/item load so stale
+    /// preparations from rapid skipping are discarded before touching `AVPlayer`.
+    @ObservationIgnored public private(set) var playbackGeneration: UInt64 = 0
     @ObservationIgnored var loadTask: Task<Void, Never>?
     /// The ``loadTask`` waiting to reopen after a media-services reset an item reported, which the
     /// other items reporting the same reset don't start again.
@@ -396,9 +401,58 @@ public final class AudioPlayerEngine {
         playWhenReady ? pause() : play()
     }
 
+    /// Cancels any in-flight item load / preload / swap and safely detaches active observers on the
+    /// main thread. Used when debouncing rapid consecutive track skips so stale resolves stop at once.
+    public func cancelPendingLoad(showing item: PlayableItem? = nil, playWhenReady play: Bool? = nil) {
+        cancelSwap()
+        crossfade.onSkipRequested()
+        bumpPlaybackGeneration()
+        loadTask?.cancel()
+        loadTask = nil
+        preloadTask?.cancel()
+        preloadTask = nil
+        preloadingItemID = nil
+        armTask?.cancel()
+        armTask = nil
+        statsTask?.cancel()
+        statsTask = nil
+        for flight in openingAudio.values {
+            flight.task.cancel()
+        }
+        openingAudio.removeAll()
+        if let play { setPlayWhenReady(play) }
+        active.pause()
+        active.clear()
+        standby.retire(rate: rate)
+        hasEnded = false
+        if let item {
+            currentItem = item
+            duration = item.duration ?? 0
+            position = 0
+            lastError = nil
+            stats = nil
+            signalPath = nil
+            isLoadingItem = true
+            publishNowPlaying()
+        } else {
+            isLoadingItem = false
+        }
+        updatePlayingState()
+    }
+
+    @discardableResult
+    func bumpPlaybackGeneration() -> (load: Int, token: UInt64) {
+        loadGeneration += 1
+        playbackGeneration &+= 1
+        return (loadGeneration, playbackGeneration)
+    }
+
     /// Moves the playhead. Drops any crossfade in flight.
-    public func seek(to time: TimeInterval) {
-        guard currentItem != nil else { return }
+    public func seek(to time: TimeInterval, completion: (@MainActor (Bool) -> Void)? = nil) {
+        guard currentItem != nil else {
+            completion?(false)
+            return
+        }
         crossfade.onSeek()
         endLiveSkip()
         shortEnd = nil
@@ -414,14 +468,19 @@ public final class AudioPlayerEngine {
             openItem(item, at: target, reason: nil)
             publishNowPlaying()
             checkpoint()
+            completion?(true)
             return
         }
         let seeking = ContinuousClock.now
-        active.seek(to: target) { [weak self] _ in
-            guard let self else { return }
+        active.seek(to: target) { [weak self] finished in
+            guard let self else {
+                completion?(finished)
+                return
+            }
             self.position = self.active.position
             self.publishNowPlaying()
             self.logClock("a seek to \(String(format: "%.3f", target))s, \(TrackLog.ms(since: seeking))ms after it was asked for", on: self.active)
+            completion?(finished)
         }
         publishNowPlaying()
         checkpoint()
@@ -448,7 +507,7 @@ public final class AudioPlayerEngine {
         cancelSwap()
         crossfade.onSkipRequested()
         crossfade.release()
-        loadGeneration += 1
+        bumpPlaybackGeneration()
         [loadTask, preloadTask, armTask, statsTask].forEach { $0?.cancel() }
         active.pause()
         active.clear()

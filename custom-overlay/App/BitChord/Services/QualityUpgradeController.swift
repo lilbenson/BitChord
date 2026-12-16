@@ -573,6 +573,23 @@ final class QualityUpgradeController {
         if status?.videoId == song.videoId, status?.isUpgrading == true { status = nil }
     }
 
+    /// Immediately cancels any in-flight lossless upgrade lookup (called on rapid track skips so
+    /// obsolete network/plugin queries never finish or touch player state).
+    func cancelActiveUpgrade() {
+        if let activeJob = job {
+            activeJob.cancel()
+            job = nil
+        }
+        if let activeId = jobVideoId {
+            upgrade.setAside(activeId)
+            jobVideoId = nil
+            candidate = nil
+        }
+        if status?.isUpgrading == true {
+            status = nil
+        }
+    }
+
     /// Ephemeral one-track lossless upgrade requested from the song action menu (works even when
     /// the current network ceiling is non-lossless, e.g. Cellular set to High/Medium, without ever
     /// modifying the user's saved Wi-Fi or Cellular quality settings).
