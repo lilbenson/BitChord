@@ -10,8 +10,10 @@ fi
 REPO="lilbenson/BitChord"
 RELEASE_TAG="custom-ui-1.3.4"
 BRANCH="custom-ui-1.3.4"
+KEEP_LATEST_IPAS="${KEEP_LATEST_IPAS:-3}"
 
-IPA_PATH=$(ls -1 build/*.ipa | head -n 1)
+# Match strictly `build/BitChord-*.ipa` so no `0-` prefixed or unrelated file is ever uploaded.
+IPA_PATH=$(ls -1 build/BitChord-*.ipa | head -n 1)
 IPA_NAME=$(basename "$IPA_PATH")
 IPA_SIZE=$(stat -f%z "$IPA_PATH")
 DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${RELEASE_TAG}/${IPA_NAME}"
@@ -89,6 +91,69 @@ with urllib.request.urlopen(req) as resp:
     print("Uploaded release asset:", resp.status)
 PY
 fi
+
+# List all `BitChord-*.ipa` assets on the `custom-ui-1.3.4` Release via GitHub REST API,
+# sort by `created_at` descending (newest -> oldest), keep only the newest 3, and delete
+# the 4th and older `.ipa` assets (leaving all non-`.ipa` assets untouched).
+export TOKEN REPO RELEASE_TAG KEEP_LATEST_IPAS
+python3 - <<'PY'
+import fnmatch, json, os, urllib.request
+
+token = os.environ["TOKEN"]
+repo = os.environ["REPO"]
+tag = os.environ["RELEASE_TAG"]
+keep_count = max(int(os.environ.get("KEEP_LATEST_IPAS", "3")), 1)
+
+api_headers = {
+    "Authorization": f"Bearer {token}",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "CircleCI-BitChord-Release-Pruner",
+}
+
+def api_req(method, url):
+    req = urllib.request.Request(url, headers=api_headers, method=method)
+    with urllib.request.urlopen(req) as resp:
+        raw = resp.read()
+        return json.loads(raw.decode("utf-8")) if raw else None
+
+release = api_req("GET", f"https://api.github.com/repos/{repo}/releases/tags/{tag}")
+release_id = release["id"]
+
+all_assets = []
+page = 1
+while True:
+    batch = api_req(
+        "GET",
+        f"https://api.github.com/repos/{repo}/releases/{release_id}/assets?per_page=100&page={page}",
+    ) or []
+    if not batch:
+        break
+    all_assets.extend(batch)
+    if len(batch) < 100:
+        break
+    page += 1
+
+ipa_assets = [
+    a for a in all_assets
+    if fnmatch.fnmatchcase(a.get("name", ""), "BitChord-*.ipa")
+]
+ipa_assets.sort(key=lambda a: (a.get("created_at") or "", a.get("id") or 0), reverse=True)
+
+kept = ipa_assets[:keep_count]
+stale = ipa_assets[keep_count:]
+
+print(f"Found {len(ipa_assets)} BitChord-*.ipa asset(s) on release '{tag}'; keeping newest {len(kept)}:")
+for a in kept:
+    print(f"  [KEEP]   {a.get('name')} (created_at={a.get('created_at')}, id={a.get('id')})")
+
+for a in stale:
+    asset_id = a["id"]
+    name = a.get("name")
+    created_at = a.get("created_at")
+    api_req("DELETE", f"https://api.github.com/repos/{repo}/releases/assets/{asset_id}")
+    print(f"  [DELETE] {name} (created_at={created_at}, id={asset_id})")
+PY
 
 # Sync explicitly with the branch ref (never the tag of the same name) before editing custom-source.json.
 AUTH_URL="https://x-access-token:${TOKEN}@github.com/${REPO}.git"

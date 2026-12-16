@@ -1,0 +1,57 @@
+version: 2.1
+
+parameters:
+  manual_build:
+    type: boolean
+    default: false
+    description: "Set to true when manually triggering a fallback IPA build on CircleCI. Defaults to false so normal pushes consume 0 credits."
+  xcode_version:
+    type: string
+    default: "26.4.0"
+    description: "CircleCI macOS Xcode image version used for the fallback build."
+
+jobs:
+  build-custom-ipa:
+    macos:
+      xcode: << pipeline.parameters.xcode_version >>
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+
+      - run:
+          name: Apply custom-overlay files to workspace
+          command: |
+            set -euo pipefail
+            echo "Syncing custom-overlay/ into workspace..."
+            cp -R custom-overlay/. .
+            ls -la custom-overlay/App/BitChord/Features/Browse/HomeScreen.swift \
+                   custom-overlay/App/BitChord/Features/Collections/LibraryScreen.swift \
+                   custom-overlay/App/BitChord/Features/Collections/CollectionsStore.swift
+
+      - run:
+          name: Build unsigned custom IPA
+          no_output_timeout: 30m
+          command: |
+            set -euo pipefail
+            xcodebuild -version
+            bash scripts/build-custom-ipa.sh
+
+      - store_artifacts:
+          path: build
+          destination: ipa
+
+      - run:
+          name: Publish IPA to GitHub Releases and prune old IPAs (keep latest 3)
+          command: |
+            set -euo pipefail
+            KEEP_LATEST_IPAS=3 bash scripts/circleci_publish_release.sh
+
+workflows:
+  build-custom-ipa:
+    when: << pipeline.parameters.manual_build >>
+    jobs:
+      - build-custom-ipa:
+          filters:
+            branches:
+              only:
+                - custom-ui-1.3.4

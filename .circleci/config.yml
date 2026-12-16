@@ -41,8 +41,10 @@ jobs:
           destination: ipa
 
       - run:
-          name: Publish IPA to GitHub Releases and update custom-source.json
-          command: bash scripts/circleci_publish_release.sh
+          name: Publish IPA to GitHub Releases and prune old IPAs (keep latest 3)
+          command: |
+            set -euo pipefail
+            KEEP_LATEST_IPAS=3 bash scripts/circleci_publish_release.sh
 
 workflows:
   build-custom-ipa:
