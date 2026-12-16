@@ -20,6 +20,8 @@ final class SourcesModel {
     private(set) var catalogFromRemote = false
     private(set) var addingCatalogIDs: Set<String> = []
     private(set) var catalogFeedback: [String: (message: String, isError: Bool)] = [:]
+    /// Error alert shown when a one-click catalog source fails Manifest JSON pre-check.
+    var catalogErrorAlert: String?
 
     init(registry: SourceRegistry) {
         self.registry = registry
@@ -142,10 +144,9 @@ final class SourcesModel {
         return registry.duplicateOf(entry.url) != nil || registry.duplicateOf(normalized) != nil
     }
 
-    /// One-click import & enable for a catalog source. Uses `SourceRegistry.identify` so the
-    /// manifest & format are 100% aligned with BitChord's addon pipeline; if the server is
-    /// temporarily sleeping or slow, still stores the normalized `.addon` config so multi-source
-    /// fallback can probe and use it once awake.
+    /// One-click import & enable for a catalog source. Runs strict Manifest JSON pre-flight
+    /// verification first; if the server is unreachable or does not return a valid addon manifest,
+    /// surfaces an error alert and aborts without writing a broken entry into the active list.
     func oneClickAdd(_ entry: SourceCatalogEntry) async {
         guard !addingCatalogIDs.contains(entry.id) else { return }
         guard !isCatalogEntryInstalled(entry) else { return }
@@ -155,12 +156,27 @@ final class SourcesModel {
 
         let trimmed = entry.url.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
+            _ = try await SourcesCatalogService.verifyAddonManifest(at: trimmed)
             var identified = try await registry.identify(trimmed)
             if registry.duplicateOf(identified.baseUrl) != nil {
                 catalogFeedback[entry.id] = (
                     LanguageBundle.isTraditionalChinese ? "此音源已在清單中" : "Already added",
                     false
                 )
+                return
+            }
+            let health = await registry.probeCandidate(identified)
+            guard health.isOk else {
+                let reason: String
+                switch health {
+                case .rejected(let msg), .unreachable(let msg): reason = msg
+                case .ok: reason = ""
+                }
+                let errText = LanguageBundle.isTraditionalChinese
+                    ? "外掛驗證失敗：\(reason.isEmpty ? "伺服器無法回應合法外掛" : reason)"
+                    : "Addon verification failed: \(reason)"
+                catalogFeedback[entry.id] = (errText, true)
+                catalogErrorAlert = errText
                 return
             }
             if identified.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -174,32 +190,12 @@ final class SourcesModel {
             )
             await refreshHealth()
         } catch {
-            let normalized = SourcesCatalogService.normalizedBaseURL(from: trimmed)
-            guard !normalized.isEmpty, let parsed = URL(string: normalized),
-                  let scheme = parsed.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-                catalogFeedback[entry.id] = (
-                    LanguageBundle.isTraditionalChinese ? "無效的音源網址" : "Invalid source URL",
-                    true
-                )
-                return
-            }
-            if registry.duplicateOf(normalized) != nil {
-                catalogFeedback[entry.id] = (
-                    LanguageBundle.isTraditionalChinese ? "此音源已在清單中" : "Already added",
-                    false
-                )
-                return
-            }
-            var fallback = SourceConfig(kind: .addon)
-            fallback.baseUrl = normalized
-            fallback.label = entry.name
-            fallback.enabled = true
-            registry.add(fallback)
-            catalogFeedback[entry.id] = (
-                LanguageBundle.isTraditionalChinese ? "已加入清單（待背景連線驗證）" : "Added (verifying connection)",
-                false
-            )
-            await refreshHealth()
+            let reason = error.localizedDescription
+            let errText = reason.isEmpty
+                ? (LanguageBundle.isTraditionalChinese ? "外掛 Manifest 驗證失敗，已中止新增。" : "Invalid addon manifest; aborted.")
+                : reason
+            catalogFeedback[entry.id] = (errText, true)
+            catalogErrorAlert = errText
         }
     }
 }
@@ -231,16 +227,32 @@ final class AddonEditorModel {
     var title: String { isNew ? L10n.addAddon : original.displayName }
     var canSubmit: Bool { !url.trimmingCharacters(in: .whitespaces).isEmpty && !busy }
 
-    /// Runs the check; returns true when the source was stored.
+    /// Runs strict Manifest JSON pre-check, identifies the addon, refuses duplicates and invalid
+    /// endpoints, and probes health. Never writes an unverified/broken addon into the active list.
     @discardableResult
     func run(save: Bool) async -> Bool {
         busy = true
         status = nil
         defer { busy = false }
+        let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
         let editing = isNew ? nil : original
+
+        // Strict Manifest JSON pre-check for new addons (and existing `.addon` edits) so invalid
+        // URLs never enter the active sources list with "No manifest at that URL".
+        if editing == nil || editing?.kind == .addon {
+            do {
+                _ = try await SourcesCatalogService.verifyAddonManifest(at: trimmedURL)
+            } catch {
+                statusIsGood = false
+                let message = error.localizedDescription
+                status = message.isEmpty ? L10n.sourceUnrecognised : message
+                return false
+            }
+        }
+
         let found: SourceConfig
         do {
-            found = try await registry.identify(url.trimmingCharacters(in: .whitespacesAndNewlines), editing: editing)
+            found = try await registry.identify(trimmedURL, editing: editing)
         } catch {
             statusIsGood = false
             let message = error.localizedDescription
@@ -261,6 +273,7 @@ final class AddonEditorModel {
         case .rejected(let reason), .unreachable(let reason): status = reason
         }
         guard save else { return false }
+        guard health.isOk else { return false }
         if isNew { registry.add(found) } else { registry.update(found) }
         return true
     }

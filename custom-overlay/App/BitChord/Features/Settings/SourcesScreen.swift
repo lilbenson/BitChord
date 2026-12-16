@@ -51,6 +51,17 @@ struct SourcesScreen: View {
             } message: {
                 Text(L10n.jiosaavnMismatchWarning)
             }
+            .alert(
+                LanguageBundle.isTraditionalChinese ? "外掛驗證失敗" : "Addon Verification Failed",
+                isPresented: Binding(
+                    get: { model.catalogErrorAlert != nil },
+                    set: { if !$0 { model.catalogErrorAlert = nil } }
+                )
+            ) {
+                Button(L10n.done, role: .cancel) { model.catalogErrorAlert = nil }
+            } message: {
+                Text(model.catalogErrorAlert ?? "")
+            }
     }
 }
 
@@ -106,7 +117,9 @@ struct SourcesList: View {
                     .moveDisabled(true)
             }
 
-            RecommendedSourcesSection(model: model)
+            if !model.catalogEntries.isEmpty {
+                RecommendedSourcesSection(model: model)
+            }
 
             // Personal libraries rather than catalogues: they hold the listener's own files and
             // take no part in the ranking above.
@@ -177,7 +190,9 @@ private struct SourceRow: View {
                 Text("\(position)")
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
-                    .frame(width: 18, alignment: .leading)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 26, alignment: .leading)
                 Spacer().frame(width: 6)
                 SettingsIcon(symbol: symbol)
                 Spacer().frame(width: SettingsMetrics.iconGap)
@@ -235,7 +250,7 @@ private struct AddSourceRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 0) {
-                Spacer().frame(width: 24)
+                Spacer().frame(width: 32)
                 Image(systemName: "plus")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Color.accentColor)

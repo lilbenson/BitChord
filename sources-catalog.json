@@ -1,30 +1,5 @@
 {
   "version": 1,
   "updatedAt": "2026-12-16",
-  "sources": [
-    {
-      "id": "muzo-data",
-      "name": "Muzo Data",
-      "url": "https://muzo-data.vercel.app",
-      "maxQuality": "Hi-Res FLAC",
-      "description": "支援 24-bit Hi-Res FLAC 與 CD 無損串流（每日免費額度）",
-      "status": "available"
-    },
-    {
-      "id": "dab-hifi-lossless",
-      "name": "DAB Hi-Res",
-      "url": "https://dab.yeet.su",
-      "maxQuality": "Hi-Res FLAC",
-      "description": "高解析無損 FLAC 備援來源，主來源額度耗盡時自動切換",
-      "status": "available"
-    },
-    {
-      "id": "hifi-monochrome-mirror",
-      "name": "Monochrome Hi-Fi",
-      "url": "https://monochrome.tf",
-      "maxQuality": "CD 無損",
-      "description": "CD 16-bit/44.1kHz 無損串流備援目錄",
-      "status": "beta"
-    }
-  ]
+  "sources": []
 }

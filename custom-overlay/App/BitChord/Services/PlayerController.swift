@@ -804,6 +804,33 @@ final class PlayerController {
         engine.load(sources.item(for: swapped), startingAt: TimeInterval(positionMs) / 1_000, playWhenReady: nil)
     }
 
+    /// Seamlessly replaces the currently playing track with a user-selected edition (Official Studio
+    /// Audio, Official MV, Live, etc.) without disturbing the queue order, resets quality pins, and
+    /// re-arms the lossless upgrade pipeline for the newly chosen edition.
+    func switchToTrackVersion(_ replacement: Song, atMs positionMs: Int64) {
+        guard let current = currentSong, replacement.videoId != current.videoId else { return }
+        // If the listener deliberately chose an MV edition, keep preferMusicOnly from reverting it.
+        keepVideoId = replacement.isVideo ? replacement.videoId : nil
+        OriginalVersion.shared.unpin(replacement.videoId)
+        sources.streamChoice.forget(replacement.videoId)
+        playbackGeneration &+= 1
+        let gen = playbackGeneration
+        sources.setActivePlaybackGeneration(gen)
+        qualityUpgrades?.cancelActiveUpgrade()
+        let swapped = Self.inQueueSlot(of: current, replacement)
+        let index = queue.state.currentIndex
+        qualityUpgrades?.forget(current)
+        sources.clearRendition(for: current)
+        sources.clearRendition(for: swapped)
+        queue.replaceItems(in: index..<(index + 1), with: [swapped])
+        currentStream = nil
+        engine.load(sources.item(for: swapped, generation: gen), startingAt: TimeInterval(max(positionMs, 0)) / 1_000, playWhenReady: nil)
+        qualityUpgrades?.trackStarted(swapped, previous: current)
+        if !swapped.isVideo {
+            qualityUpgrades?.recheckNetworkAndUpgradeIfEligible(reason: "version-switch", isReplay: false)
+        }
+    }
+
     /// Puts the playing row onto another copy of the same recording at the current position: a
     /// quality upgrade's `stream` under `tag`, or (nil tag) back onto its ordinary copy.
     func reopenCurrent(onRendition tag: String?, stream: ResolvedStream?) {

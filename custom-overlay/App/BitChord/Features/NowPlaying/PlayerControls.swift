@@ -118,8 +118,13 @@ struct PlayerScrubberView: View {
     let scrub: PlayerScrub
     var loading = false
     var badge: PlaybackQualityBadge?
+    /// Inline technical specification revealed in place when tapping the quality badge while
+    /// "Show audio technical info" (`settings.showNerdStats`) is enabled.
+    var technicalSpecs: String? = nil
+    var showsTechnicalSpecsOnTap: Bool = false
 
     @Environment(PlayerController.self) private var player
+    @State private var showingTechnicalSpecs = false
 
     var body: some View {
         let duration = max(player.duration, 0)
@@ -150,12 +155,42 @@ struct PlayerScrubberView: View {
                 .font(.caption.weight(.medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.55))
                 if let badge {
-                    PlayerQualityBadgeView(badge: badge)
-                        .padding(.horizontal, 44)
-                        .transaction { $0.animation = nil }
+                    let canToggleSpecs = showsTechnicalSpecsOnTap && technicalSpecs != nil
+                    let showSpecs = canToggleSpecs && showingTechnicalSpecs
+                    Group {
+                        if canToggleSpecs {
+                            Button {
+                                Haptics.shared.play(.tap)
+                                showingTechnicalSpecs.toggle()
+                            } label: {
+                                if showSpecs, let specs = technicalSpecs {
+                                    Text(specs)
+                                        .font(.caption2.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(.white.opacity(0.78))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 2)
+                                        .background(Color.white.opacity(0.12), in: Capsule())
+                                } else {
+                                    PlayerQualityBadgeView(badge: badge)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .contentShape(Rectangle())
+                            .accessibilityIdentifier("nowPlaying.qualityBadge")
+                        } else {
+                            PlayerQualityBadgeView(badge: badge)
+                        }
+                    }
+                    .padding(.horizontal, 44)
+                    .transaction { $0.animation = nil }
                 }
             }
             .offset(y: -9)
+            .zIndex(1)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(badge.map { "\(L10n.nowPlaying), \($0.playerLabel)" } ?? L10n.nowPlaying)
@@ -171,6 +206,9 @@ struct PlayerScrubberView: View {
         }
         .onChange(of: player.currentSong?.id) {
             scrub.trackDidChange()
+        }
+        .onChange(of: showsTechnicalSpecsOnTap) { _, enabled in
+            if !enabled { showingTechnicalSpecs = false }
         }
     }
 }

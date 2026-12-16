@@ -568,19 +568,6 @@ private struct PortraitPlayer: View {
                         .animation(reduceAnimation ? nil : .spring(response: 0.55, dampingFraction: 0.62), value: player.playWhenReady)
                         .transition(.opacity)
                     }
-                    if main, settings.showNerdStats {
-                        PlayerNerdStatsOverlay(
-                            statsLine: PlayerNerdStatsText.line(PlayerQuality.snapshot(player: player)),
-                            automixLine: PlayerNerdStatsText.automixLine(smartFadeEnabled: settings.smartFadeEnabled, inParty: model.party.inParty, song: song),
-                            lockArt: app.currentCanvas.diagnostic
-                        )
-                        .frame(width: rect.width, height: rect.height, alignment: .bottom)
-                        .scaleEffect(pose.scale)
-                        .offset(pose.offset)
-                        .position(x: rect.midX, y: rect.midY)
-                        .dockStats()
-                        .transition(.opacity)
-                    }
                 }
             }
         }

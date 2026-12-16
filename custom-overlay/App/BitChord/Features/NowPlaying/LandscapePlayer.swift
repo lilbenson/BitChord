@@ -253,18 +253,6 @@ struct LandscapePlayer: View {
                     .docked(open: rect, shape: ArtworkShape(corner: 12, castsShadow: image != nil), pose: pose)
                     .animation(.timingCurve(0.215, 0.61, 0.355, 1, duration: 0.5), value: player.playWhenReady)
                     .animation(.timingCurve(0.215, 0.61, 0.355, 1, duration: 0.5), value: model.scrub.scrubbing)
-                    if settings.showNerdStats && !model.panes.panelOpen {
-                        PlayerNerdStatsOverlay(
-                            statsLine: PlayerNerdStatsText.line(PlayerQuality.snapshot(player: player)),
-                            automixLine: PlayerNerdStatsText.automixLine(smartFadeEnabled: settings.smartFadeEnabled, inParty: model.party.inParty, song: song),
-                            lockArt: app.currentCanvas.diagnostic
-                        )
-                        .frame(width: rect.width, height: rect.height, alignment: .bottom)
-                        .scaleEffect(pose.scale)
-                        .offset(pose.offset)
-                        .position(x: rect.midX, y: rect.midY)
-                        .dockStats()
-                    }
                 }
             }
         }

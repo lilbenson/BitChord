@@ -432,6 +432,56 @@ final class CollectionsStore {
         } catch {}
     }
 
+    /// Replaces `oldSong` in a user-owned playlist with `newSong` (adds the new version first so
+    /// the track is never lost if the add fails, then removes the old `setVideoId` entry and updates
+    /// the cached page in place).
+    @discardableResult
+    func replaceTrackInPlaylist(playlist: UserPlaylist, oldSong: Song, newSong: Song) async -> Bool {
+        guard service.isSignedIn, oldSong.videoId != newSong.videoId else { return false }
+        let browseId = playlist.browseId
+        var currentSongs = pages[browseId]?.songs.value
+        if currentSongs == nil {
+            currentSongs = try? await service.allSongs(browseId)
+        }
+        guard let list = currentSongs,
+              let oldIndex = list.firstIndex(where: {
+                  if let svid = oldSong.setVideoId, !svid.isEmpty, let itemSvid = $0.setVideoId {
+                      return itemSvid == svid
+                  }
+                  return $0.videoId == oldSong.videoId
+              }) else {
+            return false
+        }
+        let targetOld = list[oldIndex]
+        do {
+            let added = try await service.addToPlaylist(playlistId: playlist.playlistId, videoIds: [newSong.videoId])
+            var updatedSong = newSong
+            updatedSong.setVideoId = added[newSong.videoId]
+            if let oldSetId = targetOld.setVideoId, !oldSetId.isEmpty {
+                try? await service.removeFromPlaylist(
+                    playlistId: playlist.playlistId,
+                    entries: [PlaylistEntryRef(setVideoId: oldSetId, videoId: targetOld.videoId)]
+                )
+            }
+            libraryStale = true
+            updatePage(browseId) { page in
+                guard var songs = page.songs.value else { return }
+                if let idx = songs.firstIndex(where: {
+                    if let oldSetId = targetOld.setVideoId, !oldSetId.isEmpty {
+                        return $0.setVideoId == oldSetId
+                    }
+                    return $0.videoId == targetOld.videoId
+                }) {
+                    songs[idx] = updatedSong
+                    page.songs = .success(songs)
+                }
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
     /// Drops several entries from a playlist in one edit (the Edit sheet's multi-select delete).
     /// Rows without a per-entry id can't be named to YouTube and are left alone; the open page
     /// follows the removal. False when the write failed or nothing could be named.

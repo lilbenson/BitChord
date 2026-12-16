@@ -304,7 +304,13 @@ struct PlayerDeck: View {
                     withAnimation(NowPlayingMotion.collapse) { model.panes.openLyrics() }
                 }
             }
-            PlayerScrubberView(scrub: model.scrub, loading: player.isSwappingVersion, badge: PlayerQuality.badge(player: player, app: app))
+            PlayerScrubberView(
+                scrub: model.scrub,
+                loading: player.isSwappingVersion,
+                badge: PlayerQuality.badge(player: player, app: app),
+                technicalSpecs: PlayerNerdStatsText.compactBadgeSpec(PlayerQuality.snapshot(player: player)),
+                showsTechnicalSpecsOnTap: settings.showNerdStats
+            )
             // Equal vertical rhythm across credits, lyric+scrubber, transport, and volume in portrait,
             // while keeping compact landscape controls cleanly separated with zero overlap.
             if distributed {

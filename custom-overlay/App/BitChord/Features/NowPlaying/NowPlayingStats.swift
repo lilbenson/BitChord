@@ -86,6 +86,38 @@ enum PlayerNerdStatsText {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    /// Compact inline technical specification shown when tapping the quality badge under the
+    /// scrubber (e.g. `FLAC · 24-bit/96 kHz · 立體聲` or `AAC · 44.1 kHz · 128 kbps · 立體聲`).
+    static func compactBadgeSpec(_ snapshot: NerdStats.Snapshot?) -> String? {
+        guard let snapshot else { return nil }
+        var parts: [String] = []
+        if let codec = NerdStats.codecLabel(snapshot.mimeType) { parts.append(codec) }
+        let formattedRate: String? = snapshot.sampleRateHz.map { hz in
+            let khz = Double(hz) / 1_000
+            if abs(khz.rounded() - khz) < 0.05 {
+                return "\(Int(khz.rounded())) kHz"
+            }
+            return String(format: "%.1f kHz", locale: Locale(identifier: "en_US_POSIX"), khz)
+        }
+        if let bitDepth = snapshot.bitDepth, let rate = formattedRate {
+            parts.append("\(bitDepth)-bit/\(rate)")
+        } else {
+            if let bitDepth = snapshot.bitDepth { parts.append(L10n.bitDepth(bitDepth)) }
+            if let rate = formattedRate { parts.append(rate) }
+        }
+        if let kbps = snapshot.bitrateKbps, !snapshot.isLossless {
+            parts.append("\(kbps) kbps")
+        }
+        if let channels = snapshot.channels {
+            switch channels {
+            case 1: parts.append(L10n.mono)
+            case 2: parts.append(L10n.stereo)
+            default: parts.append(L10n.channelCount(channels))
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     /// The dimmer second line, about the app rather than the audio: why Automix isn't analysing.
     /// Only while Automix is on — otherwise it would report on analysis nothing is going to use.
     /// A party is the broader rule, so it is named ahead of the video one.

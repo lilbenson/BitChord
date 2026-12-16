@@ -25,6 +25,7 @@ struct SongActionsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var pickingSleepTimer = false
     @State private var pickingLosslessVersion = false
+    @State private var pickingTrackVersion = false
     @State private var manualMappingRevision = 0
     @State private var confirmCellularLossless = false
     @State private var links: Song?
@@ -81,6 +82,11 @@ struct SongActionsSheet: View {
                 isCurrentSong: player.currentSong?.videoId == song.videoId
             ) {
                 manualMappingRevision += 1
+            }
+        }
+        .sheet(isPresented: $pickingTrackVersion) {
+            TrackVersionPickerSheet(song: song) {
+                close()
             }
         }
         .alert(
@@ -307,6 +313,14 @@ struct SongActionsSheet: View {
                 }
             }
             if offersVersion {
+                SheetActionRow(
+                    symbol: "arrow.triangle.2.circlepath",
+                    label: LanguageBundle.isTraditionalChinese ? "切換音軌版本" : "Switch track version",
+                    accent: palette.accentColor,
+                    identifier: "songActions.switchTrackVersion"
+                ) {
+                    pickingTrackVersion = true
+                }
                 SheetActionRow(symbol: song.isVideo ? AppSymbol.musicNote : "video",
                                label: song.isVideo ? L10n.convertToAudio : L10n.convertToVideo, accent: palette.accentColor) {
                     close()
