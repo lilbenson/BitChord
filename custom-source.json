@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.33",
-      "versionDate": "2026-12-16T10:09:39Z",
-      "versionDescription": "- 優化歌單右側滾輪與 `•••` 排版：滾輪軌道頂部對齊第一首歌曲，停留在封面與按鈕區時完全隱藏，捲入歌曲區才浮現並於停止後 1.2 秒自動淡出；隱藏狀態強制關閉觸控攔截（`.allowsHitTesting(false)`），歌曲時間與 `•••` 按鈕恢復正常靠右對齊、點擊零衝突\n- 修正歌單副標題點擊會誤跳轉至第一首歌歌手頁的 Bug，並統一格式為「{使用者名稱} {實際曲數}首」（同步修正首頁與音樂庫歌單卡片上的「集」為「首」）\n- 消除歌單內頁與首頁在慢速網路或分頁續載時的卡頓與滑動鎖死：將 InnerTube JSON 解析、去重與續載整理移至背景執行緒，加入分頁狀態鎖與 180ms 防抖、移除首頁捲動時的 `@State` 視圖重建，並為曲目與卡片加上穩定唯一識別鍵\n- 升級歌單「增加歌曲」智慧推薦演算法：先於本機分析歌單語種分布（日／韓／華／英）、高頻歌手集中度與曲風特徵（R&B、Hip-Hop、古典、抒情等），動態結合歌手曲庫、代表曲目電台與曲風查詢並依權重與語種比例排序\n- 個人化首頁「專輯和單曲」與「最新專輯和單曲」區塊：優先聚合已訂閱創作者、追蹤音樂家與高頻聆聽／庫內藝人的最新發行，依「已訂閱／追蹤 ＞ 歷史聆聽頻率 ＞ 發行時間新舊」排序並過濾無關泛用熱門雜訊",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.33-53.ipa",
-      "size": 34612526,
+      "version": "1.3.34",
+      "versionDate": "2026-12-16T11:16:25Z",
+      "versionDescription": "- 歌單頂部改為「下拉彈性放大封面（Stretchy Header）」並疊加頂部漸層保護層（Top Scrim）：封面向上延伸覆蓋狀態列安全區，下拉時等比例流暢放大徹底消除上方空白，同時確保狀態列與返回／排序按鈕在亮色封面上依然清晰\n- 「新增歌曲」頁面支援點擊專輯封面或曲目列 30 秒就地試聽（參考 Spotify 縮圖疊加播放／暫停圖示與強調色標題）：使用獨立輕量 `AVPlayer` 並強制拉取 YouTube 標準有損 AAC 音軌，不覆蓋主播放佇列、完全跳過無損外掛與快取以保護額度，關閉頁面自動停止釋放\n- 新增「外部歌單連結／文字匯入」與「歌單匯出分享」：支援 Apple Music／Spotify 公開歌單連結與多行「歌名 - 歌手」／CSV 文字匯入，自動過濾 MV／翻唱並優先匹配官方專輯音軌（不預耗無損 API 額度），搭配即時進度條與結果摘要；歌單 `•••` 選單同步新增「匯出歌單清單」，支援分享文字格式（可選含專輯名稱）與 `.csv` 檔案",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.34-54.ipa",
+      "size": 34833733,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.34",
+          "buildVersion": "54",
+          "date": "2026-12-16T11:16:25Z",
+          "localizedDescription": "- 歌單頂部改為「下拉彈性放大封面（Stretchy Header）」並疊加頂部漸層保護層（Top Scrim）：封面向上延伸覆蓋狀態列安全區，下拉時等比例流暢放大徹底消除上方空白，同時確保狀態列與返回／排序按鈕在亮色封面上依然清晰\n- 「新增歌曲」頁面支援點擊專輯封面或曲目列 30 秒就地試聽（參考 Spotify 縮圖疊加播放／暫停圖示與強調色標題）：使用獨立輕量 `AVPlayer` 並強制拉取 YouTube 標準有損 AAC 音軌，不覆蓋主播放佇列、完全跳過無損外掛與快取以保護額度，關閉頁面自動停止釋放\n- 新增「外部歌單連結／文字匯入」與「歌單匯出分享」：支援 Apple Music／Spotify 公開歌單連結與多行「歌名 - 歌手」／CSV 文字匯入，自動過濾 MV／翻唱並優先匹配官方專輯音軌（不預耗無損 API 額度），搭配即時進度條與結果摘要；歌單 `•••` 選單同步新增「匯出歌單清單」，支援分享文字格式（可選含專輯名稱）與 `.csv` 檔案",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.34-54.ipa",
+          "size": 34833733,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.33",
           "buildVersion": "53",
