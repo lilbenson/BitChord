@@ -18,6 +18,7 @@ struct PlaylistPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var creating: Bool
     @State private var selection = PlaylistPickerSelection()
+    @State private var importingExternal = false
 
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
 
@@ -29,7 +30,10 @@ struct PlaylistPickerSheet: View {
     var body: some View {
         Group {
             if creating {
-                NewPlaylistForm(onBack: songs.isEmpty ? nil : { creating = false }) { title, privacy in
+                NewPlaylistForm(
+                    onBack: songs.isEmpty ? nil : { creating = false },
+                    onImportExternal: store.service.isSignedIn ? { importingExternal = true } : nil
+                ) { title, privacy in
                     let seeds = songs
                     close()
                     Task { await store.createPlaylist(title: title, privacy: privacy, songs: seeds) }
@@ -39,6 +43,9 @@ struct PlaylistPickerSheet: View {
             }
         }
         .presentationDragIndicator(.visible)
+        .sheet(isPresented: $importingExternal) {
+            ExternalPlaylistImportSheet()
+        }
         .task { await store.loadPlaylists() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.playlistPicker")
@@ -55,6 +62,15 @@ struct PlaylistPickerSheet: View {
                 SheetHeading(text: songs.isEmpty ? L10n.yourPlaylists : L10n.addToPlaylist)
                 SheetActionRow(symbol: AppSymbol.plus, label: L10n.newPlaylist, identifier: "picker.newPlaylist") {
                     creating = true
+                }
+                if store.service.isSignedIn {
+                    SheetActionRow(
+                        symbol: "link.badge.plus",
+                        label: LanguageBundle.isTraditionalChinese ? "從連結／文字匯入歌單" : "Import from link or text",
+                        identifier: "picker.importExternal"
+                    ) {
+                        importingExternal = true
+                    }
                 }
                 if store.playlistsLoading && store.playlists.isEmpty {
                     // Only while there is nothing to show: a refetch under a list already up would
@@ -186,6 +202,7 @@ private struct PlaylistRow: View {
 struct NewPlaylistForm: View {
     /// Nil when the sheet opened straight onto the form: its own dismiss is the way out.
     let onBack: (() -> Void)?
+    var onImportExternal: (() -> Void)? = nil
     let onCreate: (String, PlaylistPrivacy) -> Void
 
     @State private var name = ""
@@ -217,6 +234,22 @@ struct NewPlaylistForm: View {
                 .padding(.horizontal, 22)
                 .padding(.top, 20)
                 .accessibilityIdentifier("playlist.create")
+                if let onImportExternal {
+                    Button(action: onImportExternal) {
+                        Label(
+                            LanguageBundle.isTraditionalChinese ? "從連結／文字匯入歌單" : "Import from link or text",
+                            systemImage: "link.badge.plus"
+                        )
+                        .font(CollectionsType.title)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .buttonBorderShape(.capsule)
+                    .padding(.horizontal, 22)
+                    .padding(.top, 10)
+                    .accessibilityIdentifier("playlist.importExternal")
+                }
             }
             .padding(.top, 12)
             .padding(.bottom, 28)

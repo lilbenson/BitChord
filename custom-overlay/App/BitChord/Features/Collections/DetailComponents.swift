@@ -107,61 +107,88 @@ struct DetailArtworkHeaderBackground: View {
     /// it is being read.
     var canvas: CanvasArtwork?
     var customImage: UIImage? = nil
+    /// Safe-area top inset so stretchy pull-down measures displacement from the physical top edge
+    /// (`minY + topInset > 0`) and sizes the top legibility scrim above status bar / nav buttons.
+    var topInset: CGFloat = 0
 
     var body: some View {
-        ZStack(alignment: .top) {
-            art
-                .frame(height: artHeight)
-                .overlay {
-                    if let canvas {
-                        PlayerCanvasView(canvas: canvas, isPlaying: true)
-                            .accessibilityIdentifier("detail.canvas")
+        GeometryReader { headerGeo in
+            let minY = headerGeo.frame(in: .named("detail")).minY
+            // When the ScrollView ignores the top safe area inside `.named("detail")`, resting
+            // `minY` sits at `-topInset`; pulling down pushes `minY + topInset` above 0.
+            let pull = max(minY + topInset, 0)
+            let stretchedHeight = artHeight + pull
+            let scrimHeight = max(topInset + 64, 112)
+
+            ZStack(alignment: .top) {
+                art(width: headerGeo.size.width, height: stretchedHeight)
+                    .overlay {
+                        if let canvas {
+                            PlayerCanvasView(canvas: canvas, isPlaying: true)
+                                .frame(width: headerGeo.size.width, height: stretchedHeight)
+                                .clipped()
+                                .accessibilityIdentifier("detail.canvas")
+                        }
                     }
-                }
-                .overlay {
-                    LinearGradient(stops: [
-                        .init(color: .clear, location: 0.55),
-                        .init(color: palette.wash.withAlpha(0.88).color, location: 1),
-                    ], startPoint: .top, endPoint: .bottom)
-                }
-                .clipped()
-            if !reduceBlur {
-                // The merge band: centred on the artwork's foot, arriving from nothing and leaving
-                // to nothing so it has no edge of its own.
-                art
-                    .frame(height: artHeight)
-                    .blur(radius: 40, opaque: true)
-                    .overlay(palette.wash.withAlpha(0.35).color)
-                    .frame(height: 220, alignment: .bottom)
+                    // Top legibility scrim so status bar time/battery and back/sort buttons stay
+                    // crisp over bright covers both at rest and while pulling down.
+                    .overlay(alignment: .top) {
+                        LinearGradient(stops: [
+                            .init(color: .black.opacity(0.46), location: 0),
+                            .init(color: .black.opacity(0.22), location: 0.55),
+                            .init(color: .clear, location: 1),
+                        ], startPoint: .top, endPoint: .bottom)
+                        .frame(height: scrimHeight)
+                        .allowsHitTesting(false)
+                    }
+                    // Bottom dissolve into the page wash.
+                    .overlay {
+                        LinearGradient(stops: [
+                            .init(color: .clear, location: 0.55),
+                            .init(color: palette.wash.withAlpha(0.88).color, location: 1),
+                        ], startPoint: .top, endPoint: .bottom)
+                    }
+                    .frame(width: headerGeo.size.width, height: stretchedHeight)
                     .clipped()
-                    .mask(LinearGradient(stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.5),
-                        .init(color: .clear, location: 1),
-                    ], startPoint: .top, endPoint: .bottom))
-                    .offset(y: artHeight - 110)
-                    .allowsHitTesting(false)
+                    .offset(y: -pull)
+
+                if !reduceBlur {
+                    // The merge band: centred on the artwork's foot, arriving from nothing and leaving
+                    // to nothing so it has no edge of its own.
+                    art(width: headerGeo.size.width, height: artHeight)
+                        .blur(radius: 40, opaque: true)
+                        .overlay(palette.wash.withAlpha(0.35).color)
+                        .frame(width: headerGeo.size.width, height: 220, alignment: .bottom)
+                        .clipped()
+                        .mask(LinearGradient(stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .black, location: 0.5),
+                            .init(color: .clear, location: 1),
+                        ], startPoint: .top, endPoint: .bottom))
+                        .offset(y: artHeight - 110)
+                        .allowsHitTesting(false)
+                }
             }
+            .frame(width: headerGeo.size.width, height: artHeight + detailHeaderDrop, alignment: .top)
         }
         .frame(height: artHeight + detailHeaderDrop, alignment: .top)
         .accessibilityHidden(true)
     }
 
-    private var art: some View {
-        GeometryReader { proxy in
-            if let customImage {
-                Image(uiImage: customImage)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                    .clipped()
-                    .background(palette.elevatedColor)
-            } else {
-                ArtworkImage(artwork, pixels: ArtworkSize.header, cornerRadius: 0)
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                    .clipped()
-                    .background(palette.elevatedColor)
-            }
+    @ViewBuilder
+    private func art(width: CGFloat, height: CGFloat) -> some View {
+        if let customImage {
+            Image(uiImage: customImage)
+                .resizable()
+                .scaledToFill()
+                .frame(width: width, height: height)
+                .clipped()
+                .background(palette.elevatedColor)
+        } else {
+            ArtworkImage(artwork, pixels: ArtworkSize.header, cornerRadius: 0)
+                .frame(width: width, height: height)
+                .clipped()
+                .background(palette.elevatedColor)
         }
     }
 }

@@ -137,7 +137,7 @@ struct AlbumPlaylistScreen: View {
                 // and a lazy stack drops it once it is out of sight — which put the bar's title
                 // back to hidden just as the header's own title had gone under it.
                 VStack(spacing: 0) {
-                header(page: page, palette: palette, artHeight: artHeight, songs: tracks.sorted, playtime: tracks.playtime)
+                header(page: page, palette: palette, artHeight: artHeight, topInset: topInset, songs: tracks.sorted, playtime: tracks.playtime)
                     .id("header")
                 LazyVStack(spacing: 0) {
                     if searching {
@@ -178,6 +178,20 @@ struct AlbumPlaylistScreen: View {
             .softBottomScrollEdge()
             .trackBottomChromeScroll()
             .scrollDismissesKeyboard(.interactively)
+            .overlay(alignment: .top) {
+                // Soft persistent top scrim while the translucent navigation bar sits over artwork
+                // so the status bar time, battery, back and sort buttons remain legible on light covers.
+                if !bar.scrolled {
+                    LinearGradient(stops: [
+                        .init(color: .black.opacity(0.38), location: 0),
+                        .init(color: .black.opacity(0.16), location: 0.6),
+                        .init(color: .clear, location: 1),
+                    ], startPoint: .top, endPoint: .bottom)
+                    .frame(height: max(topInset + 56, 100))
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+                }
+            }
             .overlay(alignment: .trailing) {
                 if showFastScrollbar {
                     PlaylistFastScrollbar(
@@ -313,7 +327,21 @@ struct AlbumPlaylistScreen: View {
                 .scrollIndicators(showFastScrollbar ? .hidden : .automatic)
                 .trackPlaylistScrollProgress(scrollState)
                 .scrollDismissesKeyboard(.interactively)
-                .overlay(alignment: .trailing) {
+                .overlay(alignment: .top) {
+                // Soft persistent top scrim while the translucent navigation bar sits over artwork
+                // so the status bar time, battery, back and sort buttons remain legible on light covers.
+                if !bar.scrolled {
+                    LinearGradient(stops: [
+                        .init(color: .black.opacity(0.38), location: 0),
+                        .init(color: .black.opacity(0.16), location: 0.6),
+                        .init(color: .clear, location: 1),
+                    ], startPoint: .top, endPoint: .bottom)
+                    .frame(height: max(topInset + 56, 100))
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .trailing) {
                     if showFastScrollbar {
                         PlaylistFastScrollbar(
                             itemCount: tracks.rows.count,
@@ -382,14 +410,15 @@ struct AlbumPlaylistScreen: View {
         .shadow(color: .black.opacity(0.32), radius: 14, y: 6)
     }
 
-    private func header(page: DetailPage, palette: ArtworkPalette, artHeight: CGFloat, songs: [Song], playtime: String?) -> some View {
+    private func header(page: DetailPage, palette: ArtworkPalette, artHeight: CGFloat, topInset: CGFloat, songs: [Song], playtime: String?) -> some View {
         let display = headerDisplay(page: page, songs: songs, playtime: playtime)
         let customCover: UIImage? = page.type == .playlist ? CustomPlaylistCoverStore.shared.image(for: browseId) : nil
         return ZStack(alignment: .bottom) {
             DetailArtworkHeaderBackground(artwork: page.thumbnailUrl, palette: palette, artHeight: artHeight,
                                           reduceBlur: settings.reduceDynamicBlur,
                                           canvas: customCover == nil ? canvas : nil,
-                                          customImage: customCover)
+                                          customImage: customCover,
+                                          topInset: topInset)
             VStack(spacing: 0) {
                 Text(page.title)
                     .font(CollectionsType.headline)

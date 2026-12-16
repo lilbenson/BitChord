@@ -21,6 +21,8 @@ struct BrowseActionsSheet: View {
     @State private var renaming = false
     @State private var editing = false
     @State private var addingSongs = false
+    @State private var importingExternal = false
+    @State private var exportingPlaylist = false
     @State private var showingCoverPicker = false
     @State private var confirmingDelete = false
     @State private var confirmingDeleteDownload = false
@@ -81,6 +83,12 @@ struct BrowseActionsSheet: View {
                     }
                 }
         }
+        .sheet(isPresented: $importingExternal) {
+            ExternalPlaylistImportSheet(initialTargetPlaylist: playlist)
+        }
+        .sheet(isPresented: $exportingPlaylist) {
+            PlaylistExportSheet(item: item, initialSongs: songs)
+        }
         .playlistCoverPicker(
             playlistId: item.browseId,
             isPresented: $showingCoverPicker,
@@ -138,6 +146,15 @@ struct BrowseActionsSheet: View {
             .buttonStyle(SheetRowButtonStyle())
             .accessibilityIdentifier("browseActions.share")
         }
+        if item.type == .playlist || item.type == .album {
+            SheetActionRow(
+                symbol: "square.and.arrow.up.on.square",
+                label: LanguageBundle.isTraditionalChinese ? "匯出歌單清單" : "Export track list",
+                identifier: "browseActions.export"
+            ) {
+                exportingPlaylist = true
+            }
+        }
         if let pinnableId {
             let pinned = settings.pinnedPlaylists.contains(pinnableId)
             SheetActionRow(symbol: pinned ? "pin.slash" : AppSymbol.pin, label: pinned ? L10n.unpin : L10n.pin, identifier: "browseActions.pin") {
@@ -165,6 +182,13 @@ struct BrowseActionsSheet: View {
         if playlist != nil {
             SheetActionRow(symbol: "plus.circle", label: LanguageBundle.isTraditionalChinese ? "新增歌曲" : "Add song", identifier: "browseActions.addSong") {
                 addingSongs = true
+            }
+            SheetActionRow(
+                symbol: "link.badge.plus",
+                label: LanguageBundle.isTraditionalChinese ? "從連結／文字匯入歌單" : "Import from link or text",
+                identifier: "browseActions.importExternal"
+            ) {
+                importingExternal = true
             }
             SheetActionRow(symbol: "pencil.and.list.clipboard", label: LanguageBundle.isTraditionalChinese ? "編輯" : "Edit", identifier: "browseActions.edit") {
                 settings.setDetailSongSort(.default, for: item.browseId)

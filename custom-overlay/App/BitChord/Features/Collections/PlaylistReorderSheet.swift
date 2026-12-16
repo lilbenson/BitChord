@@ -9,8 +9,10 @@
 // CollectionsStore.commitPlaylistOrder; adding goes through addToPlaylist, which refuses
 // duplicates.
 
+import AVFoundation
 import BitChordCore
 import InnerTube
+import Observation
 import Sources
 import SwiftUI
 
@@ -585,6 +587,7 @@ struct AddSongsSheet: View {
     @State private var recommendationsLoaded = false
     @State private var previousRecommendationIds: Set<String> = []
     @State private var recommendationTask: Task<Void, Never>?
+    @State private var previewPlayer = SongPreviewPlayer()
     @FocusState private var fieldFocused: Bool
 
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
@@ -628,6 +631,7 @@ struct AddSongsSheet: View {
         .onDisappear {
             liveTask?.cancel()
             recommendationTask?.cancel()
+            previewPlayer.stop()
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -799,28 +803,57 @@ struct AddSongsSheet: View {
     private func addRow(_ song: Song) -> some View {
         let alreadyIn: Bool = knownExisting.contains(song.videoId) || addedVideoIds.contains(song.videoId)
         let adding: Bool = addingVideoIds.contains(song.videoId)
+        let isPreviewPlaying: Bool = previewPlayer.activeVideoId == song.videoId && previewPlayer.isPlaying
+        let isPreviewLoading: Bool = previewPlayer.loadingVideoId == song.videoId
+        let isPreviewActive: Bool = isPreviewPlaying || isPreviewLoading
         return HStack(spacing: 12) {
-            ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: AppTheme.artCorner)
-                .artworkFrame(44, cornerRadius: 7)
-            VStack(alignment: .leading, spacing: 2) {
-                ExplicitSongTitle(song: song, font: CollectionsType.title)
-                HStack(spacing: 5) {
-                    Text(song.artist)
-                        .font(CollectionsType.bodySmall)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    if let duration = song.durationText, !duration.isEmpty {
-                        Text("· \(duration)")
+            HStack(spacing: 12) {
+                ZStack {
+                    ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: AppTheme.artCorner)
+                        .artworkFrame(44, cornerRadius: 7)
+                    Circle()
+                        .fill(Color.black.opacity(isPreviewActive ? 0.58 : 0.38))
+                        .frame(width: 26, height: 26)
+                        .overlay {
+                            if isPreviewLoading {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(.white)
+                            } else {
+                                Image(systemName: isPreviewPlaying ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .offset(x: isPreviewPlaying ? 0 : 0.5)
+                            }
+                        }
+                }
+                .frame(width: 44, height: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    ExplicitSongTitle(
+                        song: song,
+                        font: CollectionsType.title,
+                        color: isPreviewActive ? Color.accentColor : .primary
+                    )
+                    HStack(spacing: 5) {
+                        Text(song.artist)
                             .font(CollectionsType.bodySmall)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                        if let duration = song.durationText, !duration.isEmpty {
+                            Text("· \(duration)")
+                                .font(CollectionsType.bodySmall)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .onTapGesture {
                 if fieldFocused { fieldFocused = false }
+                Haptics.shared.play(.tap)
+                previewPlayer.toggle(song, app: model)
             }
             // Dedicated trailing add button only (never whole-row tap) to prevent accidental adds.
             Button {
@@ -1048,6 +1081,115 @@ struct AddSongsSheet: View {
         case nil:
             store.notify(L10n.failed, AppSymbol.error)
         }
+    }
+}
+
+// MARK: - Isolated 30-second Lossy Preview Player
+
+/// Lightweight standalone `AVPlayer` for 30-second song previews inside ``AddSongsSheet``.
+///
+/// Strictly resolves YouTube's standard lossy AAC stream via `AppModel.youTubeStreams` (completely
+/// bypassing `SourceResolver`, lossless plugins such as Muzo Data, and lossless caches) and never
+/// modifies the main `PlayerController` queue or playhead.
+@MainActor
+@Observable
+final class SongPreviewPlayer {
+    private(set) var activeVideoId: String?
+    private(set) var loadingVideoId: String?
+    private(set) var isPlaying = false
+
+    @ObservationIgnored private var avPlayer: AVPlayer?
+    @ObservationIgnored private var resolveTask: Task<Void, Never>?
+    @ObservationIgnored private var stopTimerTask: Task<Void, Never>?
+    @ObservationIgnored private var endObserver: NSObjectProtocol?
+    @ObservationIgnored private var generation: Int = 0
+
+    private static let maxPreviewSeconds: Int = 30
+
+    func toggle(_ song: Song, app: AppModel) {
+        guard !song.videoId.isEmpty else { return }
+        if activeVideoId == song.videoId || loadingVideoId == song.videoId {
+            stop()
+            return
+        }
+        stop()
+
+        // Pause the main player without touching its queue or position.
+        if app.player.playWhenReady {
+            app.player.pause()
+        }
+
+        generation += 1
+        let mine = generation
+        loadingVideoId = song.videoId
+        let resolver = app.youTubeStreams
+
+        resolveTask = Task { @MainActor [weak self] in
+            // Force standard lossy YouTube stream only — zero external lossless plugin calls.
+            let lossyRequest = StreamRequest(
+                tier: .capped(kbps: 128),
+                purpose: .playback,
+                permittedSources: [.youtube],
+                waitsForSources: false,
+                readsAheadFromSources: false
+            )
+            let stream = try? await resolver.resolveStream(for: song, request: lossyRequest)
+            guard !Task.isCancelled, let self, self.generation == mine else { return }
+            guard let stream else {
+                self.loadingVideoId = nil
+                return
+            }
+
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+            try? AVAudioSession.sharedInstance().setActive(true)
+
+            let options: [String: Any]? = stream.headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": stream.headers]
+            let asset = AVURLAsset(url: stream.url, options: options)
+            let item = AVPlayerItem(asset: asset)
+            let player = AVPlayer(playerItem: item)
+            player.automaticallyWaitsToMinimizeStalling = true
+
+            self.endObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.generation == mine else { return }
+                    self.stop()
+                }
+            }
+
+            self.avPlayer = player
+            self.loadingVideoId = nil
+            self.activeVideoId = song.videoId
+            self.isPlaying = true
+            player.play()
+
+            self.stopTimerTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(Self.maxPreviewSeconds))
+                guard !Task.isCancelled, let self, self.generation == mine else { return }
+                self.stop()
+            }
+        }
+    }
+
+    func stop() {
+        generation += 1
+        resolveTask?.cancel()
+        resolveTask = nil
+        stopTimerTask?.cancel()
+        stopTimerTask = nil
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        avPlayer?.pause()
+        avPlayer?.replaceCurrentItem(with: nil)
+        avPlayer = nil
+        activeVideoId = nil
+        loadingVideoId = nil
+        isPlaying = false
     }
 }
 
