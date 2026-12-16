@@ -327,21 +327,7 @@ struct AlbumPlaylistScreen: View {
                 .scrollIndicators(showFastScrollbar ? .hidden : .automatic)
                 .trackPlaylistScrollProgress(scrollState)
                 .scrollDismissesKeyboard(.interactively)
-                .overlay(alignment: .top) {
-                // Soft persistent top scrim while the translucent navigation bar sits over artwork
-                // so the status bar time, battery, back and sort buttons remain legible on light covers.
-                if !bar.scrolled {
-                    LinearGradient(stops: [
-                        .init(color: .black.opacity(0.38), location: 0),
-                        .init(color: .black.opacity(0.16), location: 0.6),
-                        .init(color: .clear, location: 1),
-                    ], startPoint: .top, endPoint: .bottom)
-                    .frame(height: max(topInset + 56, 100))
-                    .ignoresSafeArea(edges: .top)
-                    .allowsHitTesting(false)
-                }
-            }
-            .overlay(alignment: .trailing) {
+                .overlay(alignment: .trailing) {
                     if showFastScrollbar {
                         PlaylistFastScrollbar(
                             itemCount: tracks.rows.count,
