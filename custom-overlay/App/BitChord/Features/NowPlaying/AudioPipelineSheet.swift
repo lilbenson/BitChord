@@ -98,6 +98,9 @@ enum LosslessStatusWording {
 
     @MainActor
     static func explanation(for videoId: String, settings: AppSettings) -> String {
+        if !AudioRouteLosslessGate.allowsLosslessForCurrentRoute {
+            return text(.builtInSpeaker)
+        }
         guard let attempt = LosslessUpgradeDiagnostics.shared.attempt(for: videoId) else {
             // Nothing was recorded: either lossless was never asked for, or the look is still going
             // (or ran out of time before any plugin answered).
@@ -117,6 +120,8 @@ enum LosslessStatusWording {
         switch reason {
         case .qualityOff:
             return L10n.zh("音質設定未開無損", en: "Lossless is off in Audio Quality settings")
+        case .builtInSpeaker:
+            return L10n.zh("內建喇叭輸出：使用標準 AAC 節省無損額度", en: "Built-in speaker: using standard AAC to save lossless quota")
         case .noActiveSource(let othersEnabled):
             return othersEnabled
                 ? L10n.zh("無啟用來源（已啟用的外掛不提供無損）", en: "No active source (enabled plugins can't serve lossless)")

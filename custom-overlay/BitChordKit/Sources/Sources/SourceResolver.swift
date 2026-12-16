@@ -347,6 +347,12 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         // Video rows keep YouTube's own stream: a catalogue match is another recording and can be a
         // wrong song altogether.
         guard target.title.nonBlank != nil, !target.isVideo else { return nil }
+        if request.tier == .lossless, !AudioRouteLosslessGate.allowsLosslessForCurrentRoute {
+            LosslessUpgradeDiagnostics.shared.begin(videoId: target.videoId)
+            LosslessUpgradeDiagnostics.shared.noteGeneral(videoId: target.videoId, .builtInSpeaker)
+            SourcesLog.d("built-in speaker output: skipping lossless lookup & cache for '\(target.title)'")
+            return nil
+        }
         let active = registry.activeForPlayback(request)
         guard let youtube = active.first(where: { $0.kind == .youtube }) else { return nil }
         if let (source, manual) = await resolveManualMapping(for: target, active: active, request: request, provesFirstBytes: true) {
@@ -447,6 +453,11 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         request: StreamRequest
     ) async throws -> ResolvedStream? {
         guard target.title.nonBlank != nil, target.durationSec != nil, !target.isVideo else { return nil }
+        if request.tier == .lossless, !AudioRouteLosslessGate.allowsLosslessForCurrentRoute {
+            LosslessUpgradeDiagnostics.shared.noteGeneral(videoId: target.videoId, .builtInSpeaker)
+            SourcesLog.d("built-in speaker output: skipping lossless upgrade for '\(target.title)'")
+            return nil
+        }
         let active = registry.activeForPlayback(request)
         guard let youtube = active.first(where: { $0.kind == .youtube }) else { return nil }
         if let (source, manual) = await resolveManualMapping(for: target, active: active, request: request, provesFirstBytes: true) {

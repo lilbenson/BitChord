@@ -27,7 +27,10 @@ struct LibraryScreen: View {
         let store = store
         ScrollViewReader { scrollProxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                // Use eager `VStack` for the ~7 top-level sections: `LazyVStack` caches stale
+                // section heights when playlists are created/pinned, leaving large vertical gaps
+                // above Replay and overflowing cards below the floating Tab Bar.
+                VStack(alignment: .leading, spacing: 0) {
                     Color.clear.frame(height: 0).id("library.top")
                     recentlyPlayedSection(store: store)
                     pinnedPlaylistsSection(store: store)
@@ -38,6 +41,7 @@ struct LibraryScreen: View {
                         // Collections report: `.replay(landing: page)`.
                         model.router.open(.replay)
                     }
+                    .padding(.bottom, 16)
                     if !store.service.isSignedIn {
                         MessageState(message: L10n.librarySignInDescription, actionLabel: L10n.signIn) {
                             model.router.present(.googleSignIn)
@@ -61,12 +65,14 @@ struct LibraryScreen: View {
                         showAll(onDevice)
                     }
                 }
+                .padding(.bottom, 12)
             }
+            .clipped()
             // The large title occupies its own space above the scroll view and collapses into the
             // bar on scroll; the soft edge keeps content dissolving under the bar instead of
             // hitting the hard iOS 26 shadow, so the title never sits on the cards.
             .softTopScrollEdge()
-            .collectionsListBottomInset()
+            .tabScrollBottomClearance()
             .onChange(of: model.router.scrollToTopTrigger[.library]) { _, _ in
                 withAnimation(.easeInOut(duration: 0.35)) {
                     scrollProxy.scrollTo("library.top", anchor: .top)
@@ -154,7 +160,7 @@ struct LibraryScreen: View {
                     }
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: CollectionsMetrics.gridSpacing) {
-                            ForEach(Array(recent.enumerated()), id: \.offset) { index, song in
+                            ForEach(Array(recent.enumerated()), id: \.element.videoId) { index, song in
                                 RecentlyPlayedCard(song: song)
                                     .onTapGesture {
                                         Haptics.shared.play(.tap)
@@ -167,8 +173,8 @@ struct LibraryScreen: View {
                             }
                         }
                         .padding(.horizontal, CollectionsMetrics.gutter)
+                        .padding(.vertical, 2)
                     }
-                    .scrollClipDisabled()
                 }
                 .padding(.bottom, 26)
                 .accessibilityElement(children: .contain)
@@ -222,7 +228,7 @@ struct LibraryScreen: View {
                 CollectionsSectionHeader(title: LanguageBundle.isTraditionalChinese ? "已釘選的播放清單" : "Pinned Playlists")
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: CollectionsMetrics.gridSpacing) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        ForEach(items, id: \.libraryStableId) { item in
                             LibraryShelfCard(item: item, isPinned: true)
                                 .modifier(PlaylistDropModifier(item: item) { item, song in
                                     dropSong(song, onto: item)
@@ -234,8 +240,8 @@ struct LibraryScreen: View {
                         }
                     }
                     .padding(.horizontal, CollectionsMetrics.gutter)
+                    .padding(.vertical, 2)
                 }
-                .scrollClipDisabled()
             }
             .padding(.bottom, 26)
             .accessibilityElement(children: .contain)
@@ -362,7 +368,7 @@ struct LibraryGridShelf<Leading: View>: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: CollectionsMetrics.gridSpacing) {
                     if let leading { leading }
-                    ForEach(Array(row.items.enumerated()), id: \.offset) { _, item in
+                    ForEach(row.items, id: \.libraryStableId) { item in
                         LibraryShelfCard(item: item, isPinned: item.browseId.map(pinned.contains) ?? false)
                             .modifier(PlaylistDropModifier(item: item, onDropSong: onDropSong))
                             .onTapGesture { onOpen(item) }
@@ -372,8 +378,8 @@ struct LibraryGridShelf<Leading: View>: View {
                     }
                 }
                 .padding(.horizontal, CollectionsMetrics.gutter)
+                .padding(.vertical, 2)
             }
-            .scrollClipDisabled()
         }
         .padding(.bottom, 26)
         // A container, so the heading's Show all and the cards keep their own identifiers.
@@ -447,5 +453,13 @@ struct PlaylistDropModifier: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+private extension ShelfItem {
+    var libraryStableId: String {
+        if let browseId, !browseId.isEmpty { return "b:\(browseId)" }
+        if let videoId, !videoId.isEmpty { return "v:\(videoId)" }
+        return "t:\(title)|\(subtitle)"
     }
 }

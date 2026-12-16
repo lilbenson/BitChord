@@ -1,5 +1,35 @@
+#if canImport(AVFoundation) && !os(macOS)
+import AVFoundation
+#endif
 import BitChordCore
 import Foundation
+
+/// Gate that permits lossless plugin queries and cache loads only when an external audio output
+/// (headphones, USB audio, Bluetooth, AirPlay, CarPlay, Line Out, HDMI/Thunderbolt) is active.
+/// Playing over the phone's built-in speaker/receiver skips lossless resolution to conserve quota.
+public enum AudioRouteLosslessGate {
+    public static var allowsLosslessForCurrentRoute: Bool {
+        #if canImport(AVFoundation) && !os(macOS)
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        guard !outputs.isEmpty else { return false }
+        let externalPorts: Set<AVAudioSession.Port> = [
+            .headphones,
+            .usbAudio,
+            .bluetoothA2DP,
+            .bluetoothHFP,
+            .bluetoothLE,
+            .airPlay,
+            .carAudio,
+            .lineOut,
+            .HDMI,
+            .thunderbolt,
+        ]
+        return outputs.contains { externalPorts.contains($0.portType) }
+        #else
+        return true
+        #endif
+    }
+}
 
 /// A passive record of the most recent lossless-upgrade attempt per track, so the Audio Pipeline
 /// sheet can say *why* a song stayed on YouTube's AAC instead of just showing the AAC.
@@ -14,6 +44,8 @@ public final class LosslessUpgradeDiagnostics: @unchecked Sendable {
     public enum Reason: Sendable, Equatable {
         /// The quality ceiling for this connection is below Lossless, so lossless was never asked.
         case qualityOff
+        /// Playing through the device's built-in speaker/receiver: skipped lossless to save quota.
+        case builtInSpeaker
         /// No enabled source to ask. `othersEnabled` is false when no source ranked above YouTube
         /// is enabled at all, true when some are but none of them can serve lossless.
         case noActiveSource(othersEnabled: Bool)

@@ -717,9 +717,29 @@ final class PlaybackSourceFactory {
                         var ytStream = try await TrackLog.about(song.videoId) {
                             try await preloadResolver.resolveStream(for: song, request: ytOnly)
                         }
-                        if !song.isVideo, !pinned, wanted.wantsLossless, canSubstitute(wanted) {
+                        if !song.isVideo, !pinned, wanted.wantsLossless, canSubstitute(wanted),
+                           AudioRouteLosslessGate.allowsLosslessForCurrentRoute {
                             ytStream.belowRequest = true
                         }
+                        picked = ytStream
+                    } else if sourceKey == nil, wanted.wantsLossless, !song.isVideo,
+                              !AudioRouteLosslessGate.allowsLosslessForCurrentRoute {
+                        // Built-in speaker/receiver output: skip lossless plugins & lossless cache
+                        // completely and play standard YouTube AAC directly to conserve quota.
+                        LosslessUpgradeDiagnostics.shared.begin(videoId: song.videoId)
+                        LosslessUpgradeDiagnostics.shared.noteGeneral(videoId: song.videoId, .builtInSpeaker)
+                        let ytOnly: StreamRequest = {
+                            var r = wanted
+                            r.permittedSources = [.youtube]
+                            r.waitsForSources = false
+                            r.readsAheadFromSources = false
+                            return r
+                        }()
+                        let directResolver = youTube ?? resolver
+                        var ytStream = try await TrackLog.about(song.videoId) {
+                            try await directResolver.resolveStream(for: song, request: ytOnly)
+                        }
+                        ytStream.belowRequest = false
                         picked = ytStream
                     } else {
                         picked = try await TrackLog.about(song.videoId) { try await resolver.resolveStream(for: song, request: wanted) }

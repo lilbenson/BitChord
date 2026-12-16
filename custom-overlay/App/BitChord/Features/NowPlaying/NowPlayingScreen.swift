@@ -493,15 +493,26 @@ private struct PortraitPlayer: View {
     private func mainBlock() -> some View {
         let minGap = portraitArtTitleGap
         let artCap = portraitArtCap
-        let topPad: CGFloat = 6
+        let minTopPad: CGFloat = 6
         return GeometryReader { geo in
-            let availableForArt = geo.size.height - topPad - minGap - NowPlayingLayout.headerHeight
-            let side = max(min(geo.size.width, artCap, availableForArt), NowPlayingLayout.thumbSize)
+            let availableForArt = max(geo.size.height - minTopPad - minGap - NowPlayingLayout.headerHeight, NowPlayingLayout.thumbSize)
+            let artSize = PlayerArtworkLoader.fittedSize(
+                for: artworkImage,
+                maxWidth: geo.size.width,
+                maxHeight: min(artCap, availableForArt),
+                minSide: NowPlayingLayout.thumbSize
+            )
+            // When the cover is shorter than a square (e.g. 16:9 MV thumbnail), distribute a
+            // balanced share of the spare vertical room above the artwork so it floats naturally
+            // instead of leaving an awkward void above the track title and controls.
+            let spare = max(availableForArt - artSize.height, 0)
+            let dynamicTopPad = minTopPad + spare * 0.42
             VStack(spacing: 0) {
-                Spacer().frame(height: topPad)
-                sleeve(side: side)
-                // Absorbs spare vertical room between the artwork and credits so the credits,
-                // lyric+scrubber, and transport blocks shift down together with equal spacing.
+                Spacer().frame(height: dynamicTopPad)
+                sleeve(size: artSize)
+                    .animation(.easeInOut(duration: 0.25), value: artSize)
+                // Absorbs remaining room between the artwork and credits so the credits,
+                // lyric+scrubber, and transport blocks stay aligned with equal spacing.
                 Spacer(minLength: minGap)
                 PlayerCredits(song: song, model: model)
                     .padding(.horizontal, max(Self.portraitControlGutter - Self.portraitArtGutter, 0))
@@ -515,14 +526,14 @@ private struct PortraitPlayer: View {
     }
 
     /// The card's place in the layout. The artwork itself is drawn by ``artworkOverlay``.
-    private func sleeve(side: CGFloat) -> some View {
+    private func sleeve(size: CGSize) -> some View {
         Color.clear
-            .frame(width: side, height: side)
+            .frame(width: size.width, height: size.height)
             .artworkSlot(.card)
             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(Self.space)) }) { frame in
                 if frame != sleeveFrame { sleeveFrame = frame }
             }
-            .overlay(alignment: .bottom) { skipHint(side: side) }
+            .overlay(alignment: .bottom) { skipHint(side: min(size.width, size.height)) }
     }
 
     /// The cover as the player shows it: its own, or the mini player's until that is in memory.
@@ -549,10 +560,11 @@ private struct PortraitPlayer: View {
                             canvas: main ? model.canvas.canvas : nil,
                             isPlaying: player.isPlaying,
                             pausedForTransition: router.nowPlaying.isMoving,
+                            preserveAspectRatio: main,
                             onCanvasRendered: { model.canvas.rendered = $0 },
                             onCanvasFrame: canvasFrameHandler(main: true)
                         )
-                        .docked(open: rect, shape: ArtworkShape(corner: main ? 8 : 6, castsShadow: image != nil), pose: pose)
+                        .docked(open: rect, shape: ArtworkShape(corner: main ? 12 : 6, castsShadow: image != nil), pose: pose)
                         .animation(reduceAnimation ? nil : .spring(response: 0.55, dampingFraction: 0.62), value: player.playWhenReady)
                         .transition(.opacity)
                     }

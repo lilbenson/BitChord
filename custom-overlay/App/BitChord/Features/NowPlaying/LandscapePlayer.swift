@@ -40,12 +40,18 @@ struct LandscapePlayer: View {
             PlayerArtworkBlurBackdrop(url: PlayerArtworkLoader.url(for: song), palettes: app.palettes)
                 .dockFade()
             HStack(spacing: columnGap) {
-                // Pure artwork column: 1:1 square occupying up to 88% of available safe-area
-                // height and 96% of column width for a fuller, balanced presence beside the
-                // vertically centred right control stack.
+                // Pure artwork column: adapts to the cover's natural aspect ratio (square, portrait,
+                // or 16:9 MV) inside 96% column width × 88% safe-area height with zero cropping.
                 GeometryReader { geo in
-                    let side = min(geo.size.width * 0.96, geo.size.height * 0.88)
-                    sleeve(side: side)
+                    let cover = model.artwork.image ?? PlayerArtworkLoader.standIn(for: song)
+                    let artSize = PlayerArtworkLoader.fittedSize(
+                        for: cover,
+                        maxWidth: geo.size.width * 0.96,
+                        maxHeight: geo.size.height * 0.88,
+                        minSide: NowPlayingLayout.thumbSize
+                    )
+                    sleeve(size: artSize)
+                        .animation(.easeInOut(duration: 0.25), value: artSize)
                         .frame(width: geo.size.width, height: geo.size.height, alignment: .center)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -166,10 +172,10 @@ struct LandscapePlayer: View {
     /// drawn by ``artworkOverlay``: the still cover with the clip over it, which keeps playing
     /// whichever pane is up. With a panel up, tapping it is the way back.
     /// Sideways drags skip tracks; downward drags dismiss the full-screen player like Apple Music.
-    private func sleeve(side: CGFloat) -> some View {
+    private func sleeve(size: CGSize) -> some View {
         let panelOpen = model.panes.panelOpen
         return Color.clear
-            .frame(width: side, height: side)
+            .frame(width: size.width, height: size.height)
             .artworkSlot(.landscape)
             .contentShape(Rectangle())
             .onTapGesture {
@@ -241,9 +247,10 @@ struct LandscapePlayer: View {
                         canvas: model.canvas.canvas,
                         isPlaying: player.isPlaying,
                         pausedForTransition: router.nowPlaying.isMoving,
+                        preserveAspectRatio: true,
                         onCanvasRendered: { model.canvas.rendered = $0 }
                     )
-                    .docked(open: rect, shape: ArtworkShape(corner: 10, castsShadow: image != nil), pose: pose)
+                    .docked(open: rect, shape: ArtworkShape(corner: 12, castsShadow: image != nil), pose: pose)
                     .animation(.timingCurve(0.215, 0.61, 0.355, 1, duration: 0.5), value: player.playWhenReady)
                     .animation(.timingCurve(0.215, 0.61, 0.355, 1, duration: 0.5), value: model.scrub.scrubbing)
                     if settings.showNerdStats && !model.panes.panelOpen {

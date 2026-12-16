@@ -235,6 +235,7 @@ final class AppModel {
     @ObservationIgnored private var started = false
     @ObservationIgnored private var observers: [PlaybackEventObserver] = []
     @ObservationIgnored private var trackers: [ChangeTracker] = []
+    @ObservationIgnored private var routeChangeObserver: NSObjectProtocol?
     @ObservationIgnored private let artworkWarmer = PlayerArtworkWarmer()
 
     init(
@@ -488,6 +489,17 @@ final class AppModel {
         })
         // Direct source stream stands aside during a party: every member starts where the host is.
         trackers.append(ChangeTracker.track({ [player] in player.isInParty }) { [qualityCeiling] inParty in qualityCeiling.setInParty(inParty) })
+        // Trigger lossless upgrade automatically when headphones / Bluetooth / external DAC connect
+        // mid-playback, and cancel in-flight lossless searches when falling back to built-in speaker.
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.qualityUpgrades.onAudioRouteChanged()
+            }
+        }
         // Disabling, editing, or reordering sources drops stale read-ahead lookups and cancels
         // active upgrade searches when no higher-ranked sources remain active.
         trackers.append(ChangeTracker.track({ [sourceRegistry] in sourceRegistry.configs }, initial: false) { [weak self] _ in

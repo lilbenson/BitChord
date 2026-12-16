@@ -368,6 +368,29 @@ final class HomeFeedModel {
         }
     }
 
+    /// Identifies YouTube's built-in "From your library / 你的媒體庫" shelf so HomeScreen never
+    /// renders a second duplicate library section beneath our custom top "你的媒體庫" shelf.
+    nonisolated static func isDuplicateLibraryShelf(_ title: String) -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        let known: Set<String> = [
+            "from your library",
+            "your library",
+            "你的媒體庫",
+            "您的媒體庫",
+            "來自你的音樂庫",
+            "來自你的媒體庫",
+            "來自您的音樂庫",
+            "來自您的媒體庫",
+            "從你的媒體庫",
+            "從您的媒體庫",
+            "ライブラリから",
+            "từ thư viện của bạn",
+        ]
+        if known.contains(lower) { return true }
+        return ShelfLocalization.title(trimmed).caseInsensitiveCompare(L10n.shelfFromYourLibrary) == .orderedSame
+    }
+
     private nonisolated static func isAlbumsOrNewReleasesShelf(_ title: String) -> Bool {
         let lower = title.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()

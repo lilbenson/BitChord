@@ -745,7 +745,41 @@ final class QualityUpgradeController {
         attemptImmediateWiFiUpgrade(reason: "ceiling-raised", requireLoadedStream: false)
     }
 
+    /// Called when `AVAudioSession.routeChangeNotification` fires.
+    /// - Connecting wired headphones / Bluetooth / USB / AirPlay / CarPlay immediately triggers a
+    ///   seamless lossless upgrade for the currently playing track (hitting cache or plugin).
+    /// - Returning to the phone's built-in speaker cancels any in-flight lossless search.
+    func onAudioRouteChanged() {
+        guard let player else { return }
+        if AudioRouteLosslessGate.allowsLosslessForCurrentRoute {
+            guard let song = player.currentSong else { return }
+            let wantsLossless = (ceiling?.effectiveQuality == .lossless) || (singleTrackLosslessOverrideID == song.videoId)
+            guard wantsLossless else { return }
+            attemptImmediateWiFiUpgrade(reason: "external-audio-route-connected", requireLoadedStream: true)
+        } else {
+            if let song = player.currentSong {
+                LosslessUpgradeDiagnostics.shared.noteGeneral(videoId: song.videoId, .builtInSpeaker)
+            }
+            var swapped = false
+            if let phase = status?.phase, status?.videoId == jobVideoId {
+                switch phase {
+                case .swapping, .upgraded: swapped = true
+                case .searching, .proving, .unavailable: break
+                }
+            }
+            if job != nil, let id = jobVideoId, !swapped {
+                nerdStats.onLosslessRaceEnd(id)
+                job?.cancel()
+                job = nil
+                jobVideoId = nil
+                candidate = nil
+                if status?.videoId == id, status?.isUpgrading == true { status = nil }
+            }
+        }
+    }
+
     private func attemptImmediateWiFiUpgrade(reason: String, requireLoadedStream: Bool) {
+        guard AudioRouteLosslessGate.allowsLosslessForCurrentRoute else { return }
         guard let player,
               let song = player.currentSong,
               !song.isVideo,

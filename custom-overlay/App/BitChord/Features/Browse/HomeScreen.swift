@@ -136,7 +136,14 @@ struct HomeScreen: View {
 
     private func shelfList(_ shelves: [HomeShelf], width: CGFloat) -> some View {
         let libraryShelf = homeLibraryPlaylistsShelf()
-        let leadsWithRecents = shelves.first?.title.caseInsensitiveCompare(Self.recentsTitle) == .orderedSame
+        // When our top "你的媒體庫" shelf is displayed right beneath Recents, filter out any
+        // duplicate "From your library / 你的媒體庫" shelf YouTube appends further down the feed.
+        let filteredShelves: [HomeShelf] = libraryShelf == nil
+            ? shelves
+            : shelves.filter { shelf in
+                shelf.feedKey != libraryShelf?.feedKey && !HomeFeedModel.isDuplicateLibraryShelf(shelf.title)
+            }
+        let leadsWithRecents = filteredShelves.first?.title.caseInsensitiveCompare(Self.recentsTitle) == .orderedSame
         return LazyVStack(alignment: .leading, spacing: 0) {
             if feed.recentlyPlayedLoading {
                 RecentsSkeleton(listLayout: settings.homeRecentsViewType == .list, width: width)
@@ -146,13 +153,13 @@ struct HomeScreen: View {
                     .accessibilityIdentifier("home.libraryPlaylists")
             }
             // Keyed by unique `feedKey` so SwiftUI never reshuffles shelves during pagination.
-            ForEach(Array(shelves.enumerated()), id: \.element.feedKey) { index, shelf in
+            ForEach(Array(filteredShelves.enumerated()), id: \.element.feedKey) { index, shelf in
                 shelfView(index: index, shelf: shelf, width: width)
                     .onAppear {
                         feed.shelfAppeared(shelf.feedKey, catalog: model.repository)
                     }
                     .onDisappear { feed.shelfDisappeared(shelf.feedKey) }
-                    .prefetchingShelfCovers(after: index, in: shelves)
+                    .prefetchingShelfCovers(after: index, in: filteredShelves)
                 if index == 0, leadsWithRecents, let libraryShelf {
                     HomeShelfRow(shelf: libraryShelf, onOpen: openLibraryPlaylist, onMenu: openMenu)
                         .accessibilityIdentifier("home.libraryPlaylists")
