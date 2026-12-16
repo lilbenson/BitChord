@@ -104,6 +104,7 @@ struct AlbumPlaylistScreen: View {
 
     // MARK: - Content
 
+    @ViewBuilder
     private func content(page: DetailPage, palette: ArtworkPalette, size: CGSize, topInset: CGFloat, bottomInset: CGFloat) -> some View {
         let isLandscape = size.width > size.height && size.width >= 560
         let tracks = trackList.value(for: DetailTrackList.Input(songs: page.songs.value ?? [], suggested: page.suggestedSongs,
