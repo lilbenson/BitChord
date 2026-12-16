@@ -440,7 +440,7 @@ struct AlbumPlaylistScreen: View {
         if page.type == .playlist {
             let creator = Self.playlistCreator(
                 from: page.subtitle,
-                fallbackAccountName: (store.isPlaylistOwned(browseId) || browseId == "VLLM") ? model.accounts.account?.name : nil
+                fallbackAccountName: (store.playlistOwned[browseId] == true || browseId == "VLLM") ? model.accounts.account?.name : nil
             )
             let credit: String
             if !songs.isEmpty {

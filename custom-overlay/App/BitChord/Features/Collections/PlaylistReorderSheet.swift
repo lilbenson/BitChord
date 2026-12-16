@@ -924,7 +924,7 @@ struct AddSongsSheet: View {
                     group.addTask {
                         var collected: [Song] = []
                         if let artistId, !artistId.isEmpty,
-                           let page = try? await repository.artistPage(artistId) {
+                           let page = try? await repository.artistPage(browseId: artistId) {
                             collected.append(contentsOf: page.songs)
                         }
                         if collected.count < 8, !artistName.isEmpty,

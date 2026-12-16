@@ -612,9 +612,7 @@ final class PlaybackSourceFactory {
         let sourceKey = SourceRegistry.parseTrackKey(song.videoId)
         let playingKeys = self.playingKeys
         let readAheadStreams = self.readAheadStreams
-        let lookupJoinWait = self.lookupJoinWait
         let canSubstitute = self.canSubstitute
-        let quickCopy = self.quickCopy
         let soundingWait = self.soundingWait
         return { [weak self] in
             let wanted = request()
