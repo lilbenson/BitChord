@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.37",
-      "versionDate": "2026-12-16T14:45:51Z",
-      "versionDescription": "- 徹底強化音質升級與高頻亂切歌防護：切歌穩定窗提升至 `300ms` 並於觸發切歌瞬間立即暫停靜音目前 `AVPlayer`（消除殘音與中間曲目多餘連線）；新曲目一律先以標準 AAC 起播，綁定 `playbackGeneration` 並新增 `2.5` 秒連續播放冷卻門檻才在背景啟動無損查詢；背景無損預載逾時改為 `8` 秒保護，逾時靜默放棄並維持原音質不卡死，`defer` 確保切換鎖定旗標必會重置；合併音質標籤（切換中僅顯示單一「切換音質中…」避免疊字）並移除播放頁單行歌詞列多餘的懸空 `>` 箭頭圖示\n- 修復「音樂庫」頂部大標題被上方導覽列（歷史紀錄與個人頭像按鈕列）遮擋的問題：移除根 `ScrollView` 會截斷 iOS 大標題協商的 `.clipped()` 並補齊頂部留白，初始靜止狀態即可完整看見「音樂庫」大標題並於捲動時平滑收斂\n- 移除迷你播放器（MiniPlayer）與全螢幕播放器的播放／暫停按鈕（`play.fill` / `pause.fill`）符號替換與淡入淡出殘影動畫（改用 `.contentTransition(.identity)` 與 `.transaction { $0.animation = nil }` 瞬間切換）\n- 修復從歌手「顯示全部」進入專輯後返回直接跳回歌手主頁的導航堆疊錯誤：新增 `AppRoute.artistShelf` 路由取代局部 `.navigationDestination(item:)`，確保返回與右滑手勢正確退回「顯示全部」總覽頁\n- 「來源（Sources）」頁面新增「一鍵可用音源目錄」與多音源順序自動備援：於專案根目錄建立 `sources-catalog.json` 並自動從 GitHub Raw（`custom-ui-1.3.4`）動態同步（離線自動切換內建／快取清單），每個音源顯示最高音質標籤與狀態並支援「一鍵新增」匯入啟用（保留手動貼上網址作為進階選項）；同時啟用多個無損音源時依列表順序依序嘗試解析與自動備援，全數失敗或額度耗盡時平順退回標準 AAC",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.37-57.ipa",
-      "size": 34963129,
+      "version": "1.3.38",
+      "versionDate": "2026-12-16T15:46:16Z",
+      "versionDescription": "- 全螢幕播放器 `•••` 選單新增「切換音軌版本」半屏選單：以「歌名 + 歌手」檢索 YouTube Music 歌曲與影片曲庫，自動標註並置頂「官方純音訊專輯版」、同時列出「Official MV」與「Live 現場版」，支援選擇接續目前秒數或從頭播放原地無縫換軌並重新觸發無損查詢；若來自使用者自訂歌單，可一併同步替換歌單內的舊曲目且不破壞現有待播佇列順序\n- 移除專輯封面底部疊加的 `Lock art...` 除錯字樣與封面音訊技術資訊浮層（直向與橫向播放頁皆不再遮擋封面細節）；改為整合至進度條下方的音質徽章，當開啟「顯示音訊技術資訊」時點擊該徽章即可原地切換顯示完整音訊規格（如 `FLAC · 24-bit/96 kHz · 立體聲`），再次點擊即收合回精簡徽章\n- 清理「來源（Sources）」頁面無效預設音源並加強驗證與排版：移除 `sources-catalog.json` 與離線備援清單中的無效／範例網址（無有效推薦項目時自動隱藏推薦區塊）；為「一鍵新增」與手動匯入加入嚴格的 `/manifest.json` 預檢機制，驗證失敗即提示錯誤並中止新增不寫入列表；擴大來源列表左側序號寬度並套用 `.lineLimit(1)` 防止兩位數編號（如 `10`）被擠成兩行",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.38-58.ipa",
+      "size": 35042352,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.38",
+          "buildVersion": "58",
+          "date": "2026-12-16T15:46:16Z",
+          "localizedDescription": "- 全螢幕播放器 `•••` 選單新增「切換音軌版本」半屏選單：以「歌名 + 歌手」檢索 YouTube Music 歌曲與影片曲庫，自動標註並置頂「官方純音訊專輯版」、同時列出「Official MV」與「Live 現場版」，支援選擇接續目前秒數或從頭播放原地無縫換軌並重新觸發無損查詢；若來自使用者自訂歌單，可一併同步替換歌單內的舊曲目且不破壞現有待播佇列順序\n- 移除專輯封面底部疊加的 `Lock art...` 除錯字樣與封面音訊技術資訊浮層（直向與橫向播放頁皆不再遮擋封面細節）；改為整合至進度條下方的音質徽章，當開啟「顯示音訊技術資訊」時點擊該徽章即可原地切換顯示完整音訊規格（如 `FLAC · 24-bit/96 kHz · 立體聲`），再次點擊即收合回精簡徽章\n- 清理「來源（Sources）」頁面無效預設音源並加強驗證與排版：移除 `sources-catalog.json` 與離線備援清單中的無效／範例網址（無有效推薦項目時自動隱藏推薦區塊）；為「一鍵新增」與手動匯入加入嚴格的 `/manifest.json` 預檢機制，驗證失敗即提示錯誤並中止新增不寫入列表；擴大來源列表左側序號寬度並套用 `.lineLimit(1)` 防止兩位數編號（如 `10`）被擠成兩行",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.38-58.ipa",
+          "size": 35042352,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.37",
           "buildVersion": "57",
