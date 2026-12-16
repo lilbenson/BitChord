@@ -28,22 +28,35 @@ struct LyricsPanel: View {
     @State private var ownSession: LyricsSession?
     @State private var ownTranslation = LyricsTranslationController()
     @State private var clock = LyricFrameClock()
+    @State private var showingLyricsTools = false
 
     private var session: LyricsSession? { injectedSession ?? ownSession }
     private var translation: LyricsTranslationController { injectedTranslation ?? ownTranslation }
     private var trackKey: String { player?.currentSong?.videoId ?? "" }
+    private var displayedSourceLines: [LyricLine] { translation.primaryLines ?? (session?.lines ?? []) }
 
     var body: some View {
         LyricsPanelContent(
-            lines: session?.lines ?? [],
+            lines: displayedSourceLines,
             subLines: translation.subLines,
             looking: !(session?.isChecked ?? false),
             trackKey: trackKey,
             clock: clock,
             isPlaying: player?.isPlaying ?? false,
             translation: translation,
-            onSeek: seek
+            onSeek: seek,
+            onOpenSourceMenu: { showingLyricsTools = true }
         )
+        .sheet(isPresented: $showingLyricsTools) {
+            if let activeSession = session {
+                LyricsProviderSheet()
+                    .environment(activeSession)
+                    .presentationDetents([.medium, .large])
+            } else {
+                LyricsProviderSheet()
+                    .presentationDetents([.medium, .large])
+            }
+        }
         .background {
             if let player {
                 LyricClockFeed(player: player, clock: clock, offsetMs: settings.lyricsOffsetMs, trackKey: trackKey)
@@ -56,11 +69,13 @@ struct LyricsPanel: View {
         }
         .task(id: ownLookupKey) { loadOwnLookup() }
         .onChange(of: translationKey, initial: true) {
+            let trimmedPref = settings.translationLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedPreferred = trimmedPref.isEmpty ? "zh-TW" : trimmedPref
             translation.configure(
                 trackId: trackKey,
                 lines: session?.lines,
-                preferredLanguage: settings.translationLanguage,
-                appLanguageTag: LanguageBundle.override ?? LyricsTranslationTarget.appLanguageTag
+                preferredLanguage: resolvedPreferred,
+                appLanguageTag: LanguageBundle.override ?? "zh-TW"
             )
         }
         .onChange(of: runnable, initial: true) { clock.isRunnable = runnable }
@@ -68,7 +83,7 @@ struct LyricsPanel: View {
         // and the sheet draws them, so a new track or a re-fetched verse starts the pick over rather
         // than leaving stale indices behind.
         .onChange(of: shareKey, initial: true) {
-            share?.configure(song: player?.currentSong, trackKey: trackKey, lines: session?.lines ?? [],
+            share?.configure(song: player?.currentSong, trackKey: trackKey, lines: displayedSourceLines,
                              subLines: translation.subLines,
                              artworkUrl: player?.currentSong?.thumbnailUrl)
         }
@@ -116,7 +131,7 @@ struct LyricsPanel: View {
     }
 
     private var shareKey: ShareKey {
-        ShareKey(song: player?.currentSong, lines: session?.lines ?? [], subLines: translation.subLines,
+        ShareKey(song: player?.currentSong, lines: displayedSourceLines, subLines: translation.subLines,
                  artworkUrl: player?.currentSong?.thumbnailUrl)
     }
 
@@ -213,6 +228,7 @@ struct LyricsPanelContent: View {
     let isPlaying: Bool
     let translation: LyricsTranslationController
     let onSeek: (Int) -> Void
+    var onOpenSourceMenu: (() -> Void)? = nil
 
     @Environment(AppSettings.self) private var settings
     @Environment(\.lyricsPanelChrome) private var chrome
@@ -249,9 +265,15 @@ struct LyricsPanelContent: View {
                     onSeek: onSeek
                 )
             }
-            LyricsTranslationDiscs(translation: translation, hasLyrics: !lines.isEmpty,
-                                   shown: showsDiscs)
-                .padding(.bottom, 2)
+            LyricsTranslationDiscs(
+                translation: translation,
+                hasLyrics: !lines.isEmpty,
+                hasOffset: settings.lyricsOffsetMs != 0,
+                shown: showsDiscs,
+                onOpenSourceMenu: onOpenSourceMenu
+            )
+            .padding(.horizontal, 4)
+            .padding(.bottom, 6)
             // The bar arrives and leaves without a transition of its own: it is an instruction over
             // the words, and one that has to be legible the instant it is on.
             if let share, share.picking {
@@ -400,7 +422,7 @@ private struct LyricsList: View {
             .scrollBounceBehavior(.basedOnSize)
             // The followed line rests at this margin, whatever its height: see followAnchor.
             .contentMargins(.top, LyricsPanelMetrics.followTop, for: .scrollContent)
-            .contentMargins(.bottom, showsBottomDiscs ? 58 : 20, for: .scrollContent)
+            .contentMargins(.bottom, showsBottomDiscs ? 92 : 24, for: .scrollContent)
             .coordinateSpace(name: Self.space)
             // Masked before bleeding out: a mask applied after the negative padding is sized to the
             // panel's own column, which shaved the bloom and every start-aligned line's first
@@ -577,7 +599,7 @@ private struct LyricsList: View {
                 .frame(height: LyricsPanelMetrics.edgeFade)
             Color.black
             // Deeper smooth bottom mask so scrolled lyrics dissolve cleanly before reaching the
-            // floating romanize / translate discs and never overlap those icons.
+            // floating source / translate discs and never overlap those icons.
             LinearGradient(
                 stops: [
                     .init(color: .black, location: 0),
@@ -587,7 +609,7 @@ private struct LyricsList: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: showsBottomDiscs ? 72 : 44)
+            .frame(height: showsBottomDiscs ? 88 : 44)
         }
     }
 
@@ -842,7 +864,7 @@ private struct LyricRow: View {
         } label: {
             VStack(alignment: alignEnd ? .trailing : .leading, spacing: 0) {
                 voice(line, typeface: lead, room: room, glow: active && glowing && !browsing ? LyricRowStyle.glowAlpha : 0)
-                if let sub, sub.text.lyricDiffers(from: line.text) {
+                if let sub, !sub.text.isEmpty, sub.text.lyricDiffers(from: line.text) {
                     voice(sub, typeface: .sub, room: 0, glow: 0, particles: particleTrigger)
                         .padding(.horizontal, room)
                         .padding(.bottom, room)
@@ -1096,22 +1118,26 @@ private struct LyricsSkeleton: View {
 
 // MARK: - Translate and romanize
 
-/// The romanize disc at the foot's leading corner and the translate disc at its trailing one,
-/// floated over the lyrics rather than laid out under them so they cost the page no line. They
-/// ride on the player's controls: away when the controls are.
+/// The source & offset globe disc at the foot's leading corner and the bilingual translate disc
+/// at its trailing corner, floated over the lyrics in frosted circular glass frames.
 private struct LyricsTranslationDiscs: View {
     let translation: LyricsTranslationController
     let hasLyrics: Bool
+    let hasOffset: Bool
     let shown: Bool
+    let onOpenSourceMenu: (() -> Void)?
 
     var body: some View {
         HStack {
             LyricsTranslationDisc(
-                kind: .romanize,
-                state: translation.romanizationState,
-                showing: translation.showingRomanization,
-                enabled: shown && hasLyrics
-            ) { toggle(translation.romanizationState) { translation.toggleRomanization() } }
+                kind: .sourceMenu,
+                state: .idle,
+                showing: hasOffset,
+                enabled: shown && onOpenSourceMenu != nil
+            ) {
+                Haptics.shared.play(.tap)
+                onOpenSourceMenu?()
+            }
             Spacer()
             LyricsTranslationDisc(
                 kind: .translate,
@@ -1142,12 +1168,13 @@ private struct LyricsTranslationDiscs: View {
     }
 }
 
-/// One disc, sized and lit like every other in the player; a request in flight takes the icon's
-/// place.
+/// One frosted circular disc floated at the foot of the lyrics panel; a request in flight takes
+/// the icon's place.
 struct LyricsTranslationDisc: View {
     enum Kind {
         case translate
         case romanize
+        case sourceMenu
 
         var symbol: String { self == .translate ? "translate" : "globe" }
     }
@@ -1160,11 +1187,17 @@ struct LyricsTranslationDisc: View {
 
     var body: some View {
         let loading = state == .loading
+        let accentActive = (kind == .translate && showing) || (kind == .sourceMenu && showing)
         let active = showing || loading
-        let tint: Double = (!enabled || state == .sameLanguage) ? 0.42 : (active ? 1 : 0.78)
+        let tint: Double = (!enabled || state == .sameLanguage) ? 0.42 : (active ? 1 : 0.9)
         Button(action: action) {
             ZStack {
-                Circle().fill(.white.opacity(active ? 0.34 : 0.18))
+                Circle()
+                    .fill(.ultraThinMaterial)
+                Circle()
+                    .fill(accentActive ? Color.accentColor.opacity(0.86) : Color.black.opacity(0.46))
+                Circle()
+                    .strokeBorder(.white.opacity(accentActive ? 0.42 : 0.24), lineWidth: 0.8)
                 if loading {
                     ProgressView()
                         .controlSize(.small)
@@ -1175,19 +1208,32 @@ struct LyricsTranslationDisc: View {
                         .foregroundStyle(.white.opacity(tint))
                 }
             }
-            .frame(width: 34, height: 34)
+            .frame(width: 38, height: 38)
+            .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
             .animation(.easeOut(duration: 0.2), value: active)
             .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
+            .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
+        .environment(\.colorScheme, .dark)
         .accessibilityLabel(label)
-        .accessibilityIdentifier(kind == .translate ? "lyrics.translate" : "lyrics.romanize")
+        .accessibilityIdentifier(accessibilityId)
+    }
+
+    private var accessibilityId: String {
+        switch kind {
+        case .translate: return "lyrics.translate"
+        case .romanize: return "lyrics.romanize"
+        case .sourceMenu: return "lyrics.sourceMenu"
+        }
     }
 
     private var label: String {
-        if showing { return L10n.showOriginalLyrics }
-        return kind == .translate ? L10n.translateLyrics : L10n.romanizeLyrics
+        switch kind {
+        case .sourceMenu: return "歌詞來源與時間微調"
+        case .translate: return showing ? L10n.showOriginalLyrics : L10n.translateLyrics
+        case .romanize: return showing ? L10n.showOriginalLyrics : L10n.romanizeLyrics
+        }
     }
 }

@@ -149,11 +149,14 @@ struct PlayerScrubberView: View {
             ZStack {
                 HStack {
                     Text(labels.elapsed)
+                        .lineLimit(1)
                     Spacer()
                     Text(duration > 0 ? labels.remaining : "--:--")
+                        .lineLimit(1)
                 }
                 .font(.caption.weight(.medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.55))
+                .frame(height: 24)
                 if let badge {
                     let canToggleSpecs = showsTechnicalSpecsOnTap && technicalSpecs != nil
                     let showSpecs = canToggleSpecs && showingTechnicalSpecs
@@ -163,32 +166,41 @@ struct PlayerScrubberView: View {
                                 Haptics.shared.play(.tap)
                                 showingTechnicalSpecs.toggle()
                             } label: {
-                                if showSpecs, let specs = technicalSpecs {
-                                    Text(specs)
-                                        .font(.caption2.weight(.semibold).monospacedDigit())
-                                        .foregroundStyle(.white.opacity(0.78))
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.7)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 2)
-                                        .background(Color.white.opacity(0.12), in: Capsule())
-                                } else {
-                                    PlayerQualityBadgeView(badge: badge)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
+                                ZStack {
+                                    if showSpecs, let specs = technicalSpecs {
+                                        Text(specs)
+                                            .font(.caption2.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(.white.opacity(0.84))
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.8)
+                                            .allowsTightening(true)
+                                            .padding(.horizontal, 9)
+                                            .frame(height: 24)
+                                            .background(Color.white.opacity(0.14), in: Capsule())
+                                    } else {
+                                        PlayerQualityBadgeView(badge: badge)
+                                            .padding(.horizontal, 8)
+                                            .frame(height: 24)
+                                    }
                                 }
+                                .frame(height: 24)
                             }
                             .buttonStyle(.plain)
-                            .contentShape(Rectangle())
+                            .frame(height: 24)
+                            .contentShape(Capsule())
                             .accessibilityIdentifier("nowPlaying.qualityBadge")
                         } else {
                             PlayerQualityBadgeView(badge: badge)
+                                .padding(.horizontal, 8)
+                                .frame(height: 24)
                         }
                     }
-                    .padding(.horizontal, 44)
+                    .frame(height: 24)
+                    .padding(.horizontal, 48)
                     .transaction { $0.animation = nil }
                 }
             }
+            .frame(height: 24)
             .offset(y: -9)
             .zIndex(1)
         }
@@ -233,6 +245,8 @@ struct PlayerQualityBadgeView: View {
         }
         .lineLimit(1)
         .minimumScaleFactor(0.8)
+        .allowsTightening(true)
+        .frame(height: 24)
         .accessibilityElement(children: .combine)
     }
 }

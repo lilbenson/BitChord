@@ -297,9 +297,7 @@ struct PlayerDeck: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.panes.lyricsOpen {
-                PlayerLyricsStatus(session: model.lyrics) { model.sheet = .lyricsProvider }
-            } else {
+            if !model.panes.lyricsOpen {
                 PlayerLyricStrip(session: model.lyrics) {
                     withAnimation(NowPlayingMotion.collapse) { model.panes.openLyrics() }
                 }
