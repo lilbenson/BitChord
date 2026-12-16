@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.35",
-      "versionDate": "2026-12-16T11:49:10Z",
-      "versionDescription": "- 修復「音樂庫」建立新歌單後在「已釘選的播放清單」與「你的聆聽體驗」之間出現大塊空白，以及底部導覽列下方殘影溢出的排版錯誤（改用 `VStack`＋穩定卡片識別鍵、移除橫向列 `.scrollClipDisabled()` 並套用 `.clipped()` 與標準底部安全留白）\n- 移除首頁「歌曲合輯」下方重複出現的第二個「你的媒體庫」區塊，僅保留上方「最近播放」下方的第一組「你的媒體庫」\n- 全螢幕播放頁（直向／橫向）封面支援原始長寬比與高畫質載入：取消 1:1 強制裁切並改用最高解析度原比例 URL（`s1600` / `maxresdefault` 自動回退），直式專輯封面與 16:9 MV 封面完整呈現並動態微調上下留白\n- 偵測音訊輸出裝置節省無損額度：僅在連接耳機／USB DAC／藍牙／AirPlay／CarPlay 等外接音訊輸出時查詢與載入無損；手機內建喇叭直接播放標準 YouTube AAC 並於「音訊管線」標示「內建喇叭輸出：使用標準 AAC 節省無損額度」，播放途中插入耳機或連上藍牙自動觸發當前曲目無損升級",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.35-55.ipa",
-      "size": 34858077,
+      "version": "1.3.36",
+      "versionDate": "2026-12-16T13:45:20Z",
+      "versionDescription": "- 歌單列表縮圖與 iOS 鎖定畫面／控制中心封面保留原始長寬比：新增 `Artwork.uncropped` 原比例高畫質 URL 解析並取消列表縮圖（`CollectionsSongRow`、`SongRow`、`QueuePanel`、`MiniPlayer`、歌單重排與新增歌曲列）強制 1:1 正方形裁切，改於固定邊界內以 `.fit` 完整呈現直式專輯封面與 16:9 MV 封面；鎖定畫面 `MPNowPlayingInfoCenter` 改用原比例高畫質圖檔並以實際尺寸建立 `MPMediaItemArtwork`\n- 強化連續快速切歌穩定性：於 `PlayerController`／`PlaybackSourceFactory`／`AudioPlayerEngine`／`CurrentTrackLyrics` 加入約 170–180ms 連按防抖、即時取消舊串流／無損升級／歌詞抓取任務與遞增 `playbackGeneration: UInt64` 世代防護（過期非同步結果一律丟棄不寫入 `AVPlayer`），並於 `PlaybackDeck` 切換 `AVPlayerItem` 前在主執行緒完整清除舊觀察者與 pending seek，消除高頻切歌卡死與競爭條件\n- 中文歌詞繁體優先與同步／跳轉修正：多來源競速優先採用原生繁體中文歌詞，僅取得簡體時透過 `CFStringTransform`（`Hans-Hant`）自動轉為繁體（保留日／韓文原文不受影響）；將時間觀察器間隔縮短至 `0.1` 秒並直接讀取 `CMTimeGetSeconds(player.currentTime())`，點擊歌詞跳轉立即鎖定高亮與捲動目標並開啟 0.35 秒 Seek 保護鎖至回呼完成，暫停時凍結自動捲動，手動瀏覽停止約 2 秒後（播放中）自動平滑捲回演唱行",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.36-56.ipa",
+      "size": 34897225,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.36",
+          "buildVersion": "56",
+          "date": "2026-12-16T13:45:20Z",
+          "localizedDescription": "- 歌單列表縮圖與 iOS 鎖定畫面／控制中心封面保留原始長寬比：新增 `Artwork.uncropped` 原比例高畫質 URL 解析並取消列表縮圖（`CollectionsSongRow`、`SongRow`、`QueuePanel`、`MiniPlayer`、歌單重排與新增歌曲列）強制 1:1 正方形裁切，改於固定邊界內以 `.fit` 完整呈現直式專輯封面與 16:9 MV 封面；鎖定畫面 `MPNowPlayingInfoCenter` 改用原比例高畫質圖檔並以實際尺寸建立 `MPMediaItemArtwork`\n- 強化連續快速切歌穩定性：於 `PlayerController`／`PlaybackSourceFactory`／`AudioPlayerEngine`／`CurrentTrackLyrics` 加入約 170–180ms 連按防抖、即時取消舊串流／無損升級／歌詞抓取任務與遞增 `playbackGeneration: UInt64` 世代防護（過期非同步結果一律丟棄不寫入 `AVPlayer`），並於 `PlaybackDeck` 切換 `AVPlayerItem` 前在主執行緒完整清除舊觀察者與 pending seek，消除高頻切歌卡死與競爭條件\n- 中文歌詞繁體優先與同步／跳轉修正：多來源競速優先採用原生繁體中文歌詞，僅取得簡體時透過 `CFStringTransform`（`Hans-Hant`）自動轉為繁體（保留日／韓文原文不受影響）；將時間觀察器間隔縮短至 `0.1` 秒並直接讀取 `CMTimeGetSeconds(player.currentTime())`，點擊歌詞跳轉立即鎖定高亮與捲動目標並開啟 0.35 秒 Seek 保護鎖至回呼完成，暫停時凍結自動捲動，手動瀏覽停止約 2 秒後（播放中）自動平滑捲回演唱行",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.36-56.ipa",
+          "size": 34897225,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.35",
           "buildVersion": "55",

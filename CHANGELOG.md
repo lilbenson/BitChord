@@ -1,6 +1,8 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+
+## [1.3.36] - 2026-12-16
 - 歌單列表縮圖與 iOS 鎖定畫面／控制中心封面保留原始長寬比：新增 `Artwork.uncropped` 原比例高畫質 URL 解析並取消列表縮圖（`CollectionsSongRow`、`SongRow`、`QueuePanel`、`MiniPlayer`、歌單重排與新增歌曲列）強制 1:1 正方形裁切，改於固定邊界內以 `.fit` 完整呈現直式專輯封面與 16:9 MV 封面；鎖定畫面 `MPNowPlayingInfoCenter` 改用原比例高畫質圖檔並以實際尺寸建立 `MPMediaItemArtwork`
 - 強化連續快速切歌穩定性：於 `PlayerController`／`PlaybackSourceFactory`／`AudioPlayerEngine`／`CurrentTrackLyrics` 加入約 170–180ms 連按防抖、即時取消舊串流／無損升級／歌詞抓取任務與遞增 `playbackGeneration: UInt64` 世代防護（過期非同步結果一律丟棄不寫入 `AVPlayer`），並於 `PlaybackDeck` 切換 `AVPlayerItem` 前在主執行緒完整清除舊觀察者與 pending seek，消除高頻切歌卡死與競爭條件
 - 中文歌詞繁體優先與同步／跳轉修正：多來源競速優先採用原生繁體中文歌詞，僅取得簡體時透過 `CFStringTransform`（`Hans-Hant`）自動轉為繁體（保留日／韓文原文不受影響）；將時間觀察器間隔縮短至 `0.1` 秒並直接讀取 `CMTimeGetSeconds(player.currentTime())`，點擊歌詞跳轉立即鎖定高亮與捲動目標並開啟 0.35 秒 Seek 保護鎖至回呼完成，暫停時凍結自動捲動，手動瀏覽停止約 2 秒後（播放中）自動平滑捲回演唱行
