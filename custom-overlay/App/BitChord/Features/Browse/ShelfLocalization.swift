@@ -30,7 +30,9 @@ enum ShelfLocalization {
         }
         if matches(trimmed, "Quick picks", "Lựa chọn nhanh", "Chọn nhanh đài phát", "クイック ミックス") { return L10n.shelfQuickPicks }
         if matches(trimmed, "Listen again", "Nghe lại", "もう一度聴く") { return L10n.shelfListenAgain }
-        if matches(trimmed, "Mixed for you", "Dành riêng cho bạn", "ミックス") { return L10n.shelfMixedForYou }
+        if matches(trimmed, "Mixed for you", "Mixes for you", "Dành riêng cho bạn", "ミックス") {
+            return LanguageBundle.isTraditionalChinese ? "為你推薦的合輯" : L10n.shelfMixedForYou
+        }
         if let rest = trimmed.droppingPrefix("Similar to") { return L10n.shelfSimilarTo(rest) }
         if let rest = trimmed.droppingPrefix("Tương tự như") { return L10n.shelfSimilarTo(rest) }
         if matches(trimmed, "Forgotten favorites", "Giai điệu quen thuộc", "よく聴いたお気に入りの曲") { return L10n.shelfForgottenFavorites }

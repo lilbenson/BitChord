@@ -36,10 +36,31 @@ final class SourcesModel {
     }
 
     /// Probes every server-backed source so an addon gets a reachability line (the only feedback
-    /// that a pasted URL was any good) and takes its manifest's own name.
+    /// that a pasted URL was any good) and takes its manifest's own name. Also purges any broken
+    /// placeholder addon URLs previously imported from the old draft catalog if they lack a valid
+    /// `/manifest.json`.
     func refreshHealth() async {
+        await purgeInvalidPlaceholderAddons()
         let results = await registry.refreshHealth()
         health.merge(results) { _, new in new }
+    }
+
+    /// Removes any installed addon matching known fictional/placeholder hosts (`dab.yeet.su`,
+    /// `monochrome.tf`, `muzo-data.vercel.app`, `example.com`) when its `/manifest.json` precheck
+    /// fails, cleaning up broken entries left over from unverified one-click imports.
+    private func purgeInvalidPlaceholderAddons() async {
+        let candidates = registry.configs.filter { config in
+            guard config.kind.isUserAdded else { return false }
+            let base = SourcesCatalogService.normalizedBaseURL(from: config.baseUrl)
+            guard let host = URL(string: base)?.host?.lowercased() else { return false }
+            return SourcesCatalogService.placeholderHosts.contains(host) || host.hasSuffix(".example.com")
+        }
+        for candidate in candidates {
+            if (try? await SourcesCatalogService.verifyAddonManifest(at: candidate.baseUrl)) == nil {
+                registry.remove(candidate.id)
+                health.removeValue(forKey: candidate.id)
+            }
+        }
     }
 
     /// The ceiling in force right now: the only one this screen can speak for.
@@ -216,6 +237,9 @@ final class AddonEditorModel {
     private(set) var busy = false
     private(set) var status: String?
     private(set) var statusIsGood = false
+    /// Explicit alert prompt surfaced when `Save` fails Manifest JSON pre-flight check so invalid
+    /// URLs are clearly reported and never silently fail behind an open keyboard.
+    var failureAlert: String?
 
     init(registry: SourceRegistry, config: SourceConfig) {
         self.registry = registry
@@ -245,7 +269,9 @@ final class AddonEditorModel {
             } catch {
                 statusIsGood = false
                 let message = error.localizedDescription
-                status = message.isEmpty ? L10n.sourceUnrecognised : message
+                let finalMessage = message.isEmpty ? L10n.sourceUnrecognised : message
+                status = finalMessage
+                if save { failureAlert = finalMessage }
                 return false
             }
         }
@@ -256,14 +282,18 @@ final class AddonEditorModel {
         } catch {
             statusIsGood = false
             let message = error.localizedDescription
-            status = message.isEmpty ? L10n.sourceUnrecognised : message
+            let finalMessage = message.isEmpty ? L10n.sourceUnrecognised : message
+            status = finalMessage
+            if save { failureAlert = finalMessage }
             return false
         }
         // Checked against the identified base rather than the typed text, so an addon's root and
         // its manifest.json are recognised as the one source they are.
         if let existing = registry.duplicateOf(found.baseUrl, exceptId: editing?.id) {
             statusIsGood = false
-            status = L10n.sourceAlreadyAdded(existing.displayName)
+            let dupMessage = L10n.sourceAlreadyAdded(existing.displayName)
+            status = dupMessage
+            if save { failureAlert = dupMessage }
             return false
         }
         let health = await registry.probeCandidate(found)
@@ -273,7 +303,10 @@ final class AddonEditorModel {
         case .rejected(let reason), .unreachable(let reason): status = reason
         }
         guard save else { return false }
-        guard health.isOk else { return false }
+        guard health.isOk else {
+            failureAlert = status
+            return false
+        }
         if isNew { registry.add(found) } else { registry.update(found) }
         return true
     }

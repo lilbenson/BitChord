@@ -855,8 +855,166 @@ final class HomeFeedModel {
     private nonisolated static func dedupedItems(_ shelf: HomeShelf) -> HomeShelf {
         var seen = Set<String>()
         var updated = shelf
-        updated.items = shelf.items.filter { seen.insert(itemKey($0)).inserted }
+        var items = shelf.items.filter { seen.insert(itemKey($0)).inserted }
+        if isMixedForYouShelf(updated) {
+            items = sortMixedForYouItems(items)
+        }
+        updated.items = items
         return updated
+    }
+
+    /// Detects YouTube Music's "為你推薦的合輯 / Mixed for you" shelf across languages so personal
+    /// mixes (`My Mix 1`, `我的合輯 2`, …) always sort in natural ascending order (`1 -> 2 -> 3...`).
+    nonisolated static func isMixedForYouShelf(_ shelf: HomeShelf) -> Bool {
+        let trimmed = shelf.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.folding(
+            options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+            locale: Locale(identifier: "en_US_POSIX")
+        )
+        if lower == recentsFeedKey || isDuplicateLibraryShelf(trimmed) {
+            return false
+        }
+        let knownTitles: Set<String> = [
+            "mixed for you",
+            "mixes for you",
+            "your mixes",
+            "daily mixes",
+            "為你推薦的合輯",
+            "為您推薦的合輯",
+            "為你精選合輯",
+            "為您精選合輯",
+            "為你精選的合輯",
+            "為你混音",
+            "你的合輯",
+            "您的合輯",
+            "個人合輯",
+            "專屬合輯",
+            "为你推荐的合辑",
+            "为您推荐的合辑",
+            "为你精选合辑",
+            "为你精选",
+            "你的合辑",
+            "ミックス",
+            "あなたへのミックス",
+            "danh rieng cho ban",
+            "tuyen tap nhac danh cho ban",
+            "mix pour vous",
+            "mixes para ti",
+            "mixes para voce",
+            "fur dich gemixt",
+            "mix per te",
+        ]
+        if knownTitles.contains(lower) {
+            return true
+        }
+        let hasMixWordInHeading = lower.contains("合輯")
+            || lower.contains("合辑")
+            || lower.contains("mix")
+            || lower.contains("ミックス")
+        if hasMixWordInHeading {
+            let numberedCount = shelf.items.reduce(0) { count, item in
+                count + (extractMixNumber(from: item.title) != nil ? 1 : 0)
+            }
+            if numberedCount >= 2 { return true }
+        }
+        return false
+    }
+
+    /// Extracts the natural integer number (`1, 2, 3...`) from personal mix titles such as
+    /// `"我的合輯 1"`, `"我的合輯 02"`, `"My Mix 1"`, `"My Mix 01"`, `"My Mix #3"`, or `"マイミックス 4"`,
+    /// while ignoring unnumbered mixes (`"我的超級合輯"`, `"Discover Mix"`) and years/decades (`"90s Mix"`).
+    nonisolated static func extractMixNumber(from rawTitle: String) -> Int? {
+        let normalized = rawTitle
+            .folding(
+                options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+                locale: Locale(identifier: "en_US_POSIX")
+            )
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return nil }
+
+        // 1. Trailing number pattern: `<mix-prefix>[spaces/#/-/(]<digits>[)]`
+        var working = normalized
+        let hadClosingParen = working.hasSuffix(")")
+        if hadClosingParen {
+            working.removeLast()
+            working = working.trimmingCharacters(in: .whitespaces)
+        }
+
+        var digitChars: [Character] = []
+        while let last = working.last, last.isASCII && last.isNumber {
+            digitChars.append(last)
+            working.removeLast()
+        }
+
+        if !digitChars.isEmpty {
+            let digits = String(digitChars.reversed())
+            if let value = Int(digits), (1...99).contains(value) {
+                if hadClosingParen, working.hasSuffix("(") {
+                    working.removeLast()
+                }
+                let prefix = working.trimmingCharacters(
+                    in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "#-–—:·•."))
+                )
+                if !prefix.isEmpty, isMixTitlePrefix(prefix) {
+                    return value
+                }
+            }
+        }
+
+        // 2. Prefix pattern for titles carrying trailing suffixes (e.g. "My Mix 01 • ...", "我的合輯 2 - ..."):
+        let knownPrefixes = [
+            "我的合輯", "我的合辑", "個人合輯", "个人合辑", "合輯", "合辑",
+            "my mix", "daily mix", "mix", "マイミックス", "ミックス",
+            "tuyen tap nhac cua toi", "tuyen tap",
+        ]
+        for prefix in knownPrefixes where normalized.hasPrefix(prefix) {
+            var rest = normalized.dropFirst(prefix.count)[...]
+            while let first = rest.first, first == " " || first == "#" || first == "-" {
+                rest.removeFirst()
+            }
+            var numStr = ""
+            while let first = rest.first, first.isASCII && first.isNumber {
+                numStr.append(first)
+                rest.removeFirst()
+            }
+            guard !numStr.isEmpty, let value = Int(numStr), (1...99).contains(value) else { continue }
+            if let next = rest.first, next.isLetter { continue }
+            return value
+        }
+
+        return nil
+    }
+
+    private nonisolated static func isMixTitlePrefix(_ prefix: String) -> Bool {
+        let mixTokens = [
+            "合輯", "合辑", "精選", "精选", "混音",
+            "mix", "ミックス", "tuyen tap", "campuran", "karisik", "miks", "микс",
+        ]
+        return mixTokens.contains { prefix.contains($0) }
+    }
+
+    /// Orders numbered personal mixes strictly ascending (`1 -> 2 -> 3 -> 4 -> 5 -> 6...`), keeping
+    /// unnumbered mixes (`Supermix`, `Discover Mix`, `New Release Mix`, `Replay Mix`) stably after.
+    nonisolated static func sortMixedForYouItems(_ items: [ShelfItem]) -> [ShelfItem] {
+        guard items.count > 1 else { return items }
+        let decorated = items.enumerated().map { index, item in
+            (index: index, item: item, mixNumber: extractMixNumber(from: item.title))
+        }
+        guard decorated.contains(where: { $0.mixNumber != nil }) else { return items }
+        return decorated.sorted { lhs, rhs in
+            switch (lhs.mixNumber, rhs.mixNumber) {
+            case let (l?, r?):
+                if l != r { return l < r }
+                return lhs.index < rhs.index
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            case (nil, nil):
+                return lhs.index < rhs.index
+            }
+        }.map(\.item)
     }
 
     private nonisolated static func itemKey(_ item: ShelfItem) -> String {

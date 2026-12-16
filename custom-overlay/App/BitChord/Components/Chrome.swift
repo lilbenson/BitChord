@@ -165,15 +165,21 @@ extension View {
     }
 
     /// ``hiddenTopScrollEdge()`` while the header artwork owns the top of the page, the soft blur
-    /// edge once the page is in a filtering state (list search) so rows scrolling under the bar
-    /// dissolve instead of showing through behind the back button, title and sort button.
+    /// edge once the page is in a filtering state (list search) or landscape split-pane so rows
+    /// scrolling under the bar dissolve instead of showing through behind navigation controls.
+    /// Uses a single non-branching modifier chain so toggling `hidden` never rebuilds `ScrollView`.
     @ViewBuilder
     func topScrollEdge(hidden: Bool) -> some View {
-        if hidden {
-            hiddenTopScrollEdge()
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            scrollEdgeEffectStyle(.soft, for: .top)
+                .scrollEdgeEffectHidden(hidden, for: .top)
         } else {
-            softTopScrollEdge()
+            self
         }
+        #else
+        self
+        #endif
     }
 
     /// Apple Music's bottom edge: content scrolling underneath the floating Liquid Glass tab bar,

@@ -188,11 +188,13 @@ private struct SourceRow: View {
         HStack(spacing: 0) {
             HStack(spacing: 0) {
                 Text("\(position)")
+                    .font(.subheadline.weight(.medium).monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .monospacedDigit()
                     .lineLimit(1)
+                    .allowsTightening(false)
                     .fixedSize(horizontal: true, vertical: false)
-                    .frame(minWidth: 26, alignment: .leading)
+                    .layoutPriority(2)
+                    .frame(minWidth: 28, alignment: .leading)
                 Spacer().frame(width: 6)
                 SettingsIcon(symbol: symbol)
                 Spacer().frame(width: SettingsMetrics.iconGap)
@@ -226,6 +228,8 @@ private struct SourceRow: View {
                 Text(L10n.alwaysOn)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
         .frame(minHeight: 40)
@@ -250,7 +254,7 @@ private struct AddSourceRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 0) {
-                Spacer().frame(width: 32)
+                Spacer().frame(width: 34)
                 Image(systemName: "plus")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
@@ -486,6 +490,17 @@ struct AddonEditorSheet: View {
                 }
             }
             .interactiveDismissDisabled(model.busy)
+            .alert(
+                LanguageBundle.isTraditionalChinese ? "外掛驗證失敗" : "Addon Verification Failed",
+                isPresented: Binding(
+                    get: { model.failureAlert != nil },
+                    set: { if !$0 { model.failureAlert = nil } }
+                )
+            ) {
+                Button(L10n.done, role: .cancel) { model.failureAlert = nil }
+            } message: {
+                Text(model.failureAlert ?? "")
+            }
         }
         .presentationDetents([.medium, .large])
     }

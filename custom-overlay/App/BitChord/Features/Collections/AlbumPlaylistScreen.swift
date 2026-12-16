@@ -64,7 +64,7 @@ struct AlbumPlaylistScreen: View {
             // Named outside the scroll view: named on it, the space scrolls with the content and the
             // header's reading never moves.
             .coordinateSpace(name: "detail")
-            .background(ArtworkWash(palette: palette))
+            .background(ArtworkWash(palette: palette).transaction { $0.animation = nil })
             .environment(\.colorScheme, palette.background.luminance < 0.5 ? .dark : .light)
         }
         .modifier(DetailBar(state: bar, title: page.title, searching: searching))
@@ -104,7 +104,6 @@ struct AlbumPlaylistScreen: View {
 
     // MARK: - Content
 
-    @ViewBuilder
     private func content(page: DetailPage, palette: ArtworkPalette, size: CGSize, topInset: CGFloat, bottomInset: CGFloat) -> some View {
         let isLandscape = size.width > size.height && size.width >= 560
         let tracks = trackList.value(for: DetailTrackList.Input(songs: page.songs.value ?? [], suggested: page.suggestedSongs,
@@ -115,73 +114,150 @@ struct AlbumPlaylistScreen: View {
         // would say nothing.
         let downloadedTint: Color? = LocalBrowseID.isLocal(browseId) ? nil : palette.accentColor
 
-        if isLandscape {
-            landscapeContent(page: page, palette: palette, size: size, bottomInset: bottomInset,
-                             tracks: tracks, suggested: suggested, downloadedTint: downloadedTint)
-        } else {
-            portraitContent(page: page, palette: palette, size: size, topInset: topInset, bottomInset: bottomInset,
-                            tracks: tracks, suggested: suggested, downloadedTint: downloadedTint)
+        // Single unified tree across portrait and landscape: `ScrollViewReader`, `ScrollView`, and
+        // `LazyVStack` keep the exact same structural identity during rotation so SwiftUI never
+        // tears down or rebuilds the track list, eliminating the ~0.5s post-rotation scroll lag.
+        HStack(alignment: .top, spacing: 0) {
+            if isLandscape {
+                landscapeSidebar(page: page, palette: palette, size: size, bottomInset: bottomInset, tracks: tracks)
+                Rectangle()
+                    .fill(palette.dividerColor.opacity(0.6))
+                    .frame(width: 0.5)
+                    .padding(.vertical, 12)
+            }
+
+            sharedTrackListPane(
+                isLandscape: isLandscape,
+                page: page,
+                palette: palette,
+                size: size,
+                topInset: topInset,
+                bottomInset: bottomInset,
+                tracks: tracks,
+                suggested: suggested,
+                downloadedTint: downloadedTint
+            )
+        }
+        .animation(nil, value: isLandscape)
+        .transaction { $0.animation = nil }
+        .onChange(of: isLandscape) { _, landscape in
+            if landscape, bar.scrolled {
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { bar.scrolled = false }
+            }
         }
     }
 
-    @ViewBuilder
-    private func portraitContent(page: DetailPage, palette: ArtworkPalette, size: CGSize, topInset: CGFloat, bottomInset: CGFloat,
-                                 tracks: DetailTrackList, suggested: [Song], downloadedTint: Color?) -> some View {
-        let artHeight = detailArtHeight(size: size, isArtist: false)
+    /// Native iPadOS / macOS Apple Music fixed left pane (~36% width) shown beside the shared track
+    /// list when in landscape orientation.
+    private func landscapeSidebar(page: DetailPage, palette: ArtworkPalette, size: CGSize, bottomInset: CGFloat,
+                                  tracks: DetailTrackList) -> some View {
+        let compact = size.height < 480
+        let leftWidth = min(max(size.width * 0.36, 220), 340)
+        let maxArtFromHeight = max(110, size.height - (compact ? 148 : 196))
+        let artSide = min(leftWidth - 28, maxArtFromHeight)
+        let display = headerDisplay(page: page, songs: tracks.sorted, playtime: tracks.playtime)
 
-        ScrollViewReader { reader in
-            let showFastScrollbar = tracks.rows.count >= 10
-            let listBottomInset = detailBottomInset(bottomInset: bottomInset, isPlaying: player.currentSong != nil)
+        return VStack(spacing: 0) {
+            landscapeArtwork(page: page, palette: palette, side: artSide)
+            Text(page.title)
+                .font(compact ? CollectionsType.titleLarge : CollectionsType.headline)
+                .foregroundStyle(palette.onBackgroundColor)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .padding(.top, compact ? 10 : 14)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("detail.title")
+            if !display.credit.isEmpty {
+                creditLine(display.credit, artist: display.tappableArtist, palette: palette)
+                    .padding(.top, 2)
+            }
+            if !display.meta.isEmpty {
+                Text(display.meta)
+                    .font(CollectionsType.labelSmall)
+                    .tracking(0.6)
+                    .foregroundStyle(palette.onBackgroundVariantColor)
+                    .lineLimit(1)
+                    .padding(.top, 3)
+            }
+            if !tracks.sorted.isEmpty {
+                actionRow(page: page, songs: tracks.sorted, compact: compact)
+                    .padding(.top, compact ? 10 : 14)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, max(8, bottomInset))
+        .frame(width: leftWidth)
+        .frame(maxHeight: .infinity, alignment: .center)
+    }
+
+    /// Shared `ScrollView` + `LazyVStack` mounted identically in both portrait and landscape so
+    /// orientation changes never destroy or recreate the underlying `UIScrollView` or visible rows.
+    private func sharedTrackListPane(isLandscape: Bool, page: DetailPage, palette: ArtworkPalette, size: CGSize,
+                                     topInset: CGFloat, bottomInset: CGFloat, tracks: DetailTrackList,
+                                     suggested: [Song], downloadedTint: Color?) -> some View {
+        let artHeight = detailArtHeight(size: size, isArtist: false)
+        let showFastScrollbar = tracks.rows.count >= 10
+        let listBottomInset = isLandscape
+            ? max(20, bottomInset + 12)
+            : detailBottomInset(bottomInset: bottomInset, isPlaying: player.currentSong != nil)
+
+        return ScrollViewReader { reader in
             ScrollView {
-                // The header sits outside the lazy stack: it reports how far the page has scrolled,
-                // and a lazy stack drops it once it is out of sight — which put the bar's title
-                // back to hidden just as the header's own title had gone under it.
+                // The portrait header sits outside the lazy stack so it continues reporting scroll
+                // geometry while visible, whereas `LazyVStack` stays at the exact same structural
+                // slot across both orientations.
                 VStack(spacing: 0) {
-                header(page: page, palette: palette, artHeight: artHeight, topInset: topInset, songs: tracks.sorted, playtime: tracks.playtime)
-                    .id("header")
-                LazyVStack(spacing: 0) {
-                    if searching {
-                        DetailSearchField(query: $query, focused: $searchFocused, palette: palette, onClose: closeSearch)
-                            .padding(.top, 8)
-                            .id("search")
+                    if !isLandscape {
+                        header(page: page, palette: palette, artHeight: artHeight, topInset: topInset,
+                               isLandscape: isLandscape, songs: tracks.sorted, playtime: tracks.playtime)
+                            .id("header")
                     }
-                    if page.type == .album, let description = page.description, !description.isEmpty {
-                        AboutSection(title: L10n.aboutAlbum, text: description, palette: palette)
-                            .padding(.bottom, 12)
-                    }
-                    trackRows(page: page, palette: palette, queue: tracks.rows, allSorted: tracks.sorted, numbers: tracks.numbers, downloadedTint: downloadedTint)
-                    if !suggested.isEmpty {
-                        DetailSectionHeading(title: L10n.suggested, palette: palette)
-                        ForEach(Array(suggested.enumerated()), id: \.element.videoId) { index, song in
-                            SuggestedSongRow(song: song, palette: palette) {
-                                player.play(suggested, startAt: index, source: source(page))
-                            } onMore: {
-                                openSongMenu(song, page: page)
-                            } onAdd: {
-                                Task { await store.addSuggestedSong(browseId, song: song) }
+                    LazyVStack(spacing: 0) {
+                        if searching {
+                            DetailSearchField(query: $query, focused: $searchFocused, palette: palette, onClose: closeSearch)
+                                .padding(.top, 8)
+                                .id("search")
+                        }
+                        if page.type == .album, let description = page.description, !description.isEmpty {
+                            AboutSection(title: L10n.aboutAlbum, text: description, palette: palette)
+                                .padding(.top, isLandscape ? 8 : 0)
+                                .padding(.bottom, 12)
+                        }
+                        trackRows(page: page, palette: palette, queue: tracks.rows, allSorted: tracks.sorted, numbers: tracks.numbers, downloadedTint: downloadedTint)
+                        if !suggested.isEmpty {
+                            DetailSectionHeading(title: L10n.suggested, palette: palette)
+                            ForEach(Array(suggested.enumerated()), id: \.element.videoId) { index, song in
+                                SuggestedSongRow(song: song, palette: palette) {
+                                    player.play(suggested, startAt: index, source: source(page))
+                                } onMore: {
+                                    openSongMenu(song, page: page)
+                                } onAdd: {
+                                    Task { await store.addSuggestedSong(browseId, song: song) }
+                                }
+                                .prefetchingCovers(after: index, in: suggested) { [$0.thumbnailUrl] }
+                                if index < suggested.count - 1 { RowDivider(color: palette.dividerColor) }
                             }
-                            .prefetchingCovers(after: index, in: suggested) { [$0.thumbnailUrl] }
-                            if index < suggested.count - 1 { RowDivider(color: palette.dividerColor) }
                         }
                     }
-                }
+                    .padding(.top, isLandscape ? 4 : 0)
                 }
                 .padding(.bottom, listBottomInset)
             }
             .scrollIndicators(showFastScrollbar ? .hidden : .automatic)
-            .trackPlaylistScrollProgress(scrollState, trackStartOffset: max(artHeight - topInset, 0))
-            .ignoresSafeArea(edges: .top)
-            // While the list is being searched the rows scroll up under the bar, so the bar gets
-            // its material (DetailBar) and a soft edge instead of the artwork-friendly hidden one:
-            // nothing slides visibly behind the back button, the title or the sort button.
-            .topScrollEdge(hidden: !searching)
+            .trackPlaylistScrollProgress(scrollState, trackStartOffset: isLandscape ? 0 : max(artHeight - topInset, 0))
+            .ignoresSafeArea(edges: isLandscape ? [] : .top)
+            // While searching or in landscape split-pane, rows scroll directly under the bar so the
+            // bar uses a soft edge; in portrait at rest the artwork header runs cleanly under it.
+            .topScrollEdge(hidden: !searching && !isLandscape)
             .softBottomScrollEdge()
             .trackBottomChromeScroll()
             .scrollDismissesKeyboard(.interactively)
             .overlay(alignment: .top) {
-                // Soft persistent top scrim while the translucent navigation bar sits over artwork
-                // so the status bar time, battery, back and sort buttons remain legible on light covers.
-                if !bar.scrolled {
+                // Soft persistent top scrim while the translucent navigation bar sits over portrait
+                // artwork so status bar time, battery, back and sort buttons remain legible.
+                if !isLandscape && !bar.scrolled {
                     LinearGradient(stops: [
                         .init(color: .black.opacity(0.38), location: 0),
                         .init(color: .black.opacity(0.16), location: 0.6),
@@ -201,15 +277,18 @@ struct AlbumPlaylistScreen: View {
                         accent: palette.accentColor
                     ) { targetIndex in
                         guard tracks.rows.indices.contains(targetIndex) else { return }
-                        if targetIndex == 0 {
+                        if targetIndex == 0 && !isLandscape {
                             reader.scrollTo("header", anchor: .top)
                         } else {
                             let targetId = rowScrollId(for: tracks.rows[targetIndex])
-                            reader.scrollTo(targetId, anchor: targetIndex == tracks.rows.count - 1 ? .bottom : .center)
+                            let anchor: UnitPoint = (targetIndex == 0 && isLandscape)
+                                ? .top
+                                : (targetIndex == tracks.rows.count - 1 ? .bottom : .center)
+                            reader.scrollTo(targetId, anchor: anchor)
                         }
                     }
-                    .padding(.top, max(topInset, 12) + 8)
-                    .padding(.bottom, max(listBottomInset, 24) + 8)
+                    .padding(.top, isLandscape ? 12 : max(topInset, 12) + 8)
+                    .padding(.bottom, isLandscape ? max(20, bottomInset + 12) : max(listBottomInset, 24) + 8)
                 }
             }
             .onChange(of: searching) { _, isSearching in
@@ -217,12 +296,13 @@ struct AlbumPlaylistScreen: View {
                 // with the tracks beneath it.
                 guard isSearching else { return }
                 searchFocused = true
-                // The list runs up under the bar, so "top" would park the field beneath it: the
-                // anchor is set just clear of the bar instead (Android scrolls to the item less the
-                // top bar's padding).
-                let viewport = size.height + topInset
-                let anchor = UnitPoint(x: 0.5, y: viewport > 0 ? min(0.5, (topInset + 14) / viewport) : 0)
-                withAnimation(.easeInOut(duration: 0.3)) { reader.scrollTo("search", anchor: anchor) }
+                if isLandscape {
+                    withAnimation(.easeInOut(duration: 0.25)) { reader.scrollTo("search", anchor: .top) }
+                } else {
+                    let viewport = size.height + topInset
+                    let anchor = UnitPoint(x: 0.5, y: viewport > 0 ? min(0.5, (topInset + 14) / viewport) : 0)
+                    withAnimation(.easeInOut(duration: 0.3)) { reader.scrollTo("search", anchor: anchor) }
+                }
             }
             .onChange(of: pendingScrollRowId) { _, targetId in
                 guard let targetId else { return }
@@ -239,133 +319,7 @@ struct AlbumPlaylistScreen: View {
                 }
             }
         }
-    }
-
-    /// Native iPadOS / macOS Apple Music split-column layout for landscape: a fixed left pane with
-    /// the full 1:1 rounded artwork, title, metadata and circular actions (~36% width), beside a
-    /// full-height independently scrollable track list on the right (~64% width).
-    @ViewBuilder
-    private func landscapeContent(page: DetailPage, palette: ArtworkPalette, size: CGSize, bottomInset: CGFloat,
-                                  tracks: DetailTrackList, suggested: [Song], downloadedTint: Color?) -> some View {
-        let compact = size.height < 480
-        let leftWidth = min(max(size.width * 0.36, 220), 340)
-        let maxArtFromHeight = max(110, size.height - (compact ? 148 : 196))
-        let artSide = min(leftWidth - 28, maxArtFromHeight)
-        let display = headerDisplay(page: page, songs: tracks.sorted, playtime: tracks.playtime)
-
-        HStack(alignment: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                landscapeArtwork(page: page, palette: palette, side: artSide)
-                Text(page.title)
-                    .font(compact ? CollectionsType.titleLarge : CollectionsType.headline)
-                    .foregroundStyle(palette.onBackgroundColor)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .padding(.top, compact ? 10 : 14)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("detail.title")
-                if !display.credit.isEmpty {
-                    creditLine(display.credit, artist: display.tappableArtist, palette: palette)
-                        .padding(.top, 2)
-                }
-                if !display.meta.isEmpty {
-                    Text(display.meta)
-                        .font(CollectionsType.labelSmall)
-                        .tracking(0.6)
-                        .foregroundStyle(palette.onBackgroundVariantColor)
-                        .lineLimit(1)
-                        .padding(.top, 3)
-                }
-                if !tracks.sorted.isEmpty {
-                    actionRow(page: page, songs: tracks.sorted, compact: compact)
-                        .padding(.top, compact ? 10 : 14)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.bottom, max(8, bottomInset))
-            .frame(width: leftWidth)
-            .frame(maxHeight: .infinity, alignment: .center)
-
-            Rectangle()
-                .fill(palette.dividerColor.opacity(0.6))
-                .frame(width: 0.5)
-                .padding(.vertical, 12)
-
-            ScrollViewReader { reader in
-                let showFastScrollbar = tracks.rows.count >= 10
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        if searching {
-                            DetailSearchField(query: $query, focused: $searchFocused, palette: palette, onClose: closeSearch)
-                                .padding(.top, 8)
-                                .id("search")
-                        }
-                        if page.type == .album, let description = page.description, !description.isEmpty {
-                            AboutSection(title: L10n.aboutAlbum, text: description, palette: palette)
-                                .padding(.top, 8)
-                                .padding(.bottom, 12)
-                        }
-                        trackRows(page: page, palette: palette, queue: tracks.rows, allSorted: tracks.sorted, numbers: tracks.numbers, downloadedTint: downloadedTint)
-                        if !suggested.isEmpty {
-                            DetailSectionHeading(title: L10n.suggested, palette: palette)
-                            ForEach(Array(suggested.enumerated()), id: \.element.videoId) { index, song in
-                                SuggestedSongRow(song: song, palette: palette) {
-                                    player.play(suggested, startAt: index, source: source(page))
-                                } onMore: {
-                                    openSongMenu(song, page: page)
-                                } onAdd: {
-                                    Task { await store.addSuggestedSong(browseId, song: song) }
-                                }
-                                .prefetchingCovers(after: index, in: suggested) { [$0.thumbnailUrl] }
-                                if index < suggested.count - 1 { RowDivider(color: palette.dividerColor) }
-                            }
-                        }
-                    }
-                    .padding(.top, 4)
-                    .padding(.bottom, max(20, bottomInset + 12))
-                }
-                .scrollIndicators(showFastScrollbar ? .hidden : .automatic)
-                .trackPlaylistScrollProgress(scrollState)
-                .scrollDismissesKeyboard(.interactively)
-                .overlay(alignment: .trailing) {
-                    if showFastScrollbar {
-                        PlaylistFastScrollbar(
-                            itemCount: tracks.rows.count,
-                            state: scrollState,
-                            tint: palette.onBackgroundColor,
-                            accent: palette.accentColor
-                        ) { targetIndex in
-                            guard tracks.rows.indices.contains(targetIndex) else { return }
-                            let targetId = rowScrollId(for: tracks.rows[targetIndex])
-                            reader.scrollTo(targetId, anchor: targetIndex == 0 ? .top : (targetIndex == tracks.rows.count - 1 ? .bottom : .center))
-                        }
-                        .padding(.top, 12)
-                        .padding(.bottom, max(20, bottomInset + 12))
-                    }
-                }
-                .onChange(of: searching) { _, isSearching in
-                    guard isSearching else { return }
-                    searchFocused = true
-                    withAnimation(.easeInOut(duration: 0.25)) { reader.scrollTo("search", anchor: .top) }
-                }
-                .onChange(of: pendingScrollRowId) { _, targetId in
-                    guard let targetId else { return }
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(180))
-                        withAnimation(.easeInOut(duration: 0.35)) {
-                            reader.scrollTo(targetId, anchor: .center)
-                        }
-                        try? await Task.sleep(for: .milliseconds(420))
-                        reader.scrollTo(targetId, anchor: .center)
-                        if pendingScrollRowId == targetId { pendingScrollRowId = nil }
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .onAppear {
-            if bar.scrolled { bar.scrolled = false }
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func landscapeArtwork(page: DetailPage, palette: ArtworkPalette, side: CGFloat) -> some View {
@@ -396,7 +350,8 @@ struct AlbumPlaylistScreen: View {
         .shadow(color: .black.opacity(0.32), radius: 14, y: 6)
     }
 
-    private func header(page: DetailPage, palette: ArtworkPalette, artHeight: CGFloat, topInset: CGFloat, songs: [Song], playtime: String?) -> some View {
+    private func header(page: DetailPage, palette: ArtworkPalette, artHeight: CGFloat, topInset: CGFloat,
+                        isLandscape: Bool, songs: [Song], playtime: String?) -> some View {
         let display = headerDisplay(page: page, songs: songs, playtime: playtime)
         let customCover: UIImage? = page.type == .playlist ? CustomPlaylistCoverStore.shared.image(for: browseId) : nil
         return ZStack(alignment: .bottom) {
@@ -440,7 +395,7 @@ struct AlbumPlaylistScreen: View {
         // In `.named("detail")`, y = 0 sits right below the navigation bar; flip `bar.scrolled`
         // once the header's bottom clears that line so translucent bar titles never overlap stats.
         .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named("detail")).maxY }) { maxY in
-            guard artHeight > 0 else { return }
+            guard !isLandscape, artHeight > 0 else { return }
             let now: Bool = maxY <= 24
             if now != bar.scrolled { withAnimation(.easeInOut(duration: 0.2)) { bar.scrolled = now } }
         }

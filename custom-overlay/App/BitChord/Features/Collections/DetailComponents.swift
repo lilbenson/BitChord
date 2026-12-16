@@ -87,6 +87,7 @@ struct ArtworkWash: View {
                                center: UnitPoint(x: 0.96, y: washFraction + 0.30), startRadius: 0,
                                endRadius: proxy.size.width * 0.95)
             }
+            .drawingGroup()
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
@@ -154,7 +155,8 @@ struct DetailArtworkHeaderBackground: View {
 
                 if !reduceBlur {
                     // The merge band: centred on the artwork's foot, arriving from nothing and leaving
-                    // to nothing so it has no edge of its own.
+                    // to nothing so it has no edge of its own. Rasterised via `.drawingGroup()` so GPU
+                    // caches the blurred texture across scrolling and device rotation.
                     art(width: headerGeo.size.width, height: artHeight)
                         .blur(radius: 40, opaque: true)
                         .overlay(palette.wash.withAlpha(0.35).color)
@@ -165,6 +167,7 @@ struct DetailArtworkHeaderBackground: View {
                             .init(color: .black, location: 0.5),
                             .init(color: .clear, location: 1),
                         ], startPoint: .top, endPoint: .bottom))
+                        .drawingGroup()
                         .offset(y: artHeight - 110)
                         .allowsHitTesting(false)
                 }

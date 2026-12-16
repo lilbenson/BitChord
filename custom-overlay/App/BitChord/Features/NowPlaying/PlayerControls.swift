@@ -123,6 +123,12 @@ struct PlayerScrubberView: View {
     var technicalSpecs: String? = nil
     var showsTechnicalSpecsOnTap: Bool = false
 
+    /// Fixed single-line row height for timestamps + quality badge so toggling compact badge and
+    /// technical specs causes zero vertical shift while keeping a slim gap below the seek bar.
+    private static let metaRowHeight: CGFloat = 19
+    /// Slim flat pill height (~18pt) matching the compact Apple Music badge proportion.
+    private static let badgeCapsuleHeight: CGFloat = 18
+
     @Environment(PlayerController.self) private var player
     @State private var showingTechnicalSpecs = false
 
@@ -156,7 +162,7 @@ struct PlayerScrubberView: View {
                 }
                 .font(.caption.weight(.medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.55))
-                .frame(height: 24)
+                .frame(height: Self.metaRowHeight)
                 if let badge {
                     let canToggleSpecs = showsTechnicalSpecsOnTap && technicalSpecs != nil
                     let showSpecs = canToggleSpecs && showingTechnicalSpecs
@@ -172,35 +178,35 @@ struct PlayerScrubberView: View {
                                             .font(.caption2.weight(.semibold).monospacedDigit())
                                             .foregroundStyle(.white.opacity(0.84))
                                             .lineLimit(1)
-                                            .minimumScaleFactor(0.8)
+                                            .minimumScaleFactor(0.78)
                                             .allowsTightening(true)
-                                            .padding(.horizontal, 9)
-                                            .frame(height: 24)
-                                            .background(Color.white.opacity(0.14), in: Capsule())
+                                            .padding(.horizontal, 8)
+                                            .frame(height: Self.badgeCapsuleHeight)
+                                            .background(Color.white.opacity(0.13), in: Capsule())
                                     } else {
                                         PlayerQualityBadgeView(badge: badge)
-                                            .padding(.horizontal, 8)
-                                            .frame(height: 24)
+                                            .padding(.horizontal, 6)
+                                            .frame(height: Self.badgeCapsuleHeight)
                                     }
                                 }
-                                .frame(height: 24)
+                                .frame(height: Self.metaRowHeight)
                             }
                             .buttonStyle(.plain)
-                            .frame(height: 24)
+                            .frame(height: Self.metaRowHeight)
                             .contentShape(Capsule())
                             .accessibilityIdentifier("nowPlaying.qualityBadge")
                         } else {
                             PlayerQualityBadgeView(badge: badge)
-                                .padding(.horizontal, 8)
-                                .frame(height: 24)
+                                .padding(.horizontal, 6)
+                                .frame(height: Self.badgeCapsuleHeight)
                         }
                     }
-                    .frame(height: 24)
-                    .padding(.horizontal, 48)
+                    .frame(height: Self.metaRowHeight)
+                    .padding(.horizontal, 46)
                     .transaction { $0.animation = nil }
                 }
             }
-            .frame(height: 24)
+            .frame(height: Self.metaRowHeight)
             .offset(y: -9)
             .zIndex(1)
         }
@@ -246,7 +252,7 @@ struct PlayerQualityBadgeView: View {
         .lineLimit(1)
         .minimumScaleFactor(0.8)
         .allowsTightening(true)
-        .frame(height: 24)
+        .frame(height: 18)
         .accessibilityElement(children: .combine)
     }
 }
