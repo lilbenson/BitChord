@@ -159,13 +159,13 @@ final class PlayerController {
     /// Monotonically increasing playback generation token incremented on every track change so
     /// stale async resolves and debounced skips can never overwrite the active track.
     @ObservationIgnored private(set) var playbackGeneration: UInt64 = 0
-    /// Debounce timer for rapid consecutive track skips (~170 ms).
+    /// Debounce timer for rapid consecutive track skips (300 ms stabilization window).
     @ObservationIgnored private var skipDebounceTask: Task<Void, Never>?
     /// Timestamp of the last track switch, used to detect rapid repeated skipping while keeping
     /// the first single skip instantaneous.
     @ObservationIgnored private var lastTrackSwitchAt: ContinuousClock.Instant?
-    private static let rapidSkipWindow: Duration = .milliseconds(350)
-    private static let rapidSkipDebounce: Duration = .milliseconds(170)
+    private static let rapidSkipWindow: Duration = .milliseconds(500)
+    private static let rapidSkipDebounce: Duration = .milliseconds(300)
 
     init(
         engine: AudioPlayerEngine,

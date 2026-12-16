@@ -20,7 +20,6 @@ struct ArtistScreen: View {
     @Environment(AppSettings.self) private var settings
     @State private var opened = false
     @State private var scrolled = false
-    @State private var activeShelf: HomeShelf?
 
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
 
@@ -40,10 +39,6 @@ struct ArtistScreen: View {
             // Outside the scroll view, so the header's reading moves as the page scrolls.
             .coordinateSpace(name: "artist")
             .background(ArtworkWash(palette: palette))
-            .navigationDestination(item: $activeShelf) { shelf in
-                ArtistShelfGridPage(shelf: shelf, palette: palette, onOpen: open, onLongPress: longPress)
-                    .navigationTitle(shelf.title)
-            }
         }
         .navigationTitle(scrolled ? page.title : "")
         .navigationBarTitleDisplayMode(.inline)
@@ -90,7 +85,7 @@ struct ArtistScreen: View {
                     topSongs(CollectionsLimits.topSongs(of: all), page: page, palette: palette, width: size.width)
                 }
                 ForEach(Array(page.sections.enumerated()), id: \.offset) { _, shelf in
-                    releaseShelf(shelf, palette: palette)
+                    releaseShelf(shelf, page: page, palette: palette)
                         .padding(.top, 22)
                 }
             }
@@ -195,10 +190,16 @@ struct ArtistScreen: View {
         }
     }
 
-    private func releaseShelf(_ shelf: HomeShelf, palette: ArtworkPalette) -> some View {
+    private func releaseShelf(_ shelf: HomeShelf, page: DetailPage, palette: ArtworkPalette) -> some View {
         let (items, canShowAll) = CollectionsLimits.releaseRow(shelf.items)
         return VStack(alignment: .leading, spacing: 0) {
-            DetailSectionHeading(title: shelf.title, palette: palette, onShowAll: canShowAll ? { activeShelf = shelf } : nil)
+            DetailSectionHeading(
+                title: shelf.title,
+                palette: palette,
+                onShowAll: canShowAll ? {
+                    model.router.open(.artistShelf(artistBrowseId: browseId, shelf: shelf, artworkUrl: page.thumbnailUrl))
+                } : nil
+            )
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
@@ -255,6 +256,35 @@ private struct StatChip: View {
         .padding(.vertical, 6)
         .background(.ultraThinMaterial, in: Capsule())
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Route wrapper for ``AppRoute/artistShelf(artistBrowseId:shelf:artworkUrl:)`` so the artist's
+/// "Show all" grid stays on the `NavigationStack` path when pushing an album and popping back.
+struct ArtistShelfRouteScreen: View {
+    let artistBrowseId: String
+    let shelf: HomeShelf
+    let artworkUrl: String?
+
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ArtworkPaletteReader(artwork: artworkUrl) { palette in
+            ArtistShelfGridPage(
+                shelf: shelf,
+                palette: palette,
+                onOpen: { item in
+                    guard let route = ArtistScreen.route(for: item) else { return }
+                    model.router.open(route)
+                },
+                onLongPress: { item in
+                    guard let browse = item.asBrowseItem(), browse.type != .artist else { return }
+                    Haptics.shared.play(.tap)
+                    model.router.present(.browseActions(browse))
+                }
+            )
+        }
+        .navigationTitle(shelf.title)
     }
 }
 

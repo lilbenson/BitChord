@@ -487,13 +487,17 @@ enum PlayerQuality {
 
     /// The badge between the timestamps, decided by PlaybackPolicy on measured figures.
     static func badge(player: PlayerController, app: AppModel) -> PlaybackQualityBadge? {
+        // While a quality upgrade or version swap is actively running, display a single clean
+        // "Switching quality…" label so it never overlaps with "Lossless" / "Hi-Res".
+        if player.engine.isSwappingCurrent || player.isSwappingVersion || player.qualityUpgrade?.isUpgrading == true {
+            return .upgrading(alreadyHighQuality: false)
+        }
         // A copy opening off the disk isn't waiting on a better one: before it is measured, its
         // load read as "Upgrading quality" over an Atmos copy already kept whole.
         let onDisk = player.currentSong.map { player.sources.playingFromCache(for: $0.videoId) } ?? false
         let singleTrackLossless = player.currentSong != nil
             && app.qualityUpgrades.singleTrackLosslessOverrideID == player.currentSong?.videoId
         let isUpgradingQuality = NerdStats.shared.isRacing(player.currentSong?.videoId)
-            || (player.qualityUpgrade?.isUpgrading == true)
         return PlaybackQualityBadge.resolve(
             isLoading: player.isBuffering && !onDisk,
             stillRacing: isUpgradingQuality,

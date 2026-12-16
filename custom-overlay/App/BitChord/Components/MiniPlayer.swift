@@ -183,24 +183,29 @@ struct MiniPlayer: View {
 
     @ViewBuilder
     private func playPauseButton(buttonDim: CGFloat, iconSize: CGFloat) -> some View {
-        if player.isBuffering && player.playWhenReady {
-            ProgressView()
-                .frame(width: buttonDim, height: buttonDim)
-                .accessibilityIdentifier("miniPlayer.loading")
-        } else {
-            Button {
-                Haptics.shared.play(player.playWhenReady ? .pause : .resume)
-                player.togglePlayPause()
-            } label: {
-                Image(systemName: player.playWhenReady ? AppSymbol.pause : AppSymbol.play)
-                    .font(.system(size: iconSize, weight: .semibold))
+        Group {
+            if player.isBuffering && player.playWhenReady {
+                ProgressView()
                     .frame(width: buttonDim, height: buttonDim)
-                    .contentShape(Rectangle())
+                    .accessibilityIdentifier("miniPlayer.loading")
+            } else {
+                Button {
+                    Haptics.shared.play(player.playWhenReady ? .pause : .resume)
+                    player.togglePlayPause()
+                } label: {
+                    Image(systemName: player.playWhenReady ? AppSymbol.pause : AppSymbol.play)
+                        .font(.system(size: iconSize, weight: .semibold))
+                        .contentTransition(.identity)
+                        .transaction { $0.animation = nil }
+                        .frame(width: buttonDim, height: buttonDim)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(player.playWhenReady ? L10n.pause : L10n.play)
+                .accessibilityIdentifier("miniPlayer.playPause")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(player.playWhenReady ? L10n.pause : L10n.play)
-            .accessibilityIdentifier("miniPlayer.playPause")
         }
+        .transaction { $0.animation = nil }
     }
 
     private func nextButton(buttonDim: CGFloat, iconSize: CGFloat) -> some View {

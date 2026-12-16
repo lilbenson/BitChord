@@ -772,6 +772,8 @@ struct RouteDestination: View {
             ReplayScreen()
         case .libraryShowAll(let browseId, let title):
             LibraryShowAllScreen(browseId: browseId, title: title)
+        case .artistShelf(let artistBrowseId, let shelf, let artworkUrl):
+            ArtistShelfRouteScreen(artistBrowseId: artistBrowseId, shelf: shelf, artworkUrl: artworkUrl)
         }
     }
 }

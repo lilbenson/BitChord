@@ -1,6 +1,11 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+- 徹底強化音質升級與高頻亂切歌防護：切歌穩定窗提升至 `300ms` 並於觸發切歌瞬間立即暫停靜音目前 `AVPlayer`（消除殘音與中間曲目多餘連線）；新曲目一律先以標準 AAC 起播，綁定 `playbackGeneration` 並新增 `2.5` 秒連續播放冷卻門檻才在背景啟動無損查詢；背景無損預載逾時改為 `8` 秒保護，逾時靜默放棄並維持原音質不卡死，`defer` 確保切換鎖定旗標必會重置；合併音質標籤（切換中僅顯示單一「切換音質中…」避免疊字）並移除播放頁單行歌詞列多餘的懸空 `>` 箭頭圖示
+- 修復「音樂庫」頂部大標題被上方導覽列（歷史紀錄與個人頭像按鈕列）遮擋的問題：移除根 `ScrollView` 會截斷 iOS 大標題協商的 `.clipped()` 並補齊頂部留白，初始靜止狀態即可完整看見「音樂庫」大標題並於捲動時平滑收斂
+- 移除迷你播放器（MiniPlayer）與全螢幕播放器的播放／暫停按鈕（`play.fill` / `pause.fill`）符號替換與淡入淡出殘影動畫（改用 `.contentTransition(.identity)` 與 `.transaction { $0.animation = nil }` 瞬間切換）
+- 修復從歌手「顯示全部」進入專輯後返回直接跳回歌手主頁的導航堆疊錯誤：新增 `AppRoute.artistShelf` 路由取代局部 `.navigationDestination(item:)`，確保返回與右滑手勢正確退回「顯示全部」總覽頁
+- 「來源（Sources）」頁面新增「一鍵可用音源目錄」與多音源順序自動備援：於專案根目錄建立 `sources-catalog.json` 並自動從 GitHub Raw（`custom-ui-1.3.4`）動態同步（離線自動切換內建／快取清單），每個音源顯示最高音質標籤與狀態並支援「一鍵新增」匯入啟用（保留手動貼上網址作為進階選項）；同時啟用多個無損音源時依列表順序依序嘗試解析與自動備援，全數失敗或額度耗盡時平順退回標準 AAC
 
 ## [1.3.36] - 2026-12-16
 - 歌單列表縮圖與 iOS 鎖定畫面／控制中心封面保留原始長寬比：新增 `Artwork.uncropped` 原比例高畫質 URL 解析並取消列表縮圖（`CollectionsSongRow`、`SongRow`、`QueuePanel`、`MiniPlayer`、歌單重排與新增歌曲列）強制 1:1 正方形裁切，改於固定邊界內以 `.fit` 完整呈現直式專輯封面與 16:9 MV 封面；鎖定畫面 `MPNowPlayingInfoCenter` 改用原比例高畫質圖檔並以實際尺寸建立 `MPMediaItemArtwork`

@@ -421,6 +421,8 @@ public final class AudioPlayerEngine {
         }
         openingAudio.removeAll()
         if let play { setPlayWhenReady(play) }
+        // Immediately silence and stop the active deck so rapid track switches never leave residual audio bleed.
+        active.volume = 0
         active.pause()
         active.clear()
         standby.retire(rate: rate)

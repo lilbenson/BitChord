@@ -648,18 +648,13 @@ final class PlaybackSourceFactory {
                     let key = AudioCacheKey.source(sourceKey.configId, track: sourceKey.trackId)
                     if await cache.isFullyCached(key) { cachedKey = key }
                 } else {
-                    // Played from the Offline backup page: the listener asked for what is on this
-                    // device, so it starts off the disk and any better copy swaps in afterwards.
-                    let fromBackup = song.playbackSourceId == LocalBrowseID.offlineBackup
-                    let asksFirst = wanted.waitsForSources && canSubstitute(wanted) && !fromBackup
+                    // Always start quickly on standard YouTube AAC (from disk if cached) and let
+                    // QualityUpgradeController handle lossless upgrade after the 2.5 s cooldown gate.
+                    let asksFirst = false
                     let known = await cache.renditions(ofTrack: song.videoId)
                     cachedKey = PlaybackSourceFactory.cachedCopy(
                         among: known, videoId: song.videoId, pinned: pinned,
                         wantsLossless: wanted.wantsLossless, atmosAllowed: atmos, offline: isOffline(), asksSourcesFirst: asksFirst)
-                    if cachedKey == nil, asksFirst, known.contains(where: { $0.isComplete && $0.key == .youtube(videoId: song.videoId) }) {
-                        TrackLog.d(PlaybackSourceFactory.logCategory, "'\(song.title)': YouTube's copy is whole on disk; the ranked sources are asked first (Always)",
-                                   about: song.videoId)
-                    }
                 }
                 if let cachedKey {
                     try ensureCurrentGeneration()
@@ -744,12 +739,17 @@ final class PlaybackSourceFactory {
                             ytStream.belowRequest = true
                         }
                         picked = ytStream
-                    } else if sourceKey == nil, wanted.wantsLossless, !song.isVideo,
-                              !AudioRouteLosslessGate.allowsLosslessForCurrentRoute {
-                        // Built-in speaker/receiver output: skip lossless plugins & lossless cache
-                        // completely and play standard YouTube AAC directly to conserve quota.
-                        LosslessUpgradeDiagnostics.shared.begin(videoId: song.videoId)
-                        LosslessUpgradeDiagnostics.shared.noteGeneral(videoId: song.videoId, .builtInSpeaker)
+                    } else if sourceKey == nil, wanted.wantsLossless, !song.isVideo {
+                        // Start every new track on standard YouTube AAC immediately so skips never
+                        // trigger heavy lossless decoding or burn addon quota. When an external
+                        // audio output is connected and lossless sources are enabled, mark
+                        // `belowRequest = true` so QualityUpgradeController starts the lossless
+                        // upgrade after the 2.5 s continuous-playback cooldown gate.
+                        let routeAllowsLossless = AudioRouteLosslessGate.allowsLosslessForCurrentRoute
+                        if !routeAllowsLossless {
+                            LosslessUpgradeDiagnostics.shared.begin(videoId: song.videoId)
+                            LosslessUpgradeDiagnostics.shared.noteGeneral(videoId: song.videoId, .builtInSpeaker)
+                        }
                         let ytOnly: StreamRequest = {
                             var r = wanted
                             r.permittedSources = [.youtube]
@@ -761,7 +761,7 @@ final class PlaybackSourceFactory {
                         var ytStream = try await TrackLog.about(song.videoId) {
                             try await directResolver.resolveStream(for: song, request: ytOnly)
                         }
-                        ytStream.belowRequest = false
+                        ytStream.belowRequest = routeAllowsLossless && !pinned && canSubstitute(wanted)
                         picked = ytStream
                     } else {
                         picked = try await TrackLog.about(song.videoId) { try await resolver.resolveStream(for: song, request: wanted) }

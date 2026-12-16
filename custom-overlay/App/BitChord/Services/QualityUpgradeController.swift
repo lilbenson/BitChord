@@ -241,9 +241,11 @@ final class QualityUpgradeController {
     static let decoderWait: Duration = .seconds(10)
     /// How long the swapped-in copy has to report a length that agrees (Android `UPGRADE_PROVE_MS`).
     static let watchTimeout: Duration = .seconds(10)
-    /// How long the engine's crossover may take to land: its own 12 s deadline, the copy's open,
-    /// pre-buffering (1.5–2 s ahead of cue), and the wait for it to sound.
-    static let swapTimeout: Duration = .seconds(20)
+    /// Minimum continuous playback duration before automatically launching lossless plugin lookups
+    /// and background pre-buffering, preventing wasted quota or heavy FLAC decode during rapid skips.
+    static let losslessUpgradeCooldown: TimeInterval = 2.5
+    /// How long the engine's crossover may take to land: its own 8 s deadline plus pre-buffer wait.
+    static let swapTimeout: Duration = .seconds(12)
     /// The longest a swap waits on a crossfade in flight (Android `UPGRADE_CROSSFADE_WAIT_TIMEOUT_MS`):
     /// well past any transition the engine plans, so it only ever binds on something stuck.
     static let crossfadeWait: Duration = .seconds(20)
@@ -895,15 +897,63 @@ final class QualityUpgradeController {
         job?.cancel()
         candidate = nil
         jobVideoId = song.videoId
-        // The cached path only earns the badge once adoption has actually made the track a
-        // candidate: a track that turns out already to be lossless must not flash "Upgrading".
-        if afresh || !adoptCached { status = QualityUpgradeStatus(videoId: song.videoId, phase: .searching) }
+        let expectedPlaybackGen = player?.playbackGeneration ?? 0
+        let bypassCooldown = afresh || singleTrackLosslessOverrideID == song.videoId
+        // Show "Switching quality…" immediately only for manual requests; automatic upgrades wait
+        // for the 2.5 s continuous-playback cooldown so rapid track skips never flash or burn quota.
+        if bypassCooldown {
+            status = QualityUpgradeStatus(videoId: song.videoId, phase: .searching)
+        }
         job = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.jobVideoId == song.videoId {
+                    self.job = nil
+                    self.jobVideoId = nil
+                }
+                self.settle(song)
+            }
+            if !bypassCooldown {
+                // Require 2.5 s of continuous playback on the same generation before hitting external
+                // lossless plugins or starting high-bitrate background decoding.
+                var continuousPlayingSeconds: TimeInterval = 0
+                let tick: TimeInterval = 0.1
+                while continuousPlayingSeconds < Self.losslessUpgradeCooldown {
+                    guard !Task.isCancelled,
+                          let player = self.player,
+                          player.playbackGeneration == expectedPlaybackGen,
+                          player.currentSong?.videoId == song.videoId else {
+                        return
+                    }
+                    if player.isPlaying && !player.isBuffering {
+                        continuousPlayingSeconds += tick
+                    }
+                    do {
+                        try await Task.sleep(for: .milliseconds(100))
+                    } catch {
+                        return
+                    }
+                }
+                guard !Task.isCancelled,
+                      let player = self.player,
+                      player.playbackGeneration == expectedPlaybackGen,
+                      player.currentSong?.videoId == song.videoId,
+                      player.isPlaying else {
+                    return
+                }
+                if !adoptCached {
+                    self.status = QualityUpgradeStatus(videoId: song.videoId, phase: .searching)
+                }
+            }
             // A press asks the sources as they are now (Android `upgradeQualityNow`): an answer
             // cached a minute ago, an add-on's "nothing" while its upstream was down, is dropped.
-            if afresh { await self?.upgrade.clearCompletedAnswers() }
-            await self?.lookForBetterCopy(song, playing: playing, generation: generation, adoptCached: adoptCached, afresh: afresh)
-            self?.settle(song)
+            if afresh { await self.upgrade.clearCompletedAnswers() }
+            guard !Task.isCancelled,
+                  self.player?.playbackGeneration == expectedPlaybackGen,
+                  self.player?.currentSong?.videoId == song.videoId else {
+                return
+            }
+            await self.lookForBetterCopy(song, playing: playing, generation: generation, adoptCached: adoptCached, afresh: afresh)
         }
     }
 

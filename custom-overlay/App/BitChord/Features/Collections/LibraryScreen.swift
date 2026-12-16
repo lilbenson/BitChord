@@ -65,12 +65,12 @@ struct LibraryScreen: View {
                         showAll(onDevice)
                     }
                 }
+                .padding(.top, 4)
                 .padding(.bottom, 12)
             }
-            .clipped()
-            // The large title occupies its own space above the scroll view and collapses into the
-            // bar on scroll; the soft edge keeps content dissolving under the bar instead of
-            // hitting the hard iOS 26 shadow, so the title never sits on the cards.
+            // Do NOT apply `.clipped()` on the root ScrollView: clipping the root scroll view
+            // breaks iOS NavigationStack's `.large` title layout negotiation and hides the
+            // "Library" large title under the floating top bar until pulled down.
             .softTopScrollEdge()
             .tabScrollBottomClearance()
             .onChange(of: model.router.scrollToTopTrigger[.library]) { _, _ in

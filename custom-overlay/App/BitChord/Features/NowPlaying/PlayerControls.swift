@@ -149,15 +149,11 @@ struct PlayerScrubberView: View {
                 }
                 .font(.caption.weight(.medium).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.55))
-                ZStack {
-                    if let badge {
-                        PlayerQualityBadgeView(badge: badge)
-                            .id(badge)
-                            .padding(.horizontal, 44)
-                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                    }
+                if let badge {
+                    PlayerQualityBadgeView(badge: badge)
+                        .padding(.horizontal, 44)
+                        .transaction { $0.animation = nil }
                 }
-                .animation(.easeInOut(duration: 0.35), value: badge)
             }
             .offset(y: -9)
         }
@@ -189,15 +185,12 @@ struct PlayerQualityBadgeView: View {
             Image(systemName: badge.playerSymbol)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.white.opacity(badge.shimmers ? 0.7 : 0.45))
-                .contentTransition(.opacity)
             if badge.shimmers {
                 PlayerShimmerText(text: badge.playerLabel, font: .caption.weight(.semibold))
-                    .contentTransition(.opacity)
             } else {
                 Text(badge.playerLabel)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white.opacity(0.45))
-                    .contentTransition(.opacity)
             }
         }
         .lineLimit(1)
@@ -317,13 +310,15 @@ struct PlayerTransportRow: View {
                 } label: {
                     Image(systemName: isPlaying ? AppSymbol.pause : AppSymbol.play)
                         .font(.system(size: play))
-                        .contentTransition(.symbolEffect(.replace))
+                        .contentTransition(.identity)
+                        .transaction { $0.animation = nil }
                         .frame(width: width, height: height)
                 }
                 .accessibilityLabel(isPlaying ? L10n.pause : L10n.play)
                 .accessibilityIdentifier("nowPlaying.playPause")
             }
         }
+        .transaction { $0.animation = nil }
         .frame(width: width, height: height)
     }
 

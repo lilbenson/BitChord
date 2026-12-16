@@ -29,6 +29,7 @@ struct SourcesScreen: View {
             .navigationBarTitleDisplayMode(.large)
             .onAppear { if self.model == nil { self.model = model } }
             .task { await model.refreshHealth() }
+            .task { await model.loadCatalog() }
             .task {
                 for await status in app.network.statusUpdates() { metered = status.isMetered }
             }
@@ -104,6 +105,8 @@ struct SourcesList: View {
                 AddSourceRow { editing = SourceConfig(kind: .addon) }
                     .moveDisabled(true)
             }
+
+            RecommendedSourcesSection(model: model)
 
             // Personal libraries rather than catalogues: they hold the listener's own files and
             // take no part in the ranking above.
@@ -239,7 +242,8 @@ private struct AddSourceRow: View {
                     .frame(width: SettingsMetrics.iconSize)
                 Spacer().frame(width: SettingsMetrics.iconGap)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.addAddon).foregroundStyle(Color.accentColor)
+                    Text(LanguageBundle.isTraditionalChinese ? "手動貼上網址匯入（進階）" : L10n.addAddon)
+                        .foregroundStyle(Color.accentColor)
                     Text(L10n.addAddonDetail)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -253,6 +257,130 @@ private struct AddSourceRow: View {
         .buttonStyle(SettingsRowButtonStyle())
         .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
         .accessibilityIdentifier("sources.addAddon")
+    }
+}
+
+/// Recommended one-click lossless sources loaded dynamically from GitHub Raw (`sources-catalog.json`)
+/// with automatic offline fallback.
+private struct RecommendedSourcesSection: View {
+    let model: SourcesModel
+
+    private var headerTitle: String {
+        LanguageBundle.isTraditionalChinese ? "推薦可用音源" : "Recommended Sources"
+    }
+
+    private var footerText: String {
+        if LanguageBundle.isTraditionalChinese {
+            let origin = model.catalogFromRemote ? "已從雲端同步最新音源目錄" : "目前顯示內建／快取備援目錄"
+            return "\(origin)。啟用多個無損音源時，系統會依上方順序自動嘗試解析；若第一個來源失敗或額度耗盡，將自動切換至下一個來源，皆不可用時平順退回標準 AAC。"
+        }
+        let origin = model.catalogFromRemote ? "Synced with cloud catalog" : "Showing built-in/cached catalog"
+        return "\(origin). When multiple lossless sources are enabled, playback tries them in priority order and falls back automatically before returning to standard AAC."
+    }
+
+    var body: some View {
+        SettingsGroup(header: headerTitle, footer: footerText) {
+            ForEach(model.catalogEntries) { entry in
+                RecommendedSourceRow(
+                    entry: entry,
+                    installed: model.isCatalogEntryInstalled(entry),
+                    adding: model.addingCatalogIDs.contains(entry.id),
+                    feedback: model.catalogFeedback[entry.id]
+                ) {
+                    Haptics.shared.play(.select)
+                    Task { await model.oneClickAdd(entry) }
+                }
+            }
+            Button {
+                Haptics.shared.play(.tap)
+                Task { await model.loadCatalog() }
+            } label: {
+                HStack(spacing: 8) {
+                    if model.catalogLoading {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    Text(LanguageBundle.isTraditionalChinese ? "重新整理雲端音源目錄" : "Refresh Cloud Catalog")
+                        .font(.subheadline.weight(.medium))
+                }
+                .foregroundStyle(Color.accentColor)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 4)
+            }
+            .buttonStyle(.plain)
+            .disabled(model.catalogLoading)
+        }
+    }
+}
+
+private struct RecommendedSourceRow: View {
+    let entry: SourceCatalogEntry
+    let installed: Bool
+    let adding: Bool
+    let feedback: (message: String, isError: Bool)?
+    let onAdd: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(entry.name)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(entry.maxQuality)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                        .lineLimit(1)
+                }
+                if let description = entry.description, !description.isEmpty {
+                    Text(description)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(entry.isUnderMaintenance ? Color.orange : Color.green)
+                        .frame(width: 6, height: 6)
+                    Text(feedback?.message ?? entry.localizedStatus)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(feedback?.isError == true ? Color.red : Color.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if installed {
+                Label(LanguageBundle.isTraditionalChinese ? "已新增" : "Added", systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.green)
+                    .labelStyle(.titleAndIcon)
+            } else if adding {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(width: 64)
+            } else {
+                Button(action: onAdd) {
+                    Text(LanguageBundle.isTraditionalChinese ? "一鍵新增" : "Add")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(entry.isUnderMaintenance)
+                .opacity(entry.isUnderMaintenance ? 0.45 : 1)
+            }
+        }
+        .padding(.vertical, 4)
+        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
     }
 }
 

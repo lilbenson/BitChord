@@ -388,7 +388,11 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
             let inFlightKey = "\(LosslessResolutionCache.normalizedKey(title: target.title, artist: target.artist, durationSec: target.durationSec))|\(fingerprint)"
             let answer = try await LosslessResolutionCache.shared.coalesce(key: inFlightKey) {
                 let enriched = await self.enrichedTarget(target)
-                guard let (source, stream) = try await self.bestAcross(askedSources, enriched, request.tier, provesFirstBytes: true) else {
+                guard let (source, stream) = try await self.sequentialLosslessAcross(
+                    askedSources, enriched, request.tier,
+                    provesFirstBytes: true,
+                    firstBytesTimeout: Self.firstBytesTimeout
+                ) else {
                     if Self.shouldNegativeCacheMiss(videoId: target.videoId, askedSources: askedSources) {
                         LosslessResolutionCache.shared.storeNoMatch(
                             for: target,
@@ -496,10 +500,10 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
             let inFlightKey = "\(LosslessResolutionCache.normalizedKey(title: target.title, artist: target.artist, durationSec: target.durationSec))|\(fingerprint)"
             let answer = try await LosslessResolutionCache.shared.coalesce(key: inFlightKey) {
                 let enriched = await self.enrichedTarget(target)
-                guard let (source, chosen) = try await self.bestAcross(
+                guard let (source, chosen) = try await self.sequentialLosslessAcross(
                     candidates, enriched, request.tier,
                     waitForAll: true, strictLength: true, requireSharedArtist: true, provesFirstBytes: true,
-                    patience: Self.upgradePatience, firstBytesTimeout: Self.upgradeFirstBytesTimeout,
+                    firstBytesTimeout: Self.upgradeFirstBytesTimeout,
                     accept: { candidate, stream in
                         let worth = Self.worthSwapping(stream.format, playing: playing)
                         if !worth {
@@ -552,6 +556,69 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         ) else { return nil }
         SourcesLog.d("upgrade found: '\(target.title)' at \(chosen.format.summary) from \(source.displayName)")
         return chosen
+    }
+
+    /// Tries enabled lossless-capable sources sequentially in user list order so backup sources'
+    /// quotas are never spent unless higher-ranked sources fail, rate-limit, time out, or miss.
+    /// Falls through automatically to any remaining non-lossless ranked sources (e.g. JioSaavn)
+    /// when every lossless source fails, and returns nil to fall back smoothly to YouTube AAC.
+    private func sequentialLosslessAcross(
+        _ sources: [MusicSource],
+        _ target: TrackMatcher.Target,
+        _ tier: StreamRequest.Tier,
+        waitForAll: Bool = false,
+        strictLength: Bool = false,
+        requireSharedArtist: Bool = false,
+        provesFirstBytes: Bool = false,
+        firstBytesTimeout: TimeInterval = SourceResolver.firstBytesTimeout,
+        accept: @escaping @Sendable (MusicSource, ResolvedStream) -> Bool = { _, _ in true }
+    ) async throws -> (MusicSource, ResolvedStream)? {
+        guard !sources.isEmpty else { return nil }
+        let atmos = await environment.atmosWanted()
+        let losslessOrdered = sources.filter { $0.kind.canServeLossless }
+        let otherSources = sources.filter { !$0.kind.canServeLossless }
+
+        for source in losslessOrdered {
+            try Task.checkCancellation()
+            let asked = ContinuousClock.now
+            do {
+                guard let found = try await matchAndStream(
+                    source, target, tier,
+                    waitForAll: waitForAll, strictLength: strictLength,
+                    requireSharedArtist: requireSharedArtist, atmosWanted: atmos
+                ) else {
+                    SourcesLog.d("fallback cascade: \(source.displayName) missed '\(target.title)' in \(TrackLog.ms(since: asked))ms; trying next source")
+                    continue
+                }
+                guard accept(source, found) else { continue }
+                if provesFirstBytes {
+                    let verdict = await firstBytesVerdict(found, timeout: firstBytesTimeout)
+                    if let verdict {
+                        LosslessUpgradeDiagnostics.shared.record(videoId: target.videoId, plugin: source.displayName, verdict)
+                        SourcesLog.w("fallback cascade: \(source.displayName) stream failed reachability (\(verdict)) for '\(target.title)'; trying next source")
+                        continue
+                    }
+                }
+                LosslessUpgradeDiagnostics.shared.recordSuccess(videoId: target.videoId, plugin: source.displayName)
+                SourcesLog.d("fallback cascade: \(source.displayName) served '\(target.title)' (\(found.format.summary)) in \(TrackLog.ms(since: asked))ms")
+                return (source, found)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                SourcesLog.w("fallback cascade: \(source.displayName) failed for '\(target.title)': \(error.localizedDescription); trying next source")
+                continue
+            }
+        }
+
+        if !otherSources.isEmpty {
+            return try await bestAcross(
+                otherSources, target, tier,
+                waitForAll: waitForAll, strictLength: strictLength,
+                requireSharedArtist: requireSharedArtist, provesFirstBytes: provesFirstBytes,
+                firstBytesTimeout: firstBytesTimeout, accept: accept
+            )
+        }
+        return nil
     }
 
     /// True only when every lossless-capable source we asked answered cleanly with `.noMatch`

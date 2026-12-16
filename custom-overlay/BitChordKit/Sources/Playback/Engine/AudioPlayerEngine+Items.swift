@@ -30,6 +30,8 @@ extension AudioPlayerEngine {
         let joined = source == nil ? openingAudio[item.id].flatMap { $0.join() ? $0 : nil } : nil
         loadTask?.cancel()
         preloadTask?.cancel()
+        active.volume = 0
+        active.pause()
         active.clear()
         position = start
         isLoadingItem = true

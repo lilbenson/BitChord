@@ -89,6 +89,10 @@ enum AppRoute: Hashable {
     case replay
     /// "Show all" on a library shelf.
     case libraryShowAll(browseId: String, title: String)
+    /// "Show all" on an artist's release shelf (Albums, Singles & EPs, etc.), pushed onto the
+    /// NavigationStack path so opening an album and popping back returns to the Show All grid
+    /// instead of skipping back to the artist page.
+    case artistShelf(artistBrowseId: String, shelf: HomeShelf, artworkUrl: String?)
 
     /// The Downloads folder's page: `.folder(.downloads)`, spelled the way every caller already does.
     static var downloads: AppRoute { .folder(.downloads) }

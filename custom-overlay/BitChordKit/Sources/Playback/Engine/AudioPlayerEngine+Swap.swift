@@ -5,9 +5,9 @@ extension AudioPlayerEngine {
     /// How far ahead of the playhead a copy being swapped in is cued: room to open it and buffer
     /// there while the playing copy carries on. Doubled each time the playhead gets there first.
     static let swapLead: TimeInterval = 2
-    /// The longest a swap holds the standby deck before it falls back to a cut. Long enough for
-    /// a remote Hi-Res FLAC item to pre-buffer cleanly while the current copy keeps playing.
-    static let swapDeadline: Duration = .seconds(12)
+    /// The longest a swap holds the standby deck waiting for `.readyToPlay` before silently
+    /// abandoning the swap and keeping the original audio uninterrupted.
+    static let swapDeadline: Duration = .seconds(8)
     /// Minimum continuous audio (in seconds) that must be buffered past the pre-seek cue before
     /// executing a lossless hot-swap, preventing post-swap stalls.
     static let swapMinBuffer: TimeInterval = 1.8
@@ -55,50 +55,33 @@ extension AudioPlayerEngine {
         }
         swapGeneration += 1
         let generation = swapGeneration
+        let expectedPlaybackGen = playbackGeneration
         let deck = standby
         isSwappingCurrent = true
         swapTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if self.swapGeneration == generation {
+                    self.swapTask = nil
+                    self.isSwappingCurrent = false
+                }
+            }
             let started = ContinuousClock.now
-            let crossed = await self.crossOver(to: item, on: deck, replacing: replacing)
-            guard !Task.isCancelled, self.swapGeneration == generation else { return }
+            let crossed = await self.crossOver(to: item, on: deck, replacing: replacing, expectedPlaybackGen: expectedPlaybackGen)
+            guard !Task.isCancelled, self.swapGeneration == generation, self.playbackGeneration == expectedPlaybackGen else {
+                if deck === self.standby { deck.retire(rate: self.rate) }
+                return
+            }
             if crossed {
-                self.swapTask = nil
-                self.isSwappingCurrent = false
                 PlaybackLog.info("swapped \(replacing) for \(item.id) with no gap, \(TrackLog.ms(since: started))ms after it was asked for",
                                  about: item.trackID)
                 return
             }
+            // Timed out (8 s) or failed to reach `.readyToPlay`: silently abandon the swap and
+            // keep the currently playing audio uninterrupted instead of stalling on a forced cut.
             if deck === self.standby { deck.retire(rate: self.rate) }
-            guard self.currentItem?.id == replacing else {
-                self.swapTask = nil
-                self.isSwappingCurrent = false
-                return
-            }
-            PlaybackLog.warning("\(item.id) wasn't ready to swap in after \(TrackLog.ms(since: started))ms; ramping out and cutting over", about: item.trackID)
-            let targetPosition: TimeInterval
-            if self.playWhenReady, self.active.isPlaying {
-                // Smooth 120 ms fade-out before cutting so codec/sample-rate switches never pop.
-                let cutSteps = 12
-                let outgoing = self.active
-                for step in 1...cutSteps {
-                    let progress = Double(step) / Double(cutSteps)
-                    outgoing.volume = TransitionGainCurve.equalPowerFall.gain(at: progress)
-                    guard (try? await Task.sleep(for: .seconds(Self.swapCutFade / Double(cutSteps)))) != nil,
-                          !Task.isCancelled, self.swapGeneration == generation, self.currentItem?.id == replacing else {
-                        outgoing.volume = 1
-                        return
-                    }
-                }
-                outgoing.pause()
-                outgoing.volume = 1
-                targetPosition = self.position + Self.swapPreSeekLead
-            } else {
-                targetPosition = self.position
-            }
-            self.swapTask = nil
-            self.isSwappingCurrent = false
-            self.load(item, startingAt: targetPosition, playWhenReady: nil)
+            PlaybackLog.warning("\(item.id) wasn't ready within \(Self.swapDeadline) (\(TrackLog.ms(since: started))ms); keeping current audio",
+                                about: item.trackID)
         }
     }
 
@@ -117,12 +100,13 @@ extension AudioPlayerEngine {
     /// `isPlaybackLikelyToKeepUp`, prerolled, and buffered for at least ``swapMinBuffer`` seconds
     /// past the cue, then starts it and hands the session over with a micro-crossfade. False when
     /// it never got there, or the session left `replacing` (a skip, a stop) on the way.
-    private func crossOver(to item: PlayableItem, on deck: PlaybackDeck, replacing: String) async -> Bool {
+    private func crossOver(to item: PlayableItem, on deck: PlaybackDeck, replacing: String, expectedPlaybackGen: UInt64) async -> Bool {
         let deadline = ContinuousClock.now + Self.swapDeadline
         deck.retire(rate: rate)
         deck.volume = 0
         // Precisely timed: the copy is cued mid-song, and the two have to meet on the same moment.
-        guard let entry = try? await makeEntry(for: item, on: deck, preciselyTimed: true) else { return false }
+        guard let entry = try? await makeEntry(for: item, on: deck, preciselyTimed: true),
+              !Task.isCancelled, playbackGeneration == expectedPlaybackGen, currentItem?.id == replacing else { return false }
         // Ask AVFoundation to eagerly buffer several seconds of lossless audio ahead of the cue
         // while parked on the standby deck.
         if entry.playerItem.preferredForwardBufferDuration < 4 {
@@ -131,7 +115,7 @@ extension AudioPlayerEngine {
         var lead = Self.swapLead
         var cue: TimeInterval?
         while ContinuousClock.now < deadline {
-            guard !Task.isCancelled, currentItem?.id == replacing, deck === standby else { return false }
+            guard !Task.isCancelled, playbackGeneration == expectedPlaybackGen, currentItem?.id == replacing, deck === standby else { return false }
             // Paused (nothing to hear: the cut is as good), or the copy failed to load: no point
             // waiting out the deadline.
             if !playWhenReady || (cue != nil && deck.isIdle) { return false }

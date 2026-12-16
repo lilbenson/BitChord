@@ -14,6 +14,12 @@ final class SourcesModel {
     let registry: SourceRegistry
     /// Last known reachability per source, filled in as the probes come back.
     private(set) var health: [String: SourceHealth] = [:]
+    /// Recommended cloud-backed sources catalog (with offline fallback).
+    private(set) var catalogEntries: [SourceCatalogEntry] = SourcesCatalogService.fallbackEntries
+    private(set) var catalogLoading = false
+    private(set) var catalogFromRemote = false
+    private(set) var addingCatalogIDs: Set<String> = []
+    private(set) var catalogFeedback: [String: (message: String, isError: Bool)] = [:]
 
     init(registry: SourceRegistry) {
         self.registry = registry
@@ -115,6 +121,86 @@ final class SourcesModel {
     func removeAddon(_ config: SourceConfig) {
         guard config.kind.isUserAdded else { return }
         registry.remove(config.id)
+    }
+
+    // MARK: - Recommended one-click catalog
+
+    /// Fetches the latest recommended sources catalog from GitHub Raw (falling back to cached /
+    /// built-in defaults when offline).
+    func loadCatalog() async {
+        guard !catalogLoading else { return }
+        catalogLoading = true
+        defer { catalogLoading = false }
+        let loaded = await SourcesCatalogService.load()
+        catalogEntries = loaded.entries
+        catalogFromRemote = loaded.fromRemote
+    }
+
+    /// Whether a catalog source is already configured in the registry.
+    func isCatalogEntryInstalled(_ entry: SourceCatalogEntry) -> Bool {
+        let normalized = SourcesCatalogService.normalizedBaseURL(from: entry.url)
+        return registry.duplicateOf(entry.url) != nil || registry.duplicateOf(normalized) != nil
+    }
+
+    /// One-click import & enable for a catalog source. Uses `SourceRegistry.identify` so the
+    /// manifest & format are 100% aligned with BitChord's addon pipeline; if the server is
+    /// temporarily sleeping or slow, still stores the normalized `.addon` config so multi-source
+    /// fallback can probe and use it once awake.
+    func oneClickAdd(_ entry: SourceCatalogEntry) async {
+        guard !addingCatalogIDs.contains(entry.id) else { return }
+        guard !isCatalogEntryInstalled(entry) else { return }
+        addingCatalogIDs.insert(entry.id)
+        catalogFeedback[entry.id] = nil
+        defer { addingCatalogIDs.remove(entry.id) }
+
+        let trimmed = entry.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            var identified = try await registry.identify(trimmed)
+            if registry.duplicateOf(identified.baseUrl) != nil {
+                catalogFeedback[entry.id] = (
+                    LanguageBundle.isTraditionalChinese ? "此音源已在清單中" : "Already added",
+                    false
+                )
+                return
+            }
+            if identified.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                identified.label = entry.name
+            }
+            identified.enabled = true
+            registry.add(identified)
+            catalogFeedback[entry.id] = (
+                LanguageBundle.isTraditionalChinese ? "已新增並啟用" : "Added & enabled",
+                false
+            )
+            await refreshHealth()
+        } catch {
+            let normalized = SourcesCatalogService.normalizedBaseURL(from: trimmed)
+            guard !normalized.isEmpty, let parsed = URL(string: normalized),
+                  let scheme = parsed.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+                catalogFeedback[entry.id] = (
+                    LanguageBundle.isTraditionalChinese ? "無效的音源網址" : "Invalid source URL",
+                    true
+                )
+                return
+            }
+            if registry.duplicateOf(normalized) != nil {
+                catalogFeedback[entry.id] = (
+                    LanguageBundle.isTraditionalChinese ? "此音源已在清單中" : "Already added",
+                    false
+                )
+                return
+            }
+            var fallback = SourceConfig(kind: .addon)
+            fallback.baseUrl = normalized
+            fallback.label = entry.name
+            fallback.enabled = true
+            registry.add(fallback)
+            catalogFeedback[entry.id] = (
+                LanguageBundle.isTraditionalChinese ? "已加入清單（待背景連線驗證）" : "Added (verifying connection)",
+                false
+            )
+            await refreshHealth()
+        }
     }
 }
 
