@@ -854,8 +854,10 @@ struct AddSongsSheet: View {
     private func loadRecommendations(forceRefresh: Bool) {
         recommendationTask?.cancel()
         let seedsPool: [Song] = availableSeeds
+        let playlistTitle: String = item.title
         let pageLoaded: Bool = store.page(item.browseId)?.songs.value != nil
         let existingSnapshot: Set<String> = forceRefresh ? knownExisting.union(addedVideoIds) : knownExisting
+        let existingSignatures: Set<String> = Set(seedsPool.map(PlaylistSmartRecommender.songSignature))
         let priorIds: Set<String> = forceRefresh ? previousRecommendationIds : []
         let fallbackList: [Song] = fallbackSuggested
 
@@ -866,10 +868,15 @@ struct AddSongsSheet: View {
             }
         }
         guard !eligible.isEmpty else {
-            let filtered: [Song] = Self.selectRecommendations(
-                batches: [],
+            let emptyProfile = PlaylistSmartRecommender.analyze(songs: [], playlistTitle: playlistTitle)
+            let filtered: [Song] = PlaylistSmartRecommender.rank(
+                radioBatches: [],
+                artistCatalogue: [],
+                styleMatches: [],
                 fallback: fallbackList,
-                excluding: existingSnapshot,
+                profile: emptyProfile,
+                excludingIds: existingSnapshot,
+                excludingSignatures: existingSignatures,
                 deprioritizing: priorIds,
                 limit: 15
             )
@@ -881,87 +888,100 @@ struct AddSongsSheet: View {
             return
         }
 
-        let seedCount: Int = min(eligible.count, 5)
-        let chosenSeeds: [Song] = Array(eligible.shuffled().prefix(seedCount))
         let repository = model.repository
         loadingRecommendations = true
 
         recommendationTask = Task {
-            let batches: [[Song]] = await withTaskGroup(of: [Song].self) { group in
+            // 1. Analyze playlist language distribution, artist concentration, and genre/style cues off MainActor.
+            let profile = await Task.detached(priority: .userInitiated) {
+                PlaylistSmartRecommender.analyze(songs: eligible, playlistTitle: playlistTitle)
+            }.value
+            guard !Task.isCancelled else { return }
+
+            let chosenSeeds = PlaylistSmartRecommender.pickRepresentativeSeeds(from: eligible, profile: profile, count: 5)
+            let targetArtists = Array(profile.topArtists.prefix(profile.isArtistConcentrated ? 2 : 1))
+                .filter { $0.count >= 2 || profile.isArtistConcentrated }
+            let styleQuery = PlaylistSmartRecommender.styleSearchQuery(for: profile)
+
+            enum FetchResult: Sendable {
+                case radio([Song])
+                case artistCatalogue([Song])
+                case styleMatches([Song])
+            }
+
+            // 2. Fan out radio seeds, concentrated-artist catalogue lookups, and style query in parallel.
+            let fetched = await withTaskGroup(of: FetchResult.self) { group -> (radio: [[Song]], artist: [Song], style: [Song]) in
                 for seed in chosenSeeds {
-                    let seedVideoId: String = seed.videoId
+                    let seedVideoId = seed.videoId
                     group.addTask {
-                        let fetched: [Song]? = try? await repository.radio(videoId: seedVideoId)
-                        return fetched ?? []
+                        let list = (try? await repository.radio(videoId: seedVideoId)) ?? []
+                        return .radio(list)
                     }
                 }
-                var collected: [[Song]] = []
-                for await list in group {
-                    if !list.isEmpty { collected.append(list) }
+                for topArtist in targetArtists {
+                    let artistId = topArtist.artistId
+                    let artistName = topArtist.displayName
+                    group.addTask {
+                        var collected: [Song] = []
+                        if let artistId, !artistId.isEmpty,
+                           let page = try? await repository.artistPage(artistId) {
+                            collected.append(contentsOf: page.songs)
+                        }
+                        if collected.count < 8, !artistName.isEmpty,
+                           let found = try? await repository.search(query: artistName, filter: .songs) {
+                            let byArtist = found.compactMap(\.song).filter {
+                                PlaylistSmartRecommender.primaryArtistKey($0.artist) == topArtist.normalized
+                                    || $0.artist.localizedCaseInsensitiveContains(artistName)
+                            }
+                            collected.append(contentsOf: byArtist)
+                        }
+                        return .artistCatalogue(collected)
+                    }
                 }
-                return collected
+                if let styleQuery {
+                    group.addTask {
+                        let found = (try? await repository.search(query: styleQuery, filter: .songs)) ?? []
+                        return .styleMatches(found.compactMap(\.song))
+                    }
+                }
+
+                var radioBatches: [[Song]] = []
+                var artistTracks: [Song] = []
+                var styleTracks: [Song] = []
+                for await outcome in group {
+                    switch outcome {
+                    case .radio(let songs):
+                        if !songs.isEmpty { radioBatches.append(songs) }
+                    case .artistCatalogue(let songs):
+                        artistTracks.append(contentsOf: songs)
+                    case .styleMatches(let songs):
+                        styleTracks.append(contentsOf: songs)
+                    }
+                }
+                return (radioBatches, artistTracks, styleTracks)
             }
             guard !Task.isCancelled else { return }
-            let picked: [Song] = Self.selectRecommendations(
-                batches: batches,
-                fallback: fallbackList,
-                excluding: existingSnapshot,
-                deprioritizing: priorIds,
-                limit: 15
-            )
+
+            // 3. Deduplicate and rank candidates off MainActor by language fit, artist affinity, and genre match.
+            let picked: [Song] = await Task.detached(priority: .userInitiated) {
+                PlaylistSmartRecommender.rank(
+                    radioBatches: fetched.radio,
+                    artistCatalogue: fetched.artist,
+                    styleMatches: fetched.style,
+                    fallback: fallbackList,
+                    profile: profile,
+                    excludingIds: existingSnapshot,
+                    excludingSignatures: existingSignatures,
+                    deprioritizing: priorIds,
+                    limit: 15
+                )
+            }.value
+            guard !Task.isCancelled else { return }
             recommendations = picked
             previousRecommendationIds = Set(picked.map(\.videoId))
             recommendationsLoaded = true
             loadingRecommendations = false
         }
-    }
-
-    private static func selectRecommendations(
-        batches: [[Song]],
-        fallback: [Song],
-        excluding: Set<String>,
-        deprioritizing: Set<String>,
-        limit: Int
-    ) -> [Song] {
-        var interleaved: [Song] = []
-        let shuffledBatches: [[Song]] = batches.map { $0.shuffled() }
-        var maxLen = 0
-        for batch in shuffledBatches {
-            if batch.count > maxLen { maxLen = batch.count }
-        }
-        if maxLen > 0 {
-            for idx in 0..<maxLen {
-                for batch in shuffledBatches {
-                    if idx < batch.count { interleaved.append(batch[idx]) }
-                }
-            }
-        }
-        interleaved.append(contentsOf: fallback)
-
-        var seenIds: Set<String> = excluding
-        var seenSignatures: Set<String> = []
-        var fresh: [Song] = []
-        var recycled: [Song] = []
-
-        for song in interleaved {
-            let vid: String = song.videoId
-            guard !vid.isEmpty, !seenIds.contains(vid) else { continue }
-            let sig: String = "\(song.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())|\(song.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
-            guard !seenSignatures.contains(sig) else { continue }
-            seenIds.insert(vid)
-            seenSignatures.insert(sig)
-            if deprioritizing.contains(vid) {
-                recycled.append(song)
-            } else {
-                fresh.append(song)
-            }
-        }
-
-        if fresh.count >= limit {
-            return Array(fresh.prefix(limit))
-        }
-        let needed: Int = limit - fresh.count
-        return fresh + Array(recycled.prefix(needed))
     }
 
     /// Live recommendations as you type: debounced, stale requests cancelled, answers
@@ -1028,5 +1048,397 @@ struct AddSongsSheet: View {
         case nil:
             store.notify(L10n.failed, AppSymbol.error)
         }
+    }
+}
+
+// MARK: - Smart Playlist Recommendation Engine
+
+/// Local composition analyzer and weighted ranker for playlist "Add songs" recommendations.
+///
+/// Analyzes the playlist's existing tracks for:
+/// 1. Language distribution (Japanese / Korean / Chinese / English / Other) via Unicode scalars.
+/// 2. High-frequency artist concentration (single-artist or narrow-artist playlists).
+/// 3. Genre / style cues (R&B, Hip-Hop/Rap, Classical, Ballad, Rock, Electronic, Jazz, Anime, etc.).
+enum PlaylistSmartRecommender {
+    enum LanguageBucket: Hashable, Sendable {
+        case japanese, korean, chinese, english, other
+
+        var queryPrefix: String? {
+            switch self {
+            case .japanese: return "Japanese"
+            case .korean: return "Korean"
+            case .chinese: return "華語"
+            case .english: return "English"
+            case .other: return nil
+            }
+        }
+    }
+
+    enum StyleTag: Hashable, Sendable, CaseIterable {
+        case rnb, hiphop, classical, ballad, rock, electronic, jazz, anime, lofi, acoustic
+
+        var keywords: [String] {
+            switch self {
+            case .rnb: return ["r&b", "rnb", "soul", "neo-soul", "節奏藍調"]
+            case .hiphop: return ["rap", "hip-hop", "hip hop", "hiphop", "trap", "drill", "cypher", "freestyle", "饒舌", "嘻哈", "說唱"]
+            case .classical: return ["classical", "sonata", "concerto", "symphony", "nocturne", "prelude", "etude", "chopin", "bach", "mozart", "beethoven", "debussy", "rachmaninoff", "vivaldi", "tchaikovsky", "古典", "交響", "協奏曲", "奏鳴曲", "鋼琴曲"]
+            case .ballad: return ["ballad", "抒情", "情歌", "慢歌", "治癒", "失戀"]
+            case .rock: return ["rock", "metal", "punk", "grunge", "alt-rock", "搖滾", "樂團"]
+            case .electronic: return ["edm", "house", "techno", "trance", "dubstep", "synthwave", "electronic", "電音", "舞曲"]
+            case .jazz: return ["jazz", "bossa", "swing", "blues", "爵士", "藍調"]
+            case .anime: return ["anime", "ost", "opening", "ending", "動畫", "動漫", "日劇", "主題曲"]
+            case .lofi: return ["lo-fi", "lofi", "chill", "ambient", "放鬆", "讀書"]
+            case .acoustic: return ["acoustic", "unplugged", "folk", "民謠", "木吉他"]
+            }
+        }
+
+        var searchTerm: String {
+            switch self {
+            case .rnb: return "R&B Soul"
+            case .hiphop: return "Hip-Hop Rap"
+            case .classical: return "Classical Piano"
+            case .ballad: return "抒情"
+            case .rock: return "Rock"
+            case .electronic: return "Electronic"
+            case .jazz: return "Jazz"
+            case .anime: return "Anime OST"
+            case .lofi: return "Lo-Fi Chill"
+            case .acoustic: return "Acoustic"
+            }
+        }
+    }
+
+    struct ArtistStat: Sendable {
+        let normalized: String
+        let displayName: String
+        let artistId: String?
+        let count: Int
+        let share: Double
+    }
+
+    struct PlaylistProfile: Sendable {
+        let languageShares: [LanguageBucket: Double]
+        let dominantLanguage: LanguageBucket?
+        let dominantLanguageShare: Double
+        let topArtists: [ArtistStat]
+        let artistShares: [String: Double]
+        let isArtistConcentrated: Bool
+        let styleTags: [StyleTag]
+    }
+
+    static func songSignature(_ song: Song) -> String {
+        let title = song.title.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = primaryArtistKey(song.artist)
+        return "\(title)|\(artist)"
+    }
+
+    static func primaryArtistKey(_ raw: String) -> String {
+        let folded = raw
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !folded.isEmpty else { return "" }
+        let separators = [",", "&", " feat. ", " ft. ", " featuring ", " x ", "、", "/", " • ", " · "]
+        var primary = folded
+        for sep in separators {
+            if let range = primary.range(of: sep) {
+                let candidate = String(primary[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !candidate.isEmpty { primary = candidate }
+            }
+        }
+        return primary.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    static func detectLanguage(title: String, artist: String) -> LanguageBucket {
+        let combined = "\(title) \(artist)"
+        var kana = 0
+        var hangul = 0
+        var cjk = 0
+        var latin = 0
+        for scalar in combined.unicodeScalars {
+            let v = scalar.value
+            if (0x3040...0x309F).contains(v) || (0x30A0...0x30FF).contains(v) || (0xFF66...0xFF9F).contains(v) {
+                kana += 1
+            } else if (0xAC00...0xD7AF).contains(v) || (0x1100...0x11FF).contains(v) || (0x3130...0x318F).contains(v) {
+                hangul += 1
+            } else if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v) {
+                cjk += 1
+            } else if (0x41...0x5A).contains(v) || (0x61...0x7A).contains(v) {
+                latin += 1
+            }
+        }
+        if kana > 0 { return .japanese }
+        if hangul > 0 { return .korean }
+        if cjk > 0 { return .chinese }
+        if latin > 0 { return .english }
+        return .other
+    }
+
+    static func analyze(songs: [Song], playlistTitle: String) -> PlaylistProfile {
+        let total = max(songs.count, 1)
+        var langCounts: [LanguageBucket: Int] = [:]
+        var artistCounts: [String: Int] = [:]
+        var artistDisplay: [String: String] = [:]
+        var artistIds: [String: String] = [:]
+        var styleScores: [StyleTag: Int] = [:]
+
+        // Playlist title carries a strong style cue (e.g. "深夜 R&B", "古典鋼琴", "J-Pop 動畫").
+        let titleLower = playlistTitle.lowercased()
+        for tag in StyleTag.allCases {
+            if tag.keywords.contains(where: { titleLower.contains($0) }) {
+                styleScores[tag, default: 0] += 6
+            }
+        }
+
+        for song in songs {
+            let lang = detectLanguage(title: song.title, artist: song.artist)
+            langCounts[lang, default: 0] += 1
+
+            let artistKey = primaryArtistKey(song.artist)
+            if !artistKey.isEmpty {
+                artistCounts[artistKey, default: 0] += 1
+                if artistDisplay[artistKey] == nil {
+                    artistDisplay[artistKey] = song.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if artistIds[artistKey] == nil, let aid = song.artistId, !aid.isEmpty {
+                    artistIds[artistKey] = aid
+                }
+            }
+
+            let haystack = "\(song.title) \(song.artist) \(song.albumName ?? "")".lowercased()
+            for tag in StyleTag.allCases {
+                if tag.keywords.contains(where: { haystack.contains($0) }) {
+                    styleScores[tag, default: 0] += 1
+                }
+            }
+        }
+
+        var langShares: [LanguageBucket: Double] = [:]
+        for (lang, count) in langCounts {
+            langShares[lang] = Double(count) / Double(total)
+        }
+        let dominant = langShares.max(by: { $0.value < $1.value })
+
+        let sortedArtists: [ArtistStat] = artistCounts
+            .map { key, count in
+                ArtistStat(
+                    normalized: key,
+                    displayName: artistDisplay[key] ?? key,
+                    artistId: artistIds[key],
+                    count: count,
+                    share: Double(count) / Double(total)
+                )
+            }
+            .sorted { $0.count > $1.count }
+
+        let artistShares = Dictionary(uniqueKeysWithValues: sortedArtists.map { ($0.normalized, $0.share) })
+        let top1Share = sortedArtists.first?.share ?? 0
+        let top2Share = sortedArtists.prefix(2).reduce(0.0) { $0 + $1.share }
+        let concentrated = top1Share >= 0.35
+            || ((sortedArtists.first?.count ?? 0) >= 3 && top1Share >= 0.25)
+            || (sortedArtists.count >= 2 && top2Share >= 0.60)
+
+        let detectedStyles = styleScores
+            .filter { $0.value >= 2 }
+            .sorted { $0.value > $1.value }
+            .prefix(2)
+            .map(\.key)
+
+        return PlaylistProfile(
+            languageShares: langShares,
+            dominantLanguage: dominant?.key,
+            dominantLanguageShare: dominant?.value ?? 0,
+            topArtists: Array(sortedArtists.prefix(5)),
+            artistShares: artistShares,
+            isArtistConcentrated: concentrated,
+            styleTags: Array(detectedStyles)
+        )
+    }
+
+    /// Selects representative seed tracks biased toward the playlist's dominant language and
+    /// highest-frequency artists (while still randomizing within strata so "Refresh" varies).
+    static func pickRepresentativeSeeds(from eligible: [Song], profile: PlaylistProfile, count: Int) -> [Song] {
+        guard eligible.count > count else { return eligible.shuffled() }
+        let topArtistKeys = Set(profile.topArtists.prefix(3).map(\.normalized))
+        var prioritized: [Song] = []
+        var secondary: [Song] = []
+        for song in eligible.shuffled() {
+            let lang = detectLanguage(title: song.title, artist: song.artist)
+            let artistKey = primaryArtistKey(song.artist)
+            let matchesLang = profile.dominantLanguage == nil || lang == profile.dominantLanguage
+            let matchesArtist = topArtistKeys.contains(artistKey)
+            if matchesLang && (matchesArtist || !profile.isArtistConcentrated) {
+                prioritized.append(song)
+            } else {
+                secondary.append(song)
+            }
+        }
+        var picked: [Song] = []
+        var usedArtists: Set<String> = []
+        for song in prioritized {
+            let key = primaryArtistKey(song.artist)
+            if profile.isArtistConcentrated || usedArtists.insert(key).inserted {
+                picked.append(song)
+                if picked.count >= count { return picked }
+            }
+        }
+        for song in prioritized + secondary where !picked.contains(where: { $0.videoId == song.videoId }) {
+            picked.append(song)
+            if picked.count >= count { break }
+        }
+        return picked
+    }
+
+    static func styleSearchQuery(for profile: PlaylistProfile) -> String? {
+        guard let topStyle = profile.styleTags.first else { return nil }
+        if let prefix = profile.dominantLanguage?.queryPrefix, profile.dominantLanguageShare >= 0.45 {
+            return "\(prefix) \(topStyle.searchTerm)"
+        }
+        return topStyle.searchTerm
+    }
+
+    static func rank(
+        radioBatches: [[Song]],
+        artistCatalogue: [Song],
+        styleMatches: [Song],
+        fallback: [Song],
+        profile: PlaylistProfile,
+        excludingIds: Set<String>,
+        excludingSignatures: Set<String>,
+        deprioritizing: Set<String>,
+        limit: Int
+    ) -> [Song] {
+        struct Candidate {
+            var song: Song
+            var radioHits: Int = 0
+            var fromArtistCatalogue: Bool = false
+            var fromStyleQuery: Bool = false
+        }
+
+        var byId: [String: Candidate] = [:]
+        var seenSignatures = excludingSignatures
+
+        func ingest(_ song: Song, isRadio: Bool = false, isArtistCatalogue: Bool = false, isStyle: Bool = false) {
+            let vid = song.videoId
+            guard !vid.isEmpty, !excludingIds.contains(vid) else { return }
+            if var existing = byId[vid] {
+                if isRadio { existing.radioHits += 1 }
+                if isArtistCatalogue { existing.fromArtistCatalogue = true }
+                if isStyle { existing.fromStyleQuery = true }
+                byId[vid] = existing
+                return
+            }
+            let sig = songSignature(song)
+            guard seenSignatures.insert(sig).inserted else { return }
+            byId[vid] = Candidate(
+                song: song,
+                radioHits: isRadio ? 1 : 0,
+                fromArtistCatalogue: isArtistCatalogue,
+                fromStyleQuery: isStyle
+            )
+        }
+
+        for batch in radioBatches {
+            for song in batch { ingest(song, isRadio: true) }
+        }
+        for song in artistCatalogue { ingest(song, isArtistCatalogue: true) }
+        for song in styleMatches { ingest(song, isStyle: true) }
+        for song in fallback { ingest(song) }
+
+        let topArtistShare = profile.topArtists.first?.share ?? 0
+        let stronglyMonoLanguage = profile.dominantLanguageShare >= 0.65
+
+        let scored: [(song: Song, score: Double, lang: LanguageBucket, artistKey: String)] = byId.values.map { candidate in
+            let song = candidate.song
+            let lang = detectLanguage(title: song.title, artist: song.artist)
+            let artistKey = primaryArtistKey(song.artist)
+            var score = Double.random(in: 0...4.0)
+
+            // 1. Language distribution fit (highest priority for matching playlist language ratio).
+            let langShare = profile.languageShares[lang] ?? 0
+            if stronglyMonoLanguage && langShare < 0.05 {
+                score -= 28
+            } else {
+                score += langShare * 45
+            }
+
+            // 2. High-frequency artist concentration & multi-seed collaborative signal.
+            let artistShare = profile.artistShares[artistKey] ?? 0
+            if artistShare > 0 {
+                let concentrationBonus = profile.isArtistConcentrated ? (20 + artistShare * 28) : (10 + artistShare * 18)
+                score += min(42, concentrationBonus)
+            }
+            if candidate.fromArtistCatalogue {
+                score += profile.isArtistConcentrated ? 14 : 6
+            }
+            if candidate.radioHits > 1 {
+                score += min(20, Double(candidate.radioHits - 1) * 9)
+            }
+
+            // 3. Genre / style alignment.
+            if candidate.fromStyleQuery {
+                score += 16
+            }
+            if !profile.styleTags.isEmpty {
+                let text = "\(song.title) \(song.artist) \(song.albumName ?? "")".lowercased()
+                if profile.styleTags.contains(where: { tag in tag.keywords.contains(where: { text.contains($0) }) }) {
+                    score += 18
+                }
+            }
+
+            // 4. Refresh freshness.
+            if deprioritizing.contains(song.videoId) {
+                score -= 40
+            }
+            return (song, score, lang, artistKey)
+        }
+        .sorted { $0.score > $1.score }
+
+        // Per-artist cap adapts to artist concentration: single-artist playlists get generous
+        // missing-catalogue tracks plus closely related peers; diverse playlists stay varied.
+        let maxPerArtist: Int
+        if topArtistShare >= 0.70 {
+            maxPerArtist = 8
+        } else if profile.isArtistConcentrated {
+            maxPerArtist = 5
+        } else {
+            maxPerArtist = 2
+        }
+
+        // Soft language quota aligned with the playlist's actual language proportions.
+        var langCaps: [LanguageBucket: Int] = [:]
+        if !profile.languageShares.isEmpty {
+            for (lang, share) in profile.languageShares {
+                let quota = max(1, Int((share * Double(limit)).rounded(.up)) + 1)
+                langCaps[lang] = quota
+            }
+        }
+
+        var selected: [Song] = []
+        var overflow: [Song] = []
+        var usedPerArtist: [String: Int] = [:]
+        var usedPerLang: [LanguageBucket: Int] = [:]
+
+        for item in scored {
+            let artistCount = usedPerArtist[item.artistKey, default: 0]
+            let langCount = usedPerLang[item.lang, default: 0]
+            let langCap = langCaps[item.lang] ?? (stronglyMonoLanguage ? 1 : limit)
+            if artistCount < maxPerArtist && langCount < langCap {
+                selected.append(item.song)
+                usedPerArtist[item.artistKey] = artistCount + 1
+                usedPerLang[item.lang] = langCount + 1
+                if selected.count >= limit { return selected }
+            } else {
+                overflow.append(item.song)
+            }
+        }
+
+        if selected.count < limit {
+            for song in overflow {
+                selected.append(song)
+                if selected.count >= limit { break }
+            }
+        }
+        return selected
     }
 }

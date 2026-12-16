@@ -52,7 +52,9 @@ public final class YTMusicRepository: Sendable {
     public func home() async throws -> HomeFeed {
         try await call("home") {
             let home = try await self.client.browse("FEmusic_home")
-            return HomeFeed(shelves: InnerTubeParser.parseHome(home), continuation: InnerTubeParser.continuationToken(home))
+            return await Task.detached(priority: .userInitiated) {
+                HomeFeed(shelves: InnerTubeParser.parseHome(home), continuation: InnerTubeParser.continuationToken(home))
+            }.value
         }
     }
 
@@ -74,10 +76,12 @@ public final class YTMusicRepository: Sendable {
     public func moreHome(token: String) async throws -> HomeFeed {
         try await call("home:more") {
             let response = try await self.client.browseContinuation(token)
-            return HomeFeed(
-                shelves: InnerTubeParser.parseHomeContinuation(response),
-                continuation: InnerTubeParser.continuationToken(response)
-            )
+            return await Task.detached(priority: .userInitiated) {
+                HomeFeed(
+                    shelves: InnerTubeParser.parseHomeContinuation(response),
+                    continuation: InnerTubeParser.continuationToken(response)
+                )
+            }.value
         }
     }
 
@@ -172,7 +176,10 @@ public final class YTMusicRepository: Sendable {
     static let recentLimit = 20
 
     private func shelves(of browseId: String) async throws -> [HomeShelf] {
-        InnerTubeParser.parseHome(try await client.browse(browseId))
+        let response = try await client.browse(browseId)
+        return await Task.detached(priority: .userInitiated) {
+            InnerTubeParser.parseHome(response)
+        }.value
     }
 
     // MARK: - Explore
@@ -558,11 +565,16 @@ public final class YTMusicRepository: Sendable {
     public func browseSongs(browseId: String) async throws -> SongPage {
         try await call("browse:\(browseId)") {
             let response = try await self.client.browse(browseId)
-            var page = browseId.hasPrefix("MPREb") ? try await self.albumPage(response) : Self.page(of: response)
-            // Only a playlist has an owner in the sense that matters, and only its own first
-            // response can be asked.
-            if browseId.hasPrefix("VL") { page.owned = InnerTubeParser.parsePlaylistOwned(response) }
-            return page
+            if browseId.hasPrefix("MPREb") {
+                return try await self.albumPage(response)
+            }
+            return await Task.detached(priority: .userInitiated) {
+                var page = Self.page(of: response)
+                // Only a playlist has an owner in the sense that matters, and only its own first
+                // response can be asked.
+                if browseId.hasPrefix("VL") { page.owned = InnerTubeParser.parsePlaylistOwned(response) }
+                return page
+            }.value
         }
     }
 
@@ -582,7 +594,12 @@ public final class YTMusicRepository: Sendable {
 
     /// The page ``SongPage/continuation`` points at.
     public func moreSongs(token: String) async throws -> SongPage {
-        try await call("browse:more") { Self.page(of: try await self.client.browseContinuation(token)) }
+        try await call("browse:more") {
+            let response = try await self.client.browseContinuation(token)
+            return await Task.detached(priority: .utility) {
+                Self.page(of: response)
+            }.value
+        }
     }
 
     /// Whether `browseId` is a playlist the account made — asked on its own by whatever needs it
@@ -680,6 +697,17 @@ public final class YTMusicRepository: Sendable {
     /// Artist page. The landing page only lists ~5 songs, so the linked "Top songs" playlist is
     /// fetched to fill the list out, and every release shelf with a "more" link (Albums, Singles &
     /// EPs) is fetched in full.
+    /// Lightweight single-call artist releases fetch (albums & singles sections only, no sub-page
+    /// fan-out) parsed on a background thread for personalized Home release shelves.
+    public func artistReleases(browseId: String) async throws -> [HomeShelf] {
+        try await call("artist:releases:\(browseId)") {
+            let response = try await self.client.browse(browseId)
+            return await Task.detached(priority: .utility) {
+                InnerTubeParser.parseArtistPage(response).sections
+            }.value
+        }
+    }
+
     public func artistPage(browseId: String) async throws -> ArtistPage {
         try await call("artist:\(browseId)") {
             var page = InnerTubeParser.parseArtistPage(try await self.client.browse(browseId))

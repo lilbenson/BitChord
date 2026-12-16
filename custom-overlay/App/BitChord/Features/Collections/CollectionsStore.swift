@@ -122,6 +122,8 @@ final class CollectionsStore {
         let token: UUID = UUID()
     }
     var pendingReorderFocus: ReorderFocusRequest?
+    /// Active pagination locks per browseId so rapid re-entries never run duplicate continuation loops.
+    @ObservationIgnored private var inFlightFillIn: Set<String> = []
     @ObservationIgnored private var likedSync: Task<Void, Never>?
 
     /// Loads the library if it has never been loaded for the listener signed in now.
@@ -792,23 +794,47 @@ final class CollectionsStore {
         if let more { await fillIn(browseId, token: more, generation: generation) }
     }
 
-    /// Follows a page's continuations, appending each to what is already on screen; stops when the
-    /// page is reopened or a page adds nothing new (a feed looping back on itself).
+    /// Follows a page's continuations, preparing deduplicated rows off the main thread and
+    /// yielding briefly between chunks so 120 Hz scrolling never stalls during multi-page loads.
     private func fillIn(_ browseId: String, token: String, generation: Int) async {
+        guard inFlightFillIn.insert(browseId).inserted else { return }
+        defer { inFlightFillIn.remove(browseId) }
+
         var next: String? = token
         while let current = next {
+            // Brief debounce / runloop yield so active scroll gestures always win frame budget.
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled, pageGeneration[browseId] == generation else { return }
             guard let fetched = try? await service.moreSongs(current) else { return }
-            guard pageGeneration[browseId] == generation, let page = pages[browseId], let existing = page.songs.value else { return }
-            var known = Set(existing.map(\.videoId))
-            let added = fetched.songs.filter { known.insert($0.videoId).inserted }.withArtwork(page.thumbnailUrl)
-            var knownSuggested = Set(page.suggestedSongs.map(\.videoId))
-            let addedSuggested = fetched.suggested
-                .filter { !known.contains($0.videoId) && knownSuggested.insert($0.videoId).inserted }
-                .withArtwork(page.thumbnailUrl)
-            if added.isEmpty && addedSuggested.isEmpty { return }
+            guard !Task.isCancelled, pageGeneration[browseId] == generation,
+                  let page = pages[browseId], let existing = page.songs.value else { return }
+
+            let fallbackArtwork = page.thumbnailUrl
+            let existingSuggested = page.suggestedSongs
+            let prepared: (added: [Song], addedSuggested: [Song]) = await Task.detached(priority: .utility) {
+                var known = Set(existing.map(\.videoId))
+                let added = fetched.songs
+                    .filter { known.insert($0.videoId).inserted }
+                    .withArtwork(fallbackArtwork)
+                var knownSuggested = Set(existingSuggested.map(\.videoId))
+                let addedSuggested = fetched.suggested
+                    .filter { !known.contains($0.videoId) && knownSuggested.insert($0.videoId).inserted }
+                    .withArtwork(fallbackArtwork)
+                return (added, addedSuggested)
+            }.value
+
+            guard !Task.isCancelled, pageGeneration[browseId] == generation else { return }
+            if prepared.added.isEmpty && prepared.addedSuggested.isEmpty { return }
             updatePage(browseId) { page in
-                page.songs = .success(existing + added)
-                page.suggestedSongs += addedSuggested
+                let latestExisting = page.songs.value ?? existing
+                let existingIds = Set(latestExisting.map(\.videoId))
+                let uniqueAdded = prepared.added.filter { !existingIds.contains($0.videoId) }
+                if !uniqueAdded.isEmpty {
+                    page.songs = .success(latestExisting + uniqueAdded)
+                }
+                if !prepared.addedSuggested.isEmpty {
+                    page.suggestedSongs += prepared.addedSuggested
+                }
             }
             next = fetched.continuation
         }

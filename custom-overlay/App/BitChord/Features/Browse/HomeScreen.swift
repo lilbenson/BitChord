@@ -20,8 +20,6 @@ struct HomeScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(AppSettings.self) private var settings
     @State private var feed = HomeFeedModel()
-    /// The shelves on screen (by `feedKey`), so paging only runs while the tail is in view.
-    @State private var onScreen: Set<String> = []
 
     private var collectionsStore: CollectionsStore { CollectionsStore.shared(for: model) }
 
@@ -74,8 +72,10 @@ struct HomeScreen: View {
                     if model.accounts.isSignedIn {
                         await collectionsStore.refreshLibrary()
                         await collectionsStore.loadPlaylists()
+                        await collectionsStore.loadHistory(force: true)
                     }
                     await feedRefresh
+                    refreshPersonalization()
                 }
                 .onChange(of: model.router.scrollToTopTrigger[.home]) { _, _ in
                     withAnimation(.easeInOut(duration: 0.35)) {
@@ -109,11 +109,25 @@ struct HomeScreen: View {
                 Task {
                     await collectionsStore.loadLibraryIfNeeded()
                     await collectionsStore.loadPlaylistsIfNeeded()
+                    await collectionsStore.loadHistory()
+                    refreshPersonalization()
                 }
             }
             // A different listener (sign-in, profile switch, sign-out) gets their own feed.
-            guard !feed.isLoaded(for: model.accounts.listenerKey) else { return }
+            guard !feed.isLoaded(for: model.accounts.listenerKey) else {
+                refreshPersonalization()
+                return
+            }
             reload()
+        }
+        .onChange(of: collectionsStore.library.value?.shelves.count) { _, _ in
+            refreshPersonalization()
+        }
+        .onChange(of: collectionsStore.history.value?.count) { _, _ in
+            refreshPersonalization()
+        }
+        .onChange(of: feed.state.value?.count) { _, _ in
+            refreshPersonalization()
         }
         // A container: without this the screen identifier lands on every child and hides theirs.
         .accessibilityElement(children: .contain)
@@ -131,17 +145,13 @@ struct HomeScreen: View {
                 HomeShelfRow(shelf: libraryShelf, onOpen: openLibraryPlaylist, onMenu: openMenu)
                     .accessibilityIdentifier("home.libraryPlaylists")
             }
-            // Keyed by position and title, like HomeScreen.kt's `shelf.title + index`.
+            // Keyed by unique `feedKey` so SwiftUI never reshuffles shelves during pagination.
             ForEach(Array(shelves.enumerated()), id: \.element.feedKey) { index, shelf in
                 shelfView(index: index, shelf: shelf, width: width)
                     .onAppear {
-                        onScreen.insert(shelf.feedKey)
-                        // Re-checked for every shelf that comes into view rather than on the edge
-                        // of "the tail is visible": a page that appends a shelf or two leaves the
-                        // list still near its end, and must ask again (HomeScreen.kt).
-                        loadMoreIfNearEnd()
+                        feed.shelfAppeared(shelf.feedKey, catalog: model.repository)
                     }
-                    .onDisappear { onScreen.remove(shelf.feedKey) }
+                    .onDisappear { feed.shelfDisappeared(shelf.feedKey) }
                     .prefetchingShelfCovers(after: index, in: shelves)
                 if index == 0, leadsWithRecents, let libraryShelf {
                     HomeShelfRow(shelf: libraryShelf, onOpen: openLibraryPlaylist, onMenu: openMenu)
@@ -153,10 +163,9 @@ struct HomeScreen: View {
             }
         }
         .onChange(of: feed.loadingMore) { _, busy in
-            // A page that settled with the tail still on screen asks for the next one straight
-            // away (HomeScreen.kt restarts its check on `loadingMore`). Only with the tail in view:
-            // asking whenever a page settled would walk the whole feed with the reader at the top.
-            if !busy { loadMoreIfNearEnd() }
+            // A page that settled with the tail still on screen asks for the next one after a
+            // short debounce, without mutating view state mid-scroll.
+            if !busy { feed.scheduleLoadMoreIfNearEnd(model.repository) }
         }
     }
 
@@ -197,19 +206,22 @@ struct HomeScreen: View {
         let catalog = model.repository
         let listener = model.accounts.listenerKey
         let signedIn = model.accounts.isSignedIn
-        onScreen.removeAll()
+        feed.resetVisibility()
         // Unstructured, like Android's viewModelScope: leaving the tab mid-load must not cancel
         // the requests and strand the page on its skeleton.
-        Task { await feed.load(catalog, listener: listener, signedIn: signedIn) }
+        Task {
+            await feed.load(catalog, listener: listener, signedIn: signedIn)
+            refreshPersonalization()
+        }
     }
 
-    /// HomeScreen.kt's paging check: nothing in flight (a continuation page or a first-page
-    /// request), a page left to ask for, and one of the last three shelves on screen.
-    private func loadMoreIfNearEnd() {
-        guard !feed.loadingMore, feed.continuation != nil, let shelves = feed.state.value else { return }
-        guard shelves.suffix(3).contains(where: { onScreen.contains($0.feedKey) }) else { return }
-        let catalog = model.repository
-        Task { await feed.loadMore(catalog) }
+    private func refreshPersonalization() {
+        feed.updatePersonalization(
+            library: collectionsStore.library.value,
+            history: collectionsStore.history.value ?? [],
+            repository: model.repository,
+            signedIn: model.accounts.isSignedIn
+        )
     }
 
     /// MainActivity's Home `onItemClick`: a song card starts a one-off from itself; any other card

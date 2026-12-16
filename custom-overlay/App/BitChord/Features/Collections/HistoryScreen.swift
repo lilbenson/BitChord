@@ -20,7 +20,6 @@ struct HistoryScreen: View {
         let store = store
         let loadedSongs: [Song] = store.history.value ?? []
         let showFastScrollbar = loadedSongs.count >= 10
-        let rowTrailingPadding: CGFloat = showFastScrollbar ? PlaylistFastScrollbar.rowTrailingClearance : CollectionsMetrics.gutter
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -35,7 +34,7 @@ struct HistoryScreen: View {
                         let count = min(songs.count, visibleCount)
                         ForEach(0..<count, id: \.self) { index in
                             let song = songs[index]
-                            CollectionsSongRow(song: song, trailingPadding: rowTrailingPadding) {
+                            CollectionsSongRow(song: song) {
                                 player.play(songs, startAt: index, source: QueueSource(title: L10n.history, type: .history))
                             } onMore: {
                                 model.router.present(.songActions(song))

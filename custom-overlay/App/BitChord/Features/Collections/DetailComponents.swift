@@ -608,12 +608,17 @@ extension View {
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
-    /// Tracks vertical scroll progress (`0...1`) into an isolated ``PlaylistScrollState`` on
-    /// iOS 18+ so normal scrolling never invalidates the parent list's body.
+    /// Tracks vertical scroll progress (`0...1`) and header clearance into an isolated
+    /// ``PlaylistScrollState`` on iOS 18+ so normal scrolling never invalidates the parent list's body.
+    ///
+    /// - Parameter trackStartOffset: Vertical distance from the top of the scroll content to the
+    ///   first song row (e.g. the artwork header height on portrait playlists). The scrollbar stays
+    ///   hidden while viewing the header and its top edge tracks the first song so it never covers
+    ///   the cover art or action buttons.
     @ViewBuilder
-    func trackPlaylistScrollProgress(_ state: PlaylistScrollState) -> some View {
+    func trackPlaylistScrollProgress(_ state: PlaylistScrollState, trackStartOffset: CGFloat = 0) -> some View {
         if #available(iOS 18.0, *) {
-            modifier(PlaylistScrollProgressModifier(state: state))
+            modifier(PlaylistScrollProgressModifier(state: state, trackStartOffset: trackStartOffset))
         } else {
             self
         }
@@ -630,11 +635,24 @@ final class PlaylistScrollState {
     var progress: Double = 0
     var isDragging: Bool = false
     var isVisible: Bool = false
+    /// Additional top inset so the scrollbar track begins at the first song row rather than
+    /// overlapping the artwork header or play/search buttons above it.
+    var trackTopOffset: CGFloat = 0
 
     @ObservationIgnored private var hideTask: Task<Void, Never>?
 
-    func updateFromScroll(_ newProgress: Double) {
+    func updateFromScroll(progress newProgress: Double, inTrackRegion: Bool, trackTopOffset newTopOffset: CGFloat) {
         guard !isDragging else { return }
+        if abs(newTopOffset - trackTopOffset) > 1 {
+            trackTopOffset = newTopOffset
+        }
+        guard inTrackRegion else {
+            hideTask?.cancel()
+            hideTask = nil
+            if isVisible { isVisible = false }
+            if progress != 0 { progress = 0 }
+            return
+        }
         if abs(newProgress - progress) > 0.002 {
             progress = newProgress
             revealTemporarily()
@@ -671,29 +689,51 @@ final class PlaylistScrollState {
 @available(iOS 18.0, *)
 private struct PlaylistScrollProgressModifier: ViewModifier {
     let state: PlaylistScrollState
+    let trackStartOffset: CGFloat
+
+    private struct Reading: Equatable {
+        let progress: Double
+        let inTrackRegion: Bool
+        let trackTopOffset: CGFloat
+    }
 
     func body(content: Content) -> some View {
-        content.onScrollGeometryChange(for: Double.self) { geo in
+        content.onScrollGeometryChange(for: Reading.self) { geo in
             let scrollable = max(geo.contentSize.height - geo.containerSize.height, 0)
-            guard scrollable > 1 else { return 0 }
+            guard scrollable > 1 else {
+                return Reading(progress: 0, inTrackRegion: false, trackTopOffset: max(trackStartOffset, 0))
+            }
             let offset = geo.contentOffset.y + geo.contentInsets.top
-            return min(max(Double(offset / scrollable), 0), 1)
-        } action: { _, newValue in
-            state.updateFromScroll(newValue)
+            let activationOffset = trackStartOffset > 1 ? max(trackStartOffset * 0.55, 60) : 4
+            let inTrackRegion = offset >= activationOffset
+            let trackTopOffset = max(0, trackStartOffset - offset)
+            let rangeStart = trackStartOffset > 1 ? activationOffset : 0
+            let effectiveScrollable = max(scrollable - rangeStart, 1)
+            let fraction = min(max(Double((offset - rangeStart) / effectiveScrollable), 0), 1)
+            return Reading(
+                progress: (fraction * 500).rounded() / 500,
+                inTrackRegion: inTrackRegion,
+                trackTopOffset: trackTopOffset.rounded()
+            )
+        } action: { _, reading in
+            state.updateFromScroll(
+                progress: reading.progress,
+                inTrackRegion: reading.inTrackRegion,
+                trackTopOffset: reading.trackTopOffset
+            )
         }
     }
 }
 
 /// Spotify-style right-edge draggable fast-scroll thumb for long playlists and track lists.
 ///
-/// Keeps a narrow 22 pt touch column flush to the trailing screen edge so it never overlaps the
-/// song rows' `•••` button (which sits >= 28 pt inward, preserving at least a 6 pt safety gap).
-/// Appears smoothly while scrolling or dragging and fades out 1.2 s after scrolling settles.
+/// Stays completely hidden and non-interactive (`.allowsHitTesting(false)`) while viewing the top
+/// header or after fading out (1.2 s idle), so `•••` buttons at the trailing edge of song rows
+/// always receive taps unimpeded. Once the user scrolls into the tracks, reveals a narrow 21 pt
+/// vertical drag strip aligned to the first song row.
 struct PlaylistFastScrollbar: View {
-    /// Width of the right-edge touch column (22–24 pt, flush to trailing edge).
-    static let hitWidth: CGFloat = 22
-    /// Trailing padding for song rows when this scrollbar is active: 22 pt hit zone + 6 pt gap.
-    static let rowTrailingClearance: CGFloat = hitWidth + 6
+    /// Narrow right-edge touch column (20–22 pt, flush to trailing edge) active only while visible.
+    static let hitWidth: CGFloat = 21
 
     let itemCount: Int
     let state: PlaylistScrollState
@@ -715,11 +755,13 @@ struct PlaylistFastScrollbar: View {
         let dragging = state.isDragging
         let visible = state.isVisible || dragging
         let clamped = min(max(state.progress, 0), 1)
+        let topOffset = state.trackTopOffset
 
         GeometryReader { geo in
-            let trackHeight = max(geo.size.height, 1)
-            let thumbH = min(Self.thumbHeight, max(trackHeight * 0.25, 36))
-            let travel = max(trackHeight - thumbH, 1)
+            let topPad = min(max(topOffset, 0), max(geo.size.height - 60, 0))
+            let availableHeight = max(geo.size.height - topPad, 1)
+            let thumbH = min(Self.thumbHeight, max(availableHeight * 0.25, 36))
+            let travel = max(availableHeight - thumbH, 1)
             let thumbTop = CGFloat(clamped) * travel
 
             ZStack(alignment: .topTrailing) {
@@ -745,12 +787,12 @@ struct PlaylistFastScrollbar: View {
                     .animation(.interactiveSpring(response: 0.2, dampingFraction: 0.86), value: dragging)
                     .animation(.easeOut(duration: visible ? 0.14 : 0.35), value: visible)
             }
-            .frame(width: Self.hitWidth, height: trackHeight, alignment: .topTrailing)
+            .frame(width: Self.hitWidth, height: availableHeight, alignment: .topTrailing)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 4)
                     .onChanged { value in
-                        guard itemCount > 1 else { return }
+                        guard itemCount > 1, visible else { return }
                         if verticalDragLocked == nil {
                             verticalDragLocked = abs(value.translation.height) >= abs(value.translation.width)
                         }
@@ -785,9 +827,13 @@ struct PlaylistFastScrollbar: View {
                         }
                     }
             )
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            .padding(.top, topPad)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         }
         .frame(width: Self.hitWidth)
+        // Strict touch isolation: completely non-interactive when hidden/faded out so right-edge
+        // `•••` buttons receive 100% of taps with zero interference.
+        .allowsHitTesting(visible)
         .accessibilityHidden(true)
     }
 }

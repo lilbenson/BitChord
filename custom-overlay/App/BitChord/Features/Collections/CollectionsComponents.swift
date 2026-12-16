@@ -141,7 +141,7 @@ struct LibraryShelfCard: View {
                     .lineLimit(1)
             }
             .padding(.top, 10)
-            Text(item.subtitle)
+            Text(ShelfLocalization.cardSubtitle(item.subtitle))
                 .font(CollectionsType.bodySmall)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)

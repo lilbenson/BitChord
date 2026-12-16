@@ -149,7 +149,7 @@ struct AlbumPlaylistScreen: View {
                         AboutSection(title: L10n.aboutAlbum, text: description, palette: palette)
                             .padding(.bottom, 12)
                     }
-                    trackRows(page: page, palette: palette, queue: tracks.rows, allSorted: tracks.sorted, numbers: tracks.numbers, downloadedTint: downloadedTint, reservesScrollbarSpace: showFastScrollbar)
+                    trackRows(page: page, palette: palette, queue: tracks.rows, allSorted: tracks.sorted, numbers: tracks.numbers, downloadedTint: downloadedTint)
                     if !suggested.isEmpty {
                         DetailSectionHeading(title: L10n.suggested, palette: palette)
                         ForEach(Array(suggested.enumerated()), id: \.element.videoId) { index, song in
@@ -169,7 +169,7 @@ struct AlbumPlaylistScreen: View {
                 .padding(.bottom, listBottomInset)
             }
             .scrollIndicators(showFastScrollbar ? .hidden : .automatic)
-            .trackPlaylistScrollProgress(scrollState)
+            .trackPlaylistScrollProgress(scrollState, trackStartOffset: max(artHeight - topInset, 0))
             .ignoresSafeArea(edges: .top)
             // While the list is being searched the rows scroll up under the bar, so the bar gets
             // its material (DetailBar) and a soft edge instead of the artwork-friendly hidden one:
@@ -237,10 +237,7 @@ struct AlbumPlaylistScreen: View {
         let leftWidth = min(max(size.width * 0.36, 220), 340)
         let maxArtFromHeight = max(110, size.height - (compact ? 148 : 196))
         let artSide = min(leftWidth - 28, maxArtFromHeight)
-        let lines = DetailText.headerLines(subtitle: page.subtitle, type: page.type, trackCount: tracks.sorted.count,
-                                           playtime: tracks.playtime)
-        let credit = lines.credit.isEmpty ? (tracks.sorted.first?.artist ?? "") : lines.credit
-        let artist = tracks.sorted.first
+        let display = headerDisplay(page: page, songs: tracks.sorted, playtime: tracks.playtime)
 
         HStack(alignment: .top, spacing: 0) {
             VStack(spacing: 0) {
@@ -253,12 +250,12 @@ struct AlbumPlaylistScreen: View {
                     .padding(.top, compact ? 10 : 14)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("detail.title")
-                if !credit.isEmpty {
-                    creditLine(credit, artist: artist, palette: palette)
+                if !display.credit.isEmpty {
+                    creditLine(display.credit, artist: display.tappableArtist, palette: palette)
                         .padding(.top, 2)
                 }
-                if !lines.meta.isEmpty {
-                    Text(lines.meta)
+                if !display.meta.isEmpty {
+                    Text(display.meta)
                         .font(CollectionsType.labelSmall)
                         .tracking(0.6)
                         .foregroundStyle(palette.onBackgroundVariantColor)
@@ -294,7 +291,7 @@ struct AlbumPlaylistScreen: View {
                                 .padding(.top, 8)
                                 .padding(.bottom, 12)
                         }
-                        trackRows(page: page, palette: palette, queue: tracks.rows, allSorted: tracks.sorted, numbers: tracks.numbers, downloadedTint: downloadedTint, reservesScrollbarSpace: showFastScrollbar)
+                        trackRows(page: page, palette: palette, queue: tracks.rows, allSorted: tracks.sorted, numbers: tracks.numbers, downloadedTint: downloadedTint)
                         if !suggested.isEmpty {
                             DetailSectionHeading(title: L10n.suggested, palette: palette)
                             ForEach(Array(suggested.enumerated()), id: \.element.videoId) { index, song in
@@ -386,11 +383,7 @@ struct AlbumPlaylistScreen: View {
     }
 
     private func header(page: DetailPage, palette: ArtworkPalette, artHeight: CGFloat, songs: [Song], playtime: String?) -> some View {
-        let lines = DetailText.headerLines(subtitle: page.subtitle, type: page.type, trackCount: songs.count,
-                                           playtime: playtime)
-        // A browse card's subtitle sometimes omits the artist; the tracks know who it is.
-        let credit = lines.credit.isEmpty ? (songs.first?.artist ?? "") : lines.credit
-        let artist = songs.first
+        let display = headerDisplay(page: page, songs: songs, playtime: playtime)
         let customCover: UIImage? = page.type == .playlist ? CustomPlaylistCoverStore.shared.image(for: browseId) : nil
         return ZStack(alignment: .bottom) {
             DetailArtworkHeaderBackground(artwork: page.thumbnailUrl, palette: palette, artHeight: artHeight,
@@ -405,12 +398,12 @@ struct AlbumPlaylistScreen: View {
                     .lineLimit(2)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("detail.title")
-                if !credit.isEmpty {
-                    creditLine(credit, artist: artist, palette: palette)
+                if !display.credit.isEmpty {
+                    creditLine(display.credit, artist: display.tappableArtist, palette: palette)
                         .padding(.top, 2)
                 }
-                if !lines.meta.isEmpty {
-                    Text(lines.meta)
+                if !display.meta.isEmpty {
+                    Text(display.meta)
                         .font(CollectionsType.labelSmall)
                         .tracking(0.7)
                         .foregroundStyle(palette.onBackgroundVariantColor)
@@ -438,11 +431,63 @@ struct AlbumPlaylistScreen: View {
         }
     }
 
+    /// Computes the header's subtitle line, metadata line, and optional tappable artist link.
+    ///
+    /// - Albums keep their artist credit tappable to open the artist page.
+    /// - Playlists NEVER link to the first track's artist (plain non-tappable text) and format
+    ///   their subtitle cleanly as `"{owner} {actualCount}首"` (avoiding YouTube's `"集"`).
+    private func headerDisplay(page: DetailPage, songs: [Song], playtime: String?) -> (credit: String, meta: String, tappableArtist: Song?) {
+        if page.type == .playlist {
+            let creator = Self.playlistCreator(
+                from: page.subtitle,
+                fallbackAccountName: (store.isPlaylistOwned(browseId) || browseId == "VLLM") ? model.accounts.account?.name : nil
+            )
+            let credit: String
+            if !songs.isEmpty {
+                let countText = LanguageBundle.isTraditionalChinese ? "\(songs.count)首" : L10n.trackCountPlural(songs.count)
+                credit = creator.isEmpty ? countText : "\(creator) \(countText)"
+            } else if !creator.isEmpty {
+                credit = creator
+            } else {
+                credit = ShelfLocalization.cardSubtitle(page.subtitle)
+            }
+            let meta = [L10n.playlist, playtime]
+                .compactMap { $0 }
+                .joined(separator: " • ")
+                .uppercased(with: LanguageBundle.locale)
+            return (credit, meta, nil)
+        }
+        let lines = DetailText.headerLines(subtitle: page.subtitle, type: page.type, trackCount: songs.count, playtime: playtime)
+        let credit = lines.credit.isEmpty ? (songs.first?.artist ?? "") : lines.credit
+        return (credit, lines.meta, songs.first)
+    }
+
+    private static func playlistCreator(from subtitle: String, fallbackAccountName: String?) -> String {
+        let ignoredKinds: Set<String> = DetailText.kindWords.union([
+            "播放清單", "自動播放清單", "auto playlist", "專輯", "單曲", "藝人", "歌手"
+        ])
+        let parts = subtitle
+            .components(separatedBy: CharacterSet(charactersIn: "•·,，"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let kept = parts.filter { part in
+            let lower = part.lowercased()
+            if ignoredKinds.contains(lower) { return false }
+            if ShelfLocalization.trackCountToken(part) != nil { return false }
+            if part.count == 4 && part.allSatisfy(\.isNumber) { return false }
+            return true
+        }
+        if !kept.isEmpty {
+            return kept.joined(separator: " ")
+        }
+        return fallbackAccountName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
     @ViewBuilder
     private func creditLine(_ credit: String, artist: Song?, palette: ArtworkPalette) -> some View {
         let text = Text(credit)
             .font(CollectionsType.title)
-            .foregroundStyle(palette.accentColor)
+            .foregroundStyle(artist != nil ? palette.accentColor : palette.onBackgroundVariantColor)
             .lineLimit(1)
         if let artist, let id = artist.artistId, !id.isEmpty {
             Button {
@@ -453,6 +498,7 @@ struct AlbumPlaylistScreen: View {
                 .accessibilityIdentifier("detail.credit")
         } else {
             text
+                .accessibilityIdentifier("detail.credit")
         }
     }
 
@@ -489,9 +535,28 @@ struct AlbumPlaylistScreen: View {
         .frame(maxWidth: .infinity)
     }
 
+    private struct StableTrackRow: Identifiable {
+        let id: String
+        let scrollId: String
+        let position: Int
+        let song: Song
+    }
+
+    private func stableRows(from queue: [Song]) -> [StableTrackRow] {
+        var counts: [String: Int] = [:]
+        counts.reserveCapacity(queue.count)
+        return queue.enumerated().map { position, song in
+            let scrollId = rowScrollId(for: song)
+            let occurrence = counts[scrollId, default: 0]
+            counts[scrollId] = occurrence + 1
+            let uniqueId = occurrence == 0 ? scrollId : "\(scrollId)#\(occurrence)"
+            return StableTrackRow(id: uniqueId, scrollId: scrollId, position: position, song: song)
+        }
+    }
+
     @ViewBuilder
     private func trackRows(page: DetailPage, palette: ArtworkPalette, queue: [Song], allSorted: [Song], numbers: [String: Int],
-                           downloadedTint: Color?, reservesScrollbarSpace: Bool = false) -> some View {
+                           downloadedTint: Color?) -> some View {
         switch page.songs {
         case .loading:
             ForEach(0..<8, id: \.self) { _ in SongRowSkeleton() }
@@ -501,13 +566,14 @@ struct AlbumPlaylistScreen: View {
             // Every row on an album carries the same sleeve, so an album numbers its rows instead.
             let numbered = page.type == .album
             let isFilteredSearch: Bool = searching && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let rowTrailingPadding: CGFloat = reservesScrollbarSpace ? PlaylistFastScrollbar.rowTrailingClearance : CollectionsMetrics.gutter
-            if queue.isEmpty && !all.isEmpty {
+            let rows = stableRows(from: queue)
+            if rows.isEmpty && !all.isEmpty {
                 MessageState(message: L10n.nothingMatches(query), textColor: palette.onBackgroundVariantColor)
             }
-            ForEach(queue.indices, id: \.self) { position in
-                let song = queue[position]
-                let rowId: String = rowScrollId(for: song)
+            ForEach(rows) { entry in
+                let position = entry.position
+                let song = entry.song
+                let rowId: String = entry.scrollId
                 let isHighlighted: Bool = highlightedRowId == rowId
                 CollectionsSongRow(
                     song: numbered ? song : song.withFallbackArtwork(page.thumbnailUrl),
@@ -516,8 +582,7 @@ struct AlbumPlaylistScreen: View {
                     subtitleColor: palette.onBackgroundVariantColor,
                     titleColor: palette.onBackgroundColor,
                     downloadedTint: downloadedTint,
-                    activeTint: palette.accentColor,
-                    trailingPadding: rowTrailingPadding
+                    activeTint: palette.accentColor
                 ) {
                     if isFilteredSearch {
                         let fullIndex: Int = fullPlaylistIndex(of: song, in: allSorted) ?? position
@@ -538,7 +603,7 @@ struct AlbumPlaylistScreen: View {
                 .prefetchingCovers(after: position, in: numbered ? [] : queue) {
                     [$0.withFallbackArtwork(page.thumbnailUrl).thumbnailUrl]
                 }
-                if position < queue.count - 1 { RowDivider(color: palette.dividerColor) }
+                if position < rows.count - 1 { RowDivider(color: palette.dividerColor) }
             }
         }
     }

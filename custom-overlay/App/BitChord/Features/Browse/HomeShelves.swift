@@ -47,11 +47,12 @@ struct HomeShelfRow: View {
         VStack(alignment: .leading, spacing: 0) {
             BrowseSectionHeader(title: shelf.title, subtitle: shelf.subtitle)
             ScrollView(.horizontal, showsIndicators: false) {
+                let entries = stableCardEntries(from: shelf.items)
                 LazyHStack(alignment: .top, spacing: BrowseMetrics.cardSpacing) {
-                    ForEach(Array(shelf.items.enumerated()), id: \.offset) { index, item in
-                        HomeShelfCard(item: item)
-                            .cardGestures(item: item, onOpen: onOpen, onMenu: onMenu)
-                            .prefetchingCovers(after: index, in: shelf.items, ahead: 6, pixels: ArtworkSize.card) { [$0.thumbnailUrl] }
+                    ForEach(entries) { entry in
+                        HomeShelfCard(item: entry.item)
+                            .cardGestures(item: entry.item, onOpen: onOpen, onMenu: onMenu)
+                            .prefetchingCovers(after: entry.index, in: shelf.items, ahead: 6, pixels: ArtworkSize.card) { [$0.thumbnailUrl] }
                     }
                 }
                 .padding(.horizontal, BrowseMetrics.gutter)
@@ -59,6 +60,23 @@ struct HomeShelfRow: View {
             .scrollClipDisabled()
         }
         .padding(.bottom, BrowseMetrics.shelfBottom)
+    }
+
+    private struct ShelfCardEntry: Identifiable {
+        let id: String
+        let index: Int
+        let item: ShelfItem
+    }
+
+    private func stableCardEntries(from items: [ShelfItem]) -> [ShelfCardEntry] {
+        var counts: [String: Int] = [:]
+        return items.enumerated().map { index, item in
+            let base = item.browseId ?? item.videoId ?? "\(item.title)|\(item.subtitle)"
+            let occurrence = counts[base, default: 0]
+            counts[base] = occurrence + 1
+            let uniqueId = occurrence == 0 ? base : "\(base)#\(occurrence)"
+            return ShelfCardEntry(id: uniqueId, index: index, item: item)
+        }
     }
 }
 
