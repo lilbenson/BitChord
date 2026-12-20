@@ -218,7 +218,7 @@ struct AlbumPlaylistScreen: View {
                     LazyVStack(spacing: 0) {
                         if searching {
                             DetailSearchField(query: $query, focused: $searchFocused, palette: palette, onClose: closeSearch)
-                                .padding(.top, 8)
+                                .padding(.top, isLandscape ? 8 : 12)
                                 .id("search")
                         }
                         if page.type == .album, let description = page.description, !description.isEmpty {
@@ -258,7 +258,7 @@ struct AlbumPlaylistScreen: View {
             .overlay(alignment: .top) {
                 // Soft persistent top scrim while the translucent navigation bar sits over portrait
                 // artwork so status bar time, battery, back and sort buttons remain legible.
-                if !isLandscape && !bar.scrolled {
+                if !isLandscape && !bar.scrolled && !searching {
                     LinearGradient(stops: [
                         .init(color: .black.opacity(0.38), location: 0),
                         .init(color: .black.opacity(0.16), location: 0.6),
@@ -293,16 +293,23 @@ struct AlbumPlaylistScreen: View {
                 }
             }
             .onChange(of: searching) { _, isSearching in
-                // Opening the search carries the page up to it, so the field lands under the bar
-                // with the tracks beneath it.
+                // Opening the search carries the page up to it, so the field lands cleanly under
+                // the top navigation bar with the tracks beneath it and no top-edge clipping.
                 guard isSearching else { return }
                 searchFocused = true
                 if isLandscape {
                     withAnimation(.easeInOut(duration: 0.25)) { reader.scrollTo("search", anchor: .top) }
                 } else {
                     let viewport = size.height + topInset
-                    let anchor = UnitPoint(x: 0.5, y: viewport > 0 ? min(0.5, (topInset + 14) / viewport) : 0)
-                    withAnimation(.easeInOut(duration: 0.3)) { reader.scrollTo("search", anchor: anchor) }
+                    let searchRowHeight: CGFloat = 68 // top padding (12) + field (46) + bottom padding (10)
+                    let desiredMinY = topInset + 10
+                    let travel = max(viewport - searchRowHeight, 1)
+                    let anchor = UnitPoint(x: 0.5, y: min(0.5, desiredMinY / travel))
+                    Task { @MainActor in
+                        await Task.yield()
+                        guard searching, !isLandscape else { return }
+                        withAnimation(.easeInOut(duration: 0.3)) { reader.scrollTo("search", anchor: anchor) }
+                    }
                 }
             }
             .onChange(of: pendingScrollRowId) { _, targetId in

@@ -20,6 +20,7 @@ struct HomeScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(AppSettings.self) private var settings
     @State private var feed = HomeFeedModel()
+    private var seasonalStore: SeasonalPlaylistStore { SeasonalPlaylistStore.shared }
 
     private var collectionsStore: CollectionsStore { CollectionsStore.shared(for: model) }
 
@@ -69,12 +70,14 @@ struct HomeScreen: View {
                 .tabScrollBottomClearance()
                 .refreshable {
                     async let feedRefresh: Void = feed.refresh(model.repository, listener: model.accounts.listenerKey, signedIn: model.accounts.isSignedIn)
+                    async let seasonalRefresh: Void = seasonalStore.loadIfNeeded(repository: model.repository, force: true)
                     if model.accounts.isSignedIn {
                         await collectionsStore.refreshLibrary()
                         await collectionsStore.loadPlaylists()
                         await collectionsStore.loadHistory(force: true)
                     }
                     await feedRefresh
+                    await seasonalRefresh
                     refreshPersonalization()
                 }
                 .onChange(of: model.router.scrollToTopTrigger[.home]) { _, _ in
@@ -104,6 +107,7 @@ struct HomeScreen: View {
             #endif
         }
         .task(id: model.accounts.listenerKey) {
+            Task { await seasonalStore.loadIfNeeded(repository: model.repository) }
             if model.accounts.isSignedIn {
                 collectionsStore.restoreCachedHomePlaylistsIfNeeded()
                 Task {
@@ -144,6 +148,12 @@ struct HomeScreen: View {
                 shelf.feedKey != libraryShelf?.feedKey && !HomeFeedModel.isDuplicateLibraryShelf(shelf.title)
             }
         let leadsWithRecents = filteredShelves.first?.title.caseInsensitiveCompare(Self.recentsTitle) == .orderedSame
+        let albumsShelfIndex = filteredShelves.firstIndex { HomeFeedModel.isAlbumsOrNewReleasesShelf($0.title) }
+        let seasonalInsertIndex: Int? = {
+            if let albumsShelfIndex { return albumsShelfIndex }
+            guard !filteredShelves.isEmpty else { return nil }
+            return min(filteredShelves.count - 1, leadsWithRecents ? 2 : 1)
+        }()
         return LazyVStack(alignment: .leading, spacing: 0) {
             if feed.recentlyPlayedLoading {
                 RecentsSkeleton(listLayout: settings.homeRecentsViewType == .list, width: width)
@@ -163,6 +173,15 @@ struct HomeScreen: View {
                 if index == 0, leadsWithRecents, let libraryShelf {
                     HomeShelfRow(shelf: libraryShelf, onOpen: openLibraryPlaylist, onMenu: openMenu)
                         .accessibilityIdentifier("home.libraryPlaylists")
+                }
+                if index == seasonalInsertIndex {
+                    SeasonalPlaylistShelfView(
+                        theme: seasonalStore.theme,
+                        items: seasonalStore.items,
+                        isLoading: seasonalStore.isLoading,
+                        onOpen: { item in openItem(item, shelfTitle: seasonalStore.theme.localizedTitle) },
+                        onMenu: openMenu
+                    )
                 }
             }
             if feed.loadingMore {

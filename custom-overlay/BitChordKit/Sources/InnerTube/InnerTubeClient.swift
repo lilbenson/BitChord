@@ -480,6 +480,7 @@ public actor InnerTubeClient {
     func postMusic(
         _ endpoint: String,
         query: [URLQueryItem] = [],
+        regionOverride: String? = nil,
         body extras: InnerTubeJSONObject = InnerTubeJSONObject()
     ) async throws -> InnerTubeJSON {
         if cookie != nil { await ensureSessionScope() }
@@ -508,6 +509,7 @@ public actor InnerTubeClient {
             request.httpBody = requestBody(
                 clientVersion: clientVersion,
                 language: language,
+                regionOverride: regionOverride,
                 // Only ever a value read back from a shell that said it was signed in (or a channel
                 // the listener picked): Google answers an `onBehalfOfUser` it cannot tie to the
                 // cookie with 401, so a guess here would take the whole app down.

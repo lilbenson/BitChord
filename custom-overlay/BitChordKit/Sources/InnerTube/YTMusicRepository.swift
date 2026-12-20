@@ -191,6 +191,16 @@ public final class YTMusicRepository: Sendable {
         }
     }
 
+    /// Live regional or global charts from YouTube Music's `FEmusic_charts` endpoint.
+    public func charts(countryCode: String? = nil) async throws -> InnerTubeParser.ChartPage {
+        try await call("charts:\(countryCode ?? "default")") {
+            let response = try await self.client.browseCharts(countryCode: countryCode)
+            return await Task.detached(priority: .userInitiated) {
+                InnerTubeParser.parseCharts(response)
+            }.value
+        }
+    }
+
     /// Clears cached localized browse/mood-genre responses when the app language changes so the
     /// next load fetches fresh titles in the new `hl`/`gl` locale.
     public func clearLocalizedCaches() async {

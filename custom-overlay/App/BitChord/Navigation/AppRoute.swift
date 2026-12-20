@@ -71,6 +71,10 @@ enum AppRoute: Hashable {
     case playlist(browseId: String, seed: BrowseItem?)
     case artist(browseId: String, seed: BrowseItem?)
     case moodGenre(MoodGenre)
+    /// Live Top Charts hub ("熱門排行榜") launched from Explore.
+    case charts
+    /// Ranked detail screen for one specific regional or global chart.
+    case chartDetail(ChartDescriptor)
     case history
     /// Offline backup: every song already whole on this device.
     case offlineBackup

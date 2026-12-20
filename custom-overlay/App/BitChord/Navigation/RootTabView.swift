@@ -28,10 +28,16 @@ struct RootTabView: View {
     /// and landscape transitions.
     @State private var mountedTabs: Set<AppTab> = []
     @State private var bottomChrome = BottomChromeState()
-    /// True while the software keyboard is up (any text field: the playlist's "search this list",
-    /// Explore's search, ...). The keyboard's height is part of the root's bottom safe-area inset, so
-    /// it must never be mistaken for the home-indicator inset that positions the floating chrome.
+    /// True while the software keyboard is up or animating down. Kept true until
+    /// `keyboardDidHideNotification` so intermediate dismissal frames never leak into `bottomSafeInset`.
     @State private var keyboardVisible = false
+    /// Tracks whether a keyboard session occurred since the portrait chrome last settled, so we can
+    /// cleanly clear any residual iOS keyboard-avoidance offset once dismissal finishes.
+    @State private var hadKeyboardSession = false
+    /// Incremented only after a keyboard session ends (or after leaving a tab with an open keyboard)
+    /// to force the portrait bottom chrome container to re-anchor cleanly at the physical bottom edge.
+    @State private var bottomChromeResetToken = 0
+    @State private var keyboardSettleTask: Task<Void, Never>?
 
     var body: some View {
         @Bindable var router = router
@@ -53,19 +59,42 @@ struct RootTabView: View {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     FloatingPortraitBottomChrome(selection: tabSelection, bottomSafeInset: bottomSafeInset)
+                        .ignoresSafeArea(.keyboard, edges: .bottom)
                 }
+                .id(bottomChromeResetToken)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .ignoresSafeArea([.container, .keyboard], edges: .bottom)
             }
         }
         // Root of everything that hosts the custom TabBar + MiniPlayer: the keyboard must never
         // push the bottom chrome up or leave it stranded mid-screen. The home-indicator (container)
-        // inset is untouched, so the chrome keeps its resting position.
+        // inset is read directly from the key UIWindow so keyboard height never pollutes it.
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        .onAppear {
+            syncBottomSafeInset()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardSettleTask?.cancel()
+            keyboardSettleTask = nil
             keyboardVisible = true
+            hadKeyboardSession = true
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            // Keep `keyboardVisible = true` while the hide animation is still running so intermediate
+            // safe-area readings during interactive or animated dismissal cannot shift the bottom bar.
+            hadKeyboardSession = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            keyboardSettleTask?.cancel()
+            keyboardSettleTask = nil
             keyboardVisible = false
+            syncBottomSafeInset()
+            if hadKeyboardSession {
+                hadKeyboardSession = false
+                if !isLandscape {
+                    bottomChromeResetToken &+= 1
+                }
+            }
         }
         .environment(bottomChrome)
         .sheet(item: $router.sheet) { sheet in
@@ -82,10 +111,16 @@ struct RootTabView: View {
             router.nowPlaying.travel = $0
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.safeAreaInsets.bottom }) { inset in
-            // Ignore readings taken with the keyboard up (or anything bigger than a real device
-            // inset, which tops out at 34 pt on iPhone): they would lift the bottom chrome by the
-            // keyboard's height and strand it there.
-            guard !keyboardVisible, inset <= 80 else { return }
+            // Prefer the hardware key UIWindow inset (which never includes the keyboard). Only fall
+            // back to geometry readings when the keyboard is fully hidden and within realistic
+            // Home Indicator bounds (<= 44 pt).
+            if let hardwareInset = Self.windowBottomSafeInset() {
+                if abs(hardwareInset - bottomSafeInset) > 0.5 {
+                    bottomSafeInset = hardwareInset
+                }
+                return
+            }
+            guard !keyboardVisible, inset <= 44 else { return }
             if abs(inset - bottomSafeInset) > 0.5 {
                 bottomSafeInset = inset
             }
@@ -94,17 +129,28 @@ struct RootTabView: View {
             if next != isLandscape {
                 isLandscape = next
                 bottomChrome.expand()
+                syncBottomSafeInset()
                 // Dismiss any stray keyboard on orientation change when not actively on Search (Explore tab).
                 if router.selectedTab != .explore {
                     dismissKeyboard()
                 }
             }
         }
-        .onChange(of: router.selectedTab) { _, tab in
+        .onChange(of: router.selectedTab) { oldTab, tab in
             mountedTabs.insert(tab)
             bottomChrome.expand()
-            if tab != .explore {
+            if oldTab != tab {
+                let hadKeyboard = keyboardVisible || hadKeyboardSession
                 dismissKeyboard()
+                syncBottomSafeInset()
+                if hadKeyboard {
+                    scheduleKeyboardSettle()
+                }
+            }
+        }
+        .onChange(of: router.nowPlaying.isPresented) { _, presented in
+            if !presented {
+                syncBottomSafeInset()
             }
         }
         .onChange(of: router.path(for: router.selectedTab).count) { _, _ in
@@ -203,6 +249,41 @@ struct RootTabView: View {
 
     private func dismissKeyboard() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private func syncBottomSafeInset() {
+        guard let inset = Self.windowBottomSafeInset() else { return }
+        if abs(inset - bottomSafeInset) > 0.5 {
+            bottomSafeInset = inset
+        }
+    }
+
+    /// Fallback re-anchor if a hidden tab resigned first responder during a tab switch and UIKit
+    /// skipped or coalesced `keyboardDidHideNotification`.
+    private func scheduleKeyboardSettle() {
+        keyboardSettleTask?.cancel()
+        keyboardSettleTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            keyboardVisible = false
+            syncBottomSafeInset()
+            if hadKeyboardSession {
+                hadKeyboardSession = false
+                if !isLandscape {
+                    bottomChromeResetToken &+= 1
+                }
+            }
+        }
+    }
+
+    /// Reads the physical Home Indicator bottom safe-area inset directly from the active key
+    /// `UIWindow`, which is strictly unaffected by software keyboard height.
+    private static func windowBottomSafeInset() -> CGFloat? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        let keyWindow = activeScene?.windows.first(where: \.isKeyWindow) ?? activeScene?.windows.first
+        guard let inset = keyWindow?.safeAreaInsets.bottom else { return nil }
+        return min(max(inset, 0), 44)
     }
 }
 
@@ -462,7 +543,8 @@ private struct FloatingPortraitBottomChrome: View {
     /// bottom ~13pt of the 34pt safe area on Face ID iPhones) instead of stacking on top of the
     /// full 34pt safe-area inset.
     private var bottomEdgePadding: CGFloat {
-        bottomSafeInset > 0 ? max(17, bottomSafeInset - 16) : 8
+        let clamped = min(max(bottomSafeInset, 0), 44)
+        return clamped > 0 ? max(17, clamped - 16) : 8
     }
 
     var body: some View {
@@ -504,7 +586,7 @@ private struct FloatingPortraitBottomChrome: View {
         }
         .background(alignment: .bottom) {
             BottomFadeScrim(height: collapsed ? 76 : (hasSong ? 136 : 86))
-                .ignoresSafeArea(edges: .bottom)
+                .ignoresSafeArea([.container, .keyboard], edges: .bottom)
         }
         .animation(BottomChromeState.spring, value: collapsed)
         .animation(.spring(response: 0.35, dampingFraction: 0.86), value: hasSong)
@@ -748,6 +830,10 @@ struct RouteDestination: View {
             ArtistScreen(browseId: browseId, seed: seed)
         case .moodGenre(let moodGenre):
             MoodGenreScreen(moodGenre: moodGenre)
+        case .charts:
+            ChartsScreen()
+        case .chartDetail(let chart):
+            ChartDetailScreen(chart: chart)
         case .history:
             HistoryScreen()
         case .offlineBackup:

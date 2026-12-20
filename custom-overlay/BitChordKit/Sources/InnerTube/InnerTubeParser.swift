@@ -253,6 +253,173 @@ public enum InnerTubeParser {
         }
     }
 
+    // MARK: - Charts (`FEmusic_charts`)
+
+    /// One playlist card discovered on YouTube Music's live `FEmusic_charts` page.
+    public struct ChartPlaylistEntry: Codable, Hashable, Sendable {
+        public var browseId: String
+        public var title: String
+        public var subtitle: String
+        public var thumbnailUrl: String?
+        public var sectionTitle: String
+
+        public init(
+            browseId: String,
+            title: String,
+            subtitle: String,
+            thumbnailUrl: String?,
+            sectionTitle: String
+        ) {
+            self.browseId = browseId
+            self.title = title
+            self.subtitle = subtitle
+            self.thumbnailUrl = thumbnailUrl
+            self.sectionTitle = sectionTitle
+        }
+    }
+
+    /// One ranked song row from a chart shelf or chart playlist.
+    public struct RankedChartTrack: Codable, Hashable, Sendable, Identifiable {
+        public var rank: Int
+        public var song: Song
+
+        public var id: String { "\(rank):\(song.videoId)" }
+
+        public init(rank: Int, song: Song) {
+            self.rank = rank
+            self.song = song
+        }
+    }
+
+    /// Parsed output of `FEmusic_charts` for a country or Global (`ZZ`).
+    public struct ChartPage: Codable, Hashable, Sendable {
+        public var playlists: [ChartPlaylistEntry]
+        public var topSongs: [RankedChartTrack]
+        public var topSongsBrowseId: String?
+        public var trendingSongs: [RankedChartTrack]
+        public var trendingBrowseId: String?
+
+        public init(
+            playlists: [ChartPlaylistEntry] = [],
+            topSongs: [RankedChartTrack] = [],
+            topSongsBrowseId: String? = nil,
+            trendingSongs: [RankedChartTrack] = [],
+            trendingBrowseId: String? = nil
+        ) {
+            self.playlists = playlists
+            self.topSongs = topSongs
+            self.topSongsBrowseId = topSongsBrowseId
+            self.trendingSongs = trendingSongs
+            self.trendingBrowseId = trendingBrowseId
+        }
+    }
+
+    /// Parses YouTube Music's `FEmusic_charts` response without filtering out chart playlists whose
+    /// titles mention "video" (YouTube delivers its regional Top 100 / Daily Top / Trending 20
+    /// chart playlists under the "Video charts / 影片排行榜" carousel).
+    public static func parseCharts(_ response: InnerTubeJSON) -> ChartPage {
+        var playlists: [ChartPlaylistEntry] = []
+        var seenPlaylistIds: Set<String> = []
+        var topSongs: [RankedChartTrack] = []
+        var topSongsBrowseId: String?
+        var trendingSongs: [RankedChartTrack] = []
+        var trendingBrowseId: String?
+
+        func isTrendingTitle(_ title: String) -> Bool {
+            let lower = title.lowercased()
+            return lower.contains("trending")
+                || lower.contains("viral")
+                || lower.contains("發燒")
+                || lower.contains("飆升")
+                || lower.contains("急上昇")
+        }
+
+        func extractRank(from renderer: InnerTubeJSON, fallback: Int) -> Int {
+            let raw = renderer.o("customIndexColumn")
+                .o("musicCustomIndexColumnRenderer")
+                .o("text")
+                .runs()
+                .trimmedText
+            let digits = raw.filter { $0.isASCII && $0.isNumber }
+            if let value = Int(digits), value > 0 { return value }
+            return fallback
+        }
+
+        for section in sectionListContents(response) {
+            if let carousel = section.o("musicCarouselShelfRenderer") {
+                let header = carousel.o("header").o("musicCarouselShelfBasicHeaderRenderer")
+                let sectionTitle = header.o("title").runs()
+                let moreBrowseId = header.o("moreContentButton").o("buttonRenderer").o("navigationEndpoint").o("browseEndpoint").s("browseId")
+                    ?? header.o("moreContentButton").o("musicMoreContentButtonRenderer").o("navigationEndpoint").o("browseEndpoint").s("browseId")
+                    ?? header.o("title").a("runs")?.lazy.compactMap { $0.o("navigationEndpoint").o("browseEndpoint").s("browseId") }.first
+                let trendingSection = isTrendingTitle(sectionTitle)
+                var songPosition = 0
+
+                for item in carousel.a("contents") ?? [] {
+                    if let twoRow = item.o("musicTwoRowItemRenderer") {
+                        let cardTitle = twoRow.o("title").runs()
+                        let browseId = twoRow.o("navigationEndpoint").o("browseEndpoint").s("browseId")
+                        if !cardTitle.isBlankText, let browseId, !browseId.isEmpty,
+                           browseId.hasPrefix("VL") || browseId.hasPrefix("PL") || browseId.hasPrefix("OLAK"),
+                           seenPlaylistIds.insert(browseId).inserted {
+                            let subtitle = twoRow.o("subtitle").runs()
+                            let thumb = twoRow.o("thumbnailRenderer").o("musicThumbnailRenderer").o("thumbnail").a("thumbnails").bestThumbnail()
+                            playlists.append(ChartPlaylistEntry(
+                                browseId: browseId,
+                                title: cardTitle,
+                                subtitle: subtitle,
+                                thumbnailUrl: thumb,
+                                sectionTitle: sectionTitle
+                            ))
+                        }
+                    } else if let row = item.o("musicResponsiveListItemRenderer"),
+                              let song = parseResponsiveListItem(row) {
+                        songPosition += 1
+                        let rank = extractRank(from: row, fallback: songPosition)
+                        let ranked = RankedChartTrack(rank: rank, song: song)
+                        if trendingSection {
+                            trendingSongs.append(ranked)
+                        } else {
+                            topSongs.append(ranked)
+                        }
+                    }
+                }
+
+                if let moreBrowseId, !moreBrowseId.isEmpty {
+                    if trendingSection && trendingBrowseId == nil {
+                        trendingBrowseId = moreBrowseId
+                    } else if !trendingSection && topSongsBrowseId == nil && !topSongs.isEmpty {
+                        topSongsBrowseId = moreBrowseId
+                    }
+                }
+            } else if let shelf = section.o("musicShelfRenderer") {
+                let sectionTitle = shelf.o("title").runs()
+                let trendingSection = isTrendingTitle(sectionTitle)
+                var songPosition = 0
+                for item in shelf.a("contents") ?? [] {
+                    guard let row = item.o("musicResponsiveListItemRenderer"),
+                          let song = parseResponsiveListItem(row) else { continue }
+                    songPosition += 1
+                    let rank = extractRank(from: row, fallback: songPosition)
+                    let ranked = RankedChartTrack(rank: rank, song: song)
+                    if trendingSection {
+                        trendingSongs.append(ranked)
+                    } else {
+                        topSongs.append(ranked)
+                    }
+                }
+            }
+        }
+
+        return ChartPage(
+            playlists: playlists,
+            topSongs: topSongs,
+            topSongsBrowseId: topSongsBrowseId,
+            trendingSongs: trendingSongs,
+            trendingBrowseId: trendingBrowseId
+        )
+    }
+
     /// More Home shelves off a continuation response.
     ///
     /// Unlike the first page, a continuation envelope doesn't repeat the tabs/section-list wrapper

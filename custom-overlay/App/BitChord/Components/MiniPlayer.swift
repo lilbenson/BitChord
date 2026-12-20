@@ -154,6 +154,7 @@ struct MiniPlayer: View {
             cancelDrag(cancelled)
         }
         .onChange(of: tab) { _, _ in
+            if !dragging && lift != 0 { lift = 0 }
             if lastArtRect != .zero { reportArt(lastArtRect) }
         }
         .offset(y: -lift)

@@ -13,6 +13,19 @@ extension InnerTubeClient {
         return try await postMusic("browse", body: body)
     }
 
+    /// Live YouTube Music Charts (`FEmusic_charts`), optionally scoped to a country code
+    /// (`TW`, `ZZ` for Global, `JP`, `KR`, `US`, …) via `formData.selectedValues`.
+    public func browseCharts(countryCode: String? = nil) async throws -> InnerTubeJSON {
+        var body = InnerTubeJSONObject(["browseId": .string("FEmusic_charts")])
+        if let countryCode, !countryCode.isEmpty {
+            body["formData"] = .object(InnerTubeJSONObject([
+                "selectedValues": .array([.string(countryCode)]),
+            ]))
+        }
+        let gl = (countryCode == nil || countryCode == "ZZ") ? nil : countryCode
+        return try await postMusic("browse", regionOverride: gl, body: body)
+    }
+
     /// The next page of a paged browse response — playlists and library feeds come back roughly 100
     /// rows at a time. The web client passes the token in the body and the older query-string form
     /// is still honoured; both are sent so either is enough.

@@ -24,6 +24,9 @@ struct ExploreCategoryGrid: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     Color.clear.frame(height: 0).id("explore.top")
+                    ExploreChartsEntryCard {
+                        model.router.open(.charts)
+                    }
                     // One container per state (see HomeScreen: rows of different branches sharing ids
                     // in one lazy stack keep drawing the old branch).
                     switch state {

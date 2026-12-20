@@ -391,7 +391,7 @@ final class HomeFeedModel {
         return ShelfLocalization.title(trimmed).caseInsensitiveCompare(L10n.shelfFromYourLibrary) == .orderedSame
     }
 
-    private nonisolated static func isAlbumsOrNewReleasesShelf(_ title: String) -> Bool {
+    nonisolated static func isAlbumsOrNewReleasesShelf(_ title: String) -> Bool {
         let lower = title.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
             .replacingOccurrences(of: " and ", with: " & ")
