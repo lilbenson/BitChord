@@ -40,7 +40,9 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.47+ (即將打包)**
+- **v1.3.48+ (即將打包)**
+  - **歌詞翻譯三層架構升級（網易雲人工翻譯優先＋標題清理＋簡轉繁＋上下文機翻備援）**：依序走本地快取 v5 → 網易雲 `tlyric` 人工翻譯（自動濾除 Live/Tour/feat./Remix/Remastered 後綴、2.2 秒超時、中位數時間偏移＋原文對齊、`Hans-Hant` 簡轉繁）→ 整首帶前後文機翻備援（換行／編號／標記多層回退），全程背景執行緒並寫入來源 debug log。
+- **v1.3.47 (Build 67, `a8a2e5e` / `a1b9827` → `1452cd3`)**
   - **歌單滾輪 Spotify 兩段式互動風格＋還原歌曲列 16pt 右邊距**：歌曲列恢復標準 16pt 右邊距；滾輪改為緊貼右緣 2.5pt 之 3pt 極細霧白線（靜止 1.3 秒自動淡出），局部 26pt×(滑塊+24pt) 熱區搭配自訂 `PlaylistScrubGestureRecognizer` 讓短按穿透給「•••」，按住／垂直拖曳平滑放大成 7.5pt 霧灰白膠囊＋輕量 Haptic、純 UIKit 零 SwiftUI 重繪。
   - **歌單圓形白底主播放大按鈕狀態同步（直橫一致）**：透過獨立隔離 `PlaylistPlayPauseButton` 偵測是否正在播目前歌單，同步顯示 `pause.fill`/`play.fill`，點擊原地暫停／續播不重頭。
   - **大歌單滑動零卡頓（切歌／開播／音質升級完全不掉幀）**：建立 `TrackPlaybackRegistry`＋`Equatable` 歌曲列＋`hasCurrentSong` 狀態隔離＋`stableRowsMemo`，並將 `NowPlayingArtworkLoader` 鎖屏封面解碼、`WidgetSnapshotObserver` JPEG／IO／WidgetKit、`ReplayObserver` 寫盤與 `prefetchingCovers` 全數移出主執行緒。

@@ -3,17 +3,17 @@ import BitChordCore
 import Foundation
 import os
 
-/// Lightweight, on-demand lyric translation and romanization (Android: `LyricsTranslation.kt`).
-///
-/// Translates the currently loaded lyric lines directly (never relying on song-title database
-/// lookup), defaulting to Traditional Chinese (`zh-TW`) with memory + disk caching under Caches.
+/// Three-tier on-demand lyric translation and romanization engine:
+/// 1. **Cache** (memory LRU + compressed disk under `Caches/lyrics_translation_v5`, keyed by
+///    `trackId + target + lines SHA-256`).
+/// 2. **NetEase Cloud Music human translation (`tlyric`)** with aggressive title cleanup
+///    (Live/Tour/Remix/feat./Remastered stripping), strict ~2.2 s timeout budget, offset-compensated
+///    timestamp + normalized-text alignment, and Simplified-to-Traditional Chinese (`Hans-Hant`).
+/// 3. **Whole-song context-aware machine translation fallback** (full song joined with newlines /
+///    numbered lines so cross-line grammar stays natural, with marker & bisection fallbacks).
 ///
 /// **Timing survives translation.** Every translated line keeps its `timeMs`,
 /// `sungUntilMs`, duet side, background placement, instrumental gaps and list position.
-/// Source-language word boundaries cannot describe a translated sentence, so a word-synced
-/// line gets one word spanning the original vocal and a `timingSource` pointing at the
-/// original: `revealedChars` then projects the original's non-uniform character progress
-/// onto the new text, so the sweep follows the source's holds, pauses and pace changes.
 public final class LyricsTranslator: Sendable {
     public enum TranslationResult: Hashable, Sendable {
         case translated(lines: [LyricLine], sourceLanguage: String, fromCache: Bool)
@@ -35,88 +35,168 @@ public final class LyricsTranslator: Sendable {
 
     static let endpoint = URL(string: "https://translate.googleapis.com/translate_a/single")!
     static let inputToolsEndpoint = URL(string: "https://inputtools.google.com/request")!
-    /// Version 4 replaces the PUA separator (which Google's `zh -> zh-Hant` transducer corrupted
-    /// from `\u{E001}` into `\u{E000}`) with an ASCII numeric tag delimiter and resilient fallback.
-    static let cacheVersion = 4
+    /// Version 5 invalidates v4 pure-machine cache entries so tracks upgrade to NetEase human
+    /// translations (`tlyric`) and context-aware whole-song machine fallbacks.
+    static let cacheVersion = 5
     static let maxCacheBytes = 2 * 1024 * 1024
-    static let maxBatchChars = 1_800
-    static let maxBatchLines = 25
+    /// Generous batch ceiling so a typical whole song goes in a single context-preserving request.
+    static let maxBatchChars = 3_200
+    static let maxBatchLines = 60
     static let maxParallelRequests = 2
     /// Requests have a 12-second call deadline.
     static let deadline: TimeInterval = 12
     private static let browserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
     private static let legacyAgent = "BitChord/1.5.2"
 
-    /// Tolerant split pattern for `[[[0001]]]` numeric slot delimiters (handles optional whitespace
-    /// or full-width brackets if an upstream model normalizes punctuation).
+    /// Tolerant split pattern for `[[[0001]]]` numeric slot delimiters.
     private static let markerRegex = LyricsRegex(
         #"(?:\r?\n)?\s*[\[【]{2,3}\s*[0-9０-９]+\s*[\]】]{2,3}\s*(?:\r?\n)?"#,
         fallback: #"\[\[\[[0-9]+\]\]\]"#
     )
-    /// Also strips any stray leading/trailing marker fragments if a line came back with one.
     private static let strayMarkerRegex = LyricsRegex(
         #"[\[【]{2,3}\s*[0-9０-９]+\s*[\]】]{2,3}"#,
         fallback: #"\[\[\[[0-9]+\]\]\]"#
     )
+    /// Matches `[1] ...` / `【01】 ...` prefixes used by numbered-line context fallback.
+    private static let numberedLinePrefix = LyricsRegex(
+        #"^\s*[\[【]\s*0*([0-9０-９]+)\s*[\]】]\s*(.*)$"#,
+        fallback: #"^\s*\[0*([0-9]+)\]\s*(.*)$"#
+    )
 
     private let http: LyricsHTTP
+    private let netease: NetEaseTranslationFetcher
     private let memory = LyricsTranslationMemory(capacity: 24)
     private let disk: LyricsTranslationDiskCache?
 
     /// - Parameters:
     ///   - session: used for every request.
-    ///   - cacheDirectory: where translations are persisted; `Caches/lyrics_translation_v4`
+    ///   - cacheDirectory: where translations are persisted; `Caches/lyrics_translation_v5`
     ///     by default. Pass nil to keep the cache in memory only.
     public init(session: URLSession = BitChordHTTP.session, cacheDirectory: URL? = LyricsTranslator.defaultCacheDirectory) {
-        http = LyricsHTTP(session: session)
+        let client = LyricsHTTP(session: session)
+        http = client
+        netease = NetEaseTranslationFetcher(http: client)
         disk = cacheDirectory.map(LyricsTranslationDiskCache.init(directory:))
     }
 
     public static var defaultCacheDirectory: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("lyrics_translation_v4", isDirectory: true)
+            .appendingPathComponent("lyrics_translation_v5", isDirectory: true)
     }
 
-    // MARK: Translation
+    // MARK: Translation (3-Tier Pipeline)
 
-    /// `lines` translated into `targetLanguage` (a Google code such as `zh-TW`, `en`).
-    ///
-    /// The tag is sent as given rather than reduced to a base language: `zh-CN` and `zh-TW` are
-    /// the same language in two scripts, and canonicalising either to `"zh"` hands back
-    /// Simplified whichever was asked for.
+    /// Backwards-compatible entry point (without track metadata).
     public func translate(trackId: String, lines: [LyricLine], targetLanguage: String) async -> TranslationResult {
-        let target = Self.normalizedTarget(targetLanguage)
-        if target.kIsBlank || lines.isEmpty { return .unavailable }
-        let slots = Self.flatten(lines)
-        if slots.isEmpty { return .unavailable }
+        await translateWithSource(trackId: trackId, lines: lines, targetLanguage: targetLanguage, metadata: nil).result
+    }
 
-        // Skip redundant network requests when the lyrics are already predominantly Chinese
-        // and the target is Traditional Chinese (avoids duplicate Chinese-under-Chinese lines).
-        if Self.isTraditionalChineseTarget(target), Self.isPredominantlyChinese(slots) {
-            return .sameLanguage("zh-TW")
+    /// Runs the full 3-tier translation pipeline completely off the Main Thread:
+    /// 1. Local memory + disk cache (keyed by `trackId + target + lyrics SHA-256`).
+    /// 2. NetEase `tlyric` human translation (cleaned title + primary artist, ~2.2 s budget,
+    ///    offset-compensated timestamp + text alignment, `Hans-Hant`).
+    /// 3. Whole-song context-aware machine translation fallback (newline / numbered-line / marker).
+    public func translateWithSource(
+        trackId: String,
+        lines: [LyricLine],
+        targetLanguage: String,
+        metadata: LyricsTranslationTrackMetadata? = nil
+    ) async -> (result: TranslationResult, source: LyricsTranslationSource?) {
+        let target = Self.normalizedTarget(targetLanguage)
+        if target.kIsBlank || lines.isEmpty { return (.unavailable, nil) }
+        let slots = Self.flatten(lines)
+        if slots.isEmpty { return (.unavailable, nil) }
+
+        // Pre-check: skip redundant network requests when the lyrics are already predominantly Chinese.
+        let wantsTraditionalChinese = Self.isTraditionalChineseTarget(target)
+        if wantsTraditionalChinese, Self.isPredominantlyChinese(slots) {
+            Self.logSource("略過（原文已是中文）", trackId: trackId, detail: "lines=\(slots.count)")
+            return (.sameLanguage("zh-TW"), nil)
         }
 
+        // Tier 1: Memory + disk cache hit.
         let key = Self.cacheKey(trackId: trackId, target: target, slots: slots)
         if let cached = await cached(key), cached.version == Self.cacheVersion, cached.texts.count == slots.count {
-            if Self.sameLanguage(cached.sourceLanguage, target) { return .sameLanguage(cached.sourceLanguage) }
-            let normalized = Self.isTraditionalChineseTarget(target)
+            if Self.sameLanguage(cached.sourceLanguage, target) {
+                Self.logSource("快取（同語系）", trackId: trackId, detail: "src=\(cached.sourceLanguage)")
+                return (.sameLanguage(cached.sourceLanguage), .cache)
+            }
+            let normalized = wantsTraditionalChinese
                 ? cached.texts.map(Self.toTraditionalChinese)
                 : cached.texts
-            return .translated(lines: Self.rebuild(lines, slots: slots, translated: normalized), sourceLanguage: cached.sourceLanguage, fromCache: true)
+            let originLabel = cached.origin?.logLabel ?? "未知"
+            Self.logSource("快取", trackId: trackId, detail: "origin=\(originLabel), lines=\(slots.count)")
+            return (
+                .translated(lines: Self.rebuild(lines, slots: slots, translated: normalized), sourceLanguage: cached.sourceLanguage, fromCache: true),
+                .cache
+            )
         }
 
+        // Tier 2: NetEase Cloud Music human translation (`tlyric`) with ~2.2 s deadline.
+        if wantsTraditionalChinese, let metadata, !metadata.title.kIsBlank {
+            if let human = await netease.fetch(metadata: metadata, lines: lines, slots: slots) {
+                var finalTexts = Array(repeating: "", count: slots.count)
+                var missingIndices: [Int] = []
+                for (index, slot) in slots.enumerated() {
+                    if let matched = human.slotTranslations[index], !matched.kIsBlank {
+                        finalTexts[index] = matched
+                    } else if slot.sectionHeader || !Self.hasLetters(slot.text) {
+                        finalTexts[index] = slot.text
+                    } else {
+                        finalTexts[index] = slot.text
+                        missingIndices.append(index)
+                    }
+                }
+                // Fill a small handful of extra Live / ad-lib lines with context fallback so the
+                // song has zero awkward untranslated gaps while keeping NetEase human quality.
+                if !missingIndices.isEmpty, missingIndices.count <= 20 {
+                    let missingSlots = missingIndices.map { slots[$0] }
+                    let missingBatch = Batch(slots: missingSlots, payload: Self.payload(missingSlots))
+                    if let filled = try? await translateBatchResilient(missingBatch, target: target),
+                       filled.translations.count == missingIndices.count {
+                        for (offset, slotIndex) in missingIndices.enumerated() {
+                            let piece = Self.toTraditionalChinese(filled.translations[offset])
+                            if !piece.kIsBlank {
+                                finalTexts[slotIndex] = piece
+                            }
+                        }
+                    }
+                }
+
+                let entry = CachedTranslation(
+                    version: Self.cacheVersion,
+                    sourceLanguage: "auto",
+                    targetLanguage: target,
+                    texts: finalTexts,
+                    origin: .neteaseHuman
+                )
+                await store(entry, key: key)
+                Self.logSource(
+                    LyricsTranslationSource.neteaseHuman.logLabel,
+                    trackId: trackId,
+                    detail: "neteaseId=\(human.songId), matched=\(human.matchedCount)/\(human.totalCount), filled=\(missingIndices.count)"
+                )
+                return (
+                    .translated(lines: Self.rebuild(lines, slots: slots, translated: finalTexts), sourceLanguage: "auto", fromCache: false),
+                    .neteaseHuman
+                )
+            }
+            Self.logSource("網易雲未命中或逾時，退回機翻備援", trackId: trackId, detail: "title=\(LyricsTranslationTitleCleaner.cleanTitle(metadata.title))")
+        }
+
+        // Tier 3: Whole-song context-aware machine translation fallback.
         let batches = Self.batches(slots)
         guard let answers = await answers(for: batches, { try await self.translateBatchResilient($0, target: target) }) else {
-            return .unavailable
+            Self.logSource("機翻備援失敗", trackId: trackId, detail: "batches=\(batches.count)")
+            return (.unavailable, nil)
         }
         let source = Self.dominantLanguage(answers)
-        if source.kIsBlank { return .unavailable }
+        if source.kIsBlank { return (.unavailable, nil) }
 
         var translated = answers.flatMap(\.translations)
-        if translated.count != slots.count { return .unavailable }
+        if translated.count != slots.count { return (.unavailable, nil) }
 
-        // Google's auto-detection understands many Latin-script Hindi/Urdu/Punjabi lyrics,
-        // but its NMT occasionally returns whole phrases unchanged ("tera hone laga hoon").
+        // Latin-script Hindi/Urdu/Punjabi retry via Input Tools.
         if !Self.sameLanguage(source, target),
            Self.predominantlyLatin(slots),
            Self.unchangedWeight(slots, translated) * 3 >= slots.reduce(0, { $0 + $1.text.kLength }),
@@ -126,20 +206,39 @@ public final class LyricsTranslator: Sendable {
             translated = retried
         }
 
-        if Self.isTraditionalChineseTarget(target) {
+        if wantsTraditionalChinese {
             translated = translated.map(Self.toTraditionalChinese)
         }
 
-        let entry = CachedTranslation(version: Self.cacheVersion, sourceLanguage: source, targetLanguage: target, texts: translated)
+        let entry = CachedTranslation(
+            version: Self.cacheVersion,
+            sourceLanguage: source,
+            targetLanguage: target,
+            texts: translated,
+            origin: .machineFallback
+        )
         await store(entry, key: key)
-        if Self.sameLanguage(source, target) { return .sameLanguage(source) }
-        return .translated(lines: Self.rebuild(lines, slots: slots, translated: translated), sourceLanguage: source, fromCache: false)
+        if Self.sameLanguage(source, target) { return (.sameLanguage(source), nil) }
+        Self.logSource(
+            LyricsTranslationSource.machineFallback.logLabel,
+            trackId: trackId,
+            detail: "src=\(source), lines=\(slots.count), batches=\(batches.count)"
+        )
+        return (
+            .translated(lines: Self.rebuild(lines, slots: slots, translated: translated), sourceLanguage: source, fromCache: false),
+            .machineFallback
+        )
+    }
+
+    private static func logSource(_ sourceLabel: String, trackId: String, detail: String) {
+        let id = trackId.isEmpty ? "-" : trackId
+        let msg = "source=\(sourceLabel) track=\(id) \(detail)"
+        lyricsLog.info("[LyricsTranslation] \(msg, privacy: .public)")
+        DebugLog.i("LyricsTranslation", msg)
     }
 
     // MARK: Romanization
 
-    /// `lines` in Latin script ("Shizuka na minato ni…"), with the same timing guarantees as
-    /// `translate`.
     public func romanize(trackId: String, lines: [LyricLine], targetLanguage: String) async -> RomanizationResult {
         if lines.isEmpty { return .unavailable }
         let slots = Self.flatten(lines)
@@ -162,25 +261,28 @@ public final class LyricsTranslator: Sendable {
             return .unavailable
         }
 
-        await store(CachedTranslation(version: Self.cacheVersion, sourceLanguage: source, targetLanguage: "Latn", texts: romanized), key: key)
+        await store(
+            CachedTranslation(version: Self.cacheVersion, sourceLanguage: source, targetLanguage: "Latn", texts: romanized, origin: .machineFallback),
+            key: key
+        )
         return .romanized(lines: Self.rebuild(lines, slots: slots, translated: romanized), sourceLanguage: source, fromCache: false)
     }
 
     // MARK: Slots and batches
 
-    struct TextSlot: Hashable {
+    struct TextSlot: Hashable, Sendable {
         let lineIndex: Int
         let background: Bool
         let text: String
         let sectionHeader: Bool
     }
 
-    struct Batch: Hashable {
+    struct Batch: Hashable, Sendable {
         let slots: [TextSlot]
         let payload: String
     }
 
-    struct BatchAnswer: Hashable {
+    struct BatchAnswer: Hashable, Sendable {
         let translations: [String]
         let sourceLanguage: String
         let sourceWeight: Int
@@ -203,8 +305,8 @@ public final class LyricsTranslator: Sendable {
         return slots
     }
 
-    /// Slots batched up to `maxBatchChars` and `maxBatchLines`, separated by ASCII numeric
-    /// markers (`[[[0001]]]`) that survive Google's `zh -> zh-Hant` conversion intact.
+    /// Slots batched up to `maxBatchChars` and `maxBatchLines` so a whole song can be translated
+    /// in one context-preserving pass.
     static func batches(_ slots: [TextSlot]) -> [Batch] {
         var result = [Batch]()
         var current = [TextSlot]()
@@ -240,6 +342,12 @@ public final class LyricsTranslator: Sendable {
         slots.map { singleLine($0.text) }.joined(separator: "\n")
     }
 
+    private static func numberedPayload(_ slots: [TextSlot]) -> String {
+        slots.enumerated().map { index, slot in
+            "[\(index + 1)] " + singleLine(slot.text)
+        }.joined(separator: "\n")
+    }
+
     private static func singleLine(_ text: String) -> String {
         text.replacingOccurrences(of: "\r\n", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
@@ -253,7 +361,6 @@ public final class LyricsTranslator: Sendable {
         return "[[[" + padded + "]]]"
     }
 
-    /// Batches answered at most `maxParallelRequests` at a time. Nil if any batch failed.
     private func answers(for batches: [Batch], _ request: @escaping @Sendable (Batch) async throws -> BatchAnswer?) async -> [BatchAnswer]? {
         var all = [BatchAnswer]()
         var start = 0
@@ -277,7 +384,6 @@ public final class LyricsTranslator: Sendable {
         return all
     }
 
-    /// The source language by weight of text, grouping on the canonical language.
     private static func dominantLanguage(_ answers: [BatchAnswer]) -> String {
         var order = [String]()
         var weights = [String: Int]()
@@ -289,30 +395,32 @@ public final class LyricsTranslator: Sendable {
         return order.kMaxBy { weights[$0] ?? 0 } ?? ""
     }
 
-    // MARK: Resilient requests
+    // MARK: Context-Aware Resilient Machine Translation Requests
 
-    /// Translates a batch with multi-tier fallback:
-    /// 1. `client=gtx` with `[[[index]]]` numeric markers.
-    /// 2. `client=dict-chrome-ex` with `[[[index]]]` numeric markers.
-    /// 3. `client=gtx` with plain newline separation.
-    /// 4. Recursive half-split if a single batch still fails line-count alignment.
+    /// Translates a batch preserving full cross-line context:
+    /// 1. Pure newline-joined whole-song context (`client=gtx`) — best natural grammar across lines.
+    /// 2. Numbered-line context (`[1] ...`, `client=gtx`) mapped back by explicit line numbers.
+    /// 3. Inline marker (`[[[0001]]]`, `client=gtx` then `client=dict-chrome-ex`).
+    /// 4. Recursive half-split if a batch still fails line-count alignment.
     private func translateBatchResilient(
         _ batch: Batch,
         target: String,
         sourceLanguage: String = "auto",
         depth: Int = 0
     ) async throws -> BatchAnswer? {
-        if let gtx = try? await requestBatch(batch, target: target, sourceLanguage: sourceLanguage, client: "gtx") {
-            return gtx
-        }
-        if let chrome = try? await requestBatch(batch, target: target, sourceLanguage: sourceLanguage, client: "dict-chrome-ex") {
-            return chrome
+        if let contextual = try? await requestBatchByNewline(batch, target: target, sourceLanguage: sourceLanguage) {
+            return contextual
         }
         if batch.slots.count > 1,
-           let byNewline = try? await requestBatchByNewline(batch, target: target, sourceLanguage: sourceLanguage) {
-            return byNewline
+           let numbered = try? await requestBatchByLineNumbers(batch, target: target, sourceLanguage: sourceLanguage) {
+            return numbered
         }
-        // Last resort: bisect the batch so one unusual line cannot drop the whole song.
+        if let gtxMarker = try? await requestBatch(batch, target: target, sourceLanguage: sourceLanguage, client: "gtx") {
+            return gtxMarker
+        }
+        if let chromeMarker = try? await requestBatch(batch, target: target, sourceLanguage: sourceLanguage, client: "dict-chrome-ex") {
+            return chromeMarker
+        }
         if batch.slots.count >= 4, depth < 3 {
             let mid = batch.slots.count / 2
             let leftSlots = Array(batch.slots[..<mid])
@@ -348,6 +456,8 @@ public final class LyricsTranslator: Sendable {
         return Self.parseTranslation(body, batch: batch)
     }
 
+    /// Sends the whole batch separated solely by `\n` so the NMT model sees full surrounding verse
+    /// context without paragraph breaks disrupting sentence word order.
     private func requestBatchByNewline(
         _ batch: Batch,
         target: String,
@@ -372,12 +482,75 @@ public final class LyricsTranslator: Sendable {
             .replacingOccurrences(of: "\r", with: "\n")
             .components(separatedBy: "\n")
             .map(\.kTrimmed)
-        let nonEmpty = lines.count == batch.slots.count ? lines : lines.filter { !$0.isEmpty }
-        guard nonEmpty.count == batch.slots.count else { return nil }
-        let cleaned = zip(batch.slots, nonEmpty).map { slot, text in
+        let aligned = lines.count == batch.slots.count ? lines : lines.filter { !$0.isEmpty }
+        guard aligned.count == batch.slots.count else { return nil }
+        let cleaned = zip(batch.slots, aligned).map { slot, text in
             text.kIsBlank ? slot.text : text
         }
         return BatchAnswer(translations: cleaned, sourceLanguage: source.kIfBlank("und"), sourceWeight: joined.kLength)
+    }
+
+    /// Sends `[1] line1\n[2] line2...` preserving verse context and reconstructing exact slots by
+    /// parsed line numbers even if an extra blank line appears.
+    private func requestBatchByLineNumbers(
+        _ batch: Batch,
+        target: String,
+        sourceLanguage: String = "auto"
+    ) async throws -> BatchAnswer? {
+        let joined = Self.numberedPayload(batch.slots)
+        let body = try await http.postForm(
+            Self.endpoint,
+            form: [("client", "gtx"), ("sl", sourceLanguage), ("tl", target), ("dt", "t"), ("q", joined)],
+            headers: ["User-Agent": Self.browserAgent, "Accept": "application/json"],
+            deadline: Self.deadline
+        )
+        guard let root = LyricsJSON.parse(body)?.array, let segments = root.first?.array else { return nil }
+        var translated = ""
+        for segment in segments {
+            guard let parts = segment.array else { return nil }
+            translated += parts.first?.content ?? ""
+        }
+        let source = root.kGet(2)?.content ?? ""
+        let rawLines = translated
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+            .map(\.kTrimmed)
+            .filter { !$0.isEmpty }
+
+        var byIndex: [Int: String] = [:]
+        byIndex.reserveCapacity(batch.slots.count)
+        for raw in rawLines {
+            guard let match = Self.numberedLinePrefix.firstMatch(in: raw),
+                  let oneBased = Self.parseAsciiOrFullwidthInt(match.groupValues[1]),
+                  oneBased >= 1, oneBased <= batch.slots.count else { continue }
+            let idx = oneBased - 1
+            let text = match.groupValues[2].kTrimmed
+            if !text.isEmpty {
+                byIndex[idx] = text
+            }
+        }
+        guard byIndex.count == batch.slots.count else { return nil }
+        let ordered = (0..<batch.slots.count).map { idx in
+            let text = byIndex[idx] ?? ""
+            return text.kIsBlank ? batch.slots[idx].text : text
+        }
+        return BatchAnswer(translations: ordered, sourceLanguage: source.kIfBlank("und"), sourceWeight: joined.kLength)
+    }
+
+    private static func parseAsciiOrFullwidthInt(_ raw: String) -> Int? {
+        var ascii = ""
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if (0x30...0x39).contains(v) {
+                ascii.unicodeScalars.append(scalar)
+            } else if (0xFF10...0xFF19).contains(v), let mapped = UnicodeScalar(v - 0xFF10 + 0x30) {
+                ascii.unicodeScalars.append(mapped)
+            } else {
+                return nil
+            }
+        }
+        return Int(ascii)
     }
 
     static func parseTranslation(_ body: String, batch: Batch) -> BatchAnswer? {
@@ -397,7 +570,6 @@ public final class LyricsTranslator: Sendable {
             strayMarkerRegex.replacing(in: $0, with: "").kTrimmed
         }
         guard parts.count == batch.slots.count else { return nil }
-        // Preserve original slot text for any blank/symbolic line instead of dropping the whole song.
         let cleaned = zip(batch.slots, parts).map { slot, text in
             text.kIsBlank ? slot.text : text
         }
@@ -465,6 +637,7 @@ public final class LyricsTranslator: Sendable {
     private static let latinLetter = LyricsRegex(#"[\p{L}&&\p{Script=Latin}]"#, fallback: "[A-Za-z]")
     private static let otherLetter = LyricsRegex(#"[\p{L}&&[^\p{Script=Latin}]]"#, fallback: "[^A-Za-z0-9\\s\\p{P}]")
     private static let whitespaceCollapse = LyricsRegex(#"[ \t\n\x0B\f\r]+"#, fallback: "\\s+")
+    private static let hansToHant = StringTransform(rawValue: "Hans-Hant")
 
     static func normalizedTarget(_ tag: String) -> String {
         let trimmed = tag.kTrimmed
@@ -506,8 +679,15 @@ public final class LyricsTranslator: Sendable {
         return han * 100 >= totalLetters * 55
     }
 
+    static func hasLetters(_ text: String) -> Bool {
+        text.unicodeScalars.contains { CharacterSet.letters.contains($0) }
+    }
+
     static func toTraditionalChinese(_ text: String) -> String {
         guard !text.isEmpty else { return text }
+        if let transformed = text.applyingTransform(hansToHant, reverse: false) {
+            return transformed
+        }
         let mutable = NSMutableString(string: text)
         CFStringTransform(mutable, nil, "Hans-Hant" as CFString, false)
         return mutable as String
@@ -537,8 +717,6 @@ public final class LyricsTranslator: Sendable {
         whitespaceCollapse.replacing(in: text.kTrimmed.lowercased(), with: " ")
     }
 
-    /// The base language of a tag, lowercased, with Java's legacy aliases folded
-    /// (`iw`→`he`, `in`→`id`, `ji`→`yi`). Empty for something that is not a language tag.
     static func canonicalLanguage(_ tag: String) -> String {
         let base = String(tag.replacingOccurrences(of: "_", with: "-").split(separator: "-", omittingEmptySubsequences: false).first ?? "")
         let lower = base.lowercased()
@@ -558,8 +736,6 @@ public final class LyricsTranslator: Sendable {
 
     // MARK: Rebuilding
 
-    /// The original lines with the translated text dropped in — timing untouched. An
-    /// unmapped slot keeps its original text.
     static func rebuild(_ original: [LyricLine], slots: [TextSlot], translated: [String]) -> [LyricLine] {
         var byLine = [Int: [(TextSlot, String)]]()
         for (slot, text) in zip(slots, translated) { byLine[slot.lineIndex, default: []].append((slot, text)) }
@@ -584,7 +760,6 @@ public final class LyricsTranslator: Sendable {
         }
     }
 
-    /// Keep the source vocal bounds without inventing translated word timings.
     private static func retimeWords(_ source: LyricLine, _ translated: String) -> [LyricWord] {
         guard let first = source.words.first, let last = source.words.last, !translated.isEmpty else { return [] }
         return [LyricWord(startMs: first.startMs, endMs: last.endMs, text: translated)]
@@ -597,6 +772,7 @@ public final class LyricsTranslator: Sendable {
         var sourceLanguage: String
         var targetLanguage: String
         var texts: [String]
+        var origin: LyricsTranslationSource?
     }
 
     /// SHA-256 of track, destination and source text.

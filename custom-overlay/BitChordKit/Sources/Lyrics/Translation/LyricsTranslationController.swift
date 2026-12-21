@@ -1,3 +1,4 @@
+import BitChordCore
 import Foundation
 import Observation
 
@@ -53,9 +54,12 @@ public final class LyricsTranslationController {
     /// Cleaned primary lines when the loaded lyrics contain embedded bilingual pairs; nil when
     /// the raw session lines should be rendered as-is.
     public private(set) var primaryLines: [LyricLine]?
+    /// Which translation tier supplied the active translation (for diagnostics/logging).
+    public private(set) var translationSource: LyricsTranslationSource?
 
     private let translator: LyricsTranslator
     private var trackId = ""
+    private var trackMetadata: LyricsTranslationTrackMetadata?
     private var lines: [LyricLine]?
     private var embeddedTranslation: [LyricLine]?
     private var noticeCounter = 0
@@ -77,7 +81,8 @@ public final class LyricsTranslationController {
         trackId: String,
         lines: [LyricLine]?,
         preferredLanguage: String,
-        appLanguageTag: String = LyricsTranslationTarget.appLanguageTag
+        appLanguageTag: String = LyricsTranslationTarget.appLanguageTag,
+        trackMetadata: LyricsTranslationTrackMetadata? = nil
     ) {
         let target = LyricsTranslationTarget.resolve(preferred: preferredLanguage, appLanguageTag: appLanguageTag)
         let name: String = Self.shouldConvertToTraditionalChinese(target)
@@ -85,10 +90,12 @@ public final class LyricsTranslationController {
             : TranslationLanguage.displayName(for: target, in: Locale(identifier: appLanguageTag))
         if trackId == self.trackId && lines == self.lines && target == targetLanguage {
             targetLanguageName = name
+            if trackMetadata != nil { self.trackMetadata = trackMetadata }
             return
         }
         let trackChanged = trackId != self.trackId
         self.trackId = trackId
+        self.trackMetadata = trackMetadata
         self.lines = lines
         if let extracted = Self.extractEmbeddedBilingual(from: lines) {
             self.primaryLines = extracted.primary
@@ -103,6 +110,7 @@ public final class LyricsTranslationController {
         translationTask?.cancel()
         romanizationTask?.cancel()
         translationState = .idle
+        translationSource = nil
         romanizationState = .idle
         displayMode = .original
         if trackChanged { transition = 0 }
@@ -150,8 +158,10 @@ public final class LyricsTranslationController {
                 romanizationTask?.cancel()
                 if romanizationState == .loading { romanizationState = .idle }
                 translationState = .ready(embedded)
+                translationSource = .embedded
                 displayMode = .translated
                 transition += 1
+                DebugLog.i("LyricsTranslation", "source=\(LyricsTranslationSource.embedded.logLabel) track=\(trackId)")
                 return
             }
             guard let source = primaryLines ?? lines, !source.isEmpty else { return }
@@ -160,28 +170,49 @@ public final class LyricsTranslationController {
             if romanizationState == .loading { romanizationState = .idle }
             translationTask?.cancel()
             let configuration = configuration
-            let (trackId, target, translator) = (trackId, targetLanguage, translator)
-            translationTask = Task { [weak self] in
-                let result = await translator.translate(trackId: trackId, lines: source, targetLanguage: target)
+            let (trackId, target, translator, metadata) = (trackId, targetLanguage, translator, trackMetadata)
+            let wantsTraditional = Self.shouldConvertToTraditionalChinese(target)
+            // Execute all network I/O, NetEase alignment, and Hans-Hant conversion off MainActor.
+            let worker = Task.detached(priority: .userInitiated) { () -> (LyricsTranslator.TranslationResult, LyricsTranslationSource?, [LyricLine]?) in
+                let (result, origin) = await translator.translateWithSource(
+                    trackId: trackId,
+                    lines: source,
+                    targetLanguage: target,
+                    metadata: metadata
+                )
+                guard case .translated(let translatedLines, _, _) = result else {
+                    return (result, origin, nil)
+                }
+                let finalLines = wantsTraditional ? Self.toTraditionalChinese(translatedLines) : translatedLines
+                return (result, origin, finalLines)
+            }
+            translationTask = Task { @MainActor [weak self] in
+                let (result, origin, preparedLines) = await withTaskCancellationHandler {
+                    await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
                 guard let self, self.configuration == configuration, !Task.isCancelled else { return }
                 switch result {
-                case .translated(let lines, _, _):
-                    let finalLines = Self.shouldConvertToTraditionalChinese(target)
-                        ? Self.toTraditionalChinese(lines)
-                        : lines
+                case .translated:
+                    let finalLines = preparedLines ?? []
                     if Self.hasMeaningfulDifference(source: source, translated: finalLines) {
                         self.translationState = .ready(finalLines)
+                        self.translationSource = origin
                         self.displayMode = .translated
                         self.transition += 1
                     } else {
                         self.translationState = .sameLanguage
+                        self.translationSource = nil
                         self.post(.alreadyInLanguage(languageName: self.targetLanguageName))
                     }
                 case .sameLanguage:
                     self.translationState = .sameLanguage
+                    self.translationSource = nil
                     self.post(.alreadyInLanguage(languageName: self.targetLanguageName))
                 case .unavailable:
                     self.translationState = .idle
+                    self.translationSource = nil
                     self.post(.translationUnavailable)
                 }
             }
@@ -238,19 +269,22 @@ public final class LyricsTranslationController {
 
     // MARK: - Bilingual detection & Traditional Chinese normalization
 
-    private static func shouldConvertToTraditionalChinese(_ target: String) -> Bool {
+    private nonisolated static func shouldConvertToTraditionalChinese(_ target: String) -> Bool {
         let lower = target.lowercased()
         return lower == "zh-tw" || lower == "zh-hk" || lower == "zh-mo" || lower.contains("hant") || lower == "zh"
     }
 
-    private static func toTraditionalChinese(_ text: String) -> String {
+    private nonisolated static func toTraditionalChinese(_ text: String) -> String {
         guard !text.isEmpty else { return text }
+        if let transformed = text.applyingTransform(StringTransform(rawValue: "Hans-Hant"), reverse: false) {
+            return transformed
+        }
         let mutable = NSMutableString(string: text)
         CFStringTransform(mutable, nil, "Hans-Hant" as CFString, false)
         return mutable as String
     }
 
-    private static func toTraditionalChinese(_ line: LyricLine) -> LyricLine {
+    private nonisolated static func toTraditionalChinese(_ line: LyricLine) -> LyricLine {
         let convertedText = toTraditionalChinese(line.text)
         let convertedWords = line.words.map { word in
             LyricWord(startMs: word.startMs, endMs: word.endMs, text: toTraditionalChinese(word.text))
@@ -267,7 +301,7 @@ public final class LyricsTranslationController {
         )
     }
 
-    private static func toTraditionalChinese(_ lines: [LyricLine]) -> [LyricLine] {
+    private nonisolated static func toTraditionalChinese(_ lines: [LyricLine]) -> [LyricLine] {
         lines.map { toTraditionalChinese($0) }
     }
 

@@ -69,11 +69,16 @@ struct LyricsPanel: View {
         }
         .task(id: ownLookupKey) { loadOwnLookup() }
         .onChange(of: translationKey, initial: true) {
+            let metadata = player?.currentSong.map { song in
+                let durationMs = (player?.duration ?? 0) > 0 ? Int((player?.duration ?? 0) * 1_000) : song.durationMillis
+                return LyricsTranslationTrackMetadata(title: song.title, artist: song.artist, durationMs: durationMs)
+            }
             translation.configure(
                 trackId: trackKey,
                 lines: session?.lines,
                 preferredLanguage: "zh-TW",
-                appLanguageTag: "zh-TW"
+                appLanguageTag: "zh-TW",
+                trackMetadata: metadata
             )
         }
         .onChange(of: runnable, initial: true) { clock.isRunnable = runnable }
@@ -108,12 +113,15 @@ struct LyricsPanel: View {
     /// song usually has the same line count and first line but different timings, and the
     /// translation and the strip must follow it.
     private var translationKey: TranslationKey {
-        TranslationKey(track: trackKey, language: settings.translationLanguage, lines: session?.lines,
+        TranslationKey(track: trackKey, title: player?.currentSong?.title ?? "", artist: player?.currentSong?.artist ?? "",
+                       language: settings.translationLanguage, lines: session?.lines,
                        session: session.map(ObjectIdentifier.init))
     }
 
     private struct TranslationKey: Equatable {
         var track: String
+        var title: String
+        var artist: String
         var language: String
         var lines: [LyricLine]?
         var session: ObjectIdentifier?
