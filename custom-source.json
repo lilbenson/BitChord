@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.50",
-      "versionDate": "2026-12-21T20:13:00Z",
-      "versionDescription": "- 縮減歌詞頁滑到底部的過大空白：移除原本高達視窗 68% 加上 116pt 雙重疊加的底部留白（原本約 400–540pt，導致最後兩句被推到螢幕上方 1/3），收斂為開啟底部控制列時總計 `152pt`（28pt 尾距＋124pt 捲動邊界）、隱藏控制列時 `76pt`，無論開啟或關閉繁中雙語翻譯，最後一句原文與譯文皆自然停留在畫面下半部並完整避開漸層遮罩與地球／`A文` 按鈕\n- 優化播放頁點擊小封面放大／切回歌詞時的動畫流暢度與 GPU 資源隔離：建立 `PlayerArtworkLoader.sharedImage(for:)` 讓歌詞模式左上角小封面與主播放頁大封面共用同一個已在記憶體解碼的圖片實例（杜絕過渡期間同步讀盤解碼）；將動態漸層與封面模糊背景隔離至 `PortraitBackdropView` 並套用 `.drawingGroup()`（橫向同步隔離）、將封面浮層獨立為 `PortraitArtworkOverlay` 減少整頁重算；封面↔歌詞切換期間（360ms）暫緩非焦點歌詞大量即時 `.blur()` 濾鏡與歌名跑馬燈重測，並移除 `mainBlock` 延遲淡入造成的歌名短暫消失閃爍，搭配統一柔和彈簧 `.spring(response: 0.38, dampingFraction: 0.88)`\n- 歌單／專輯與排行榜歌曲列升級為「Spotify 風格兩段式回彈」左右滑動手勢（BitChord 主題配色，完全不用綠色）：右拉（左→右）設為「下一首播放」（`text.line.first.and.arrowtriangle.forward`）、左拉（右→左）加入「待播佇列」（`text.badge.plus`）；未達 68pt 門檻前為深灰半透明玻璃底配白色圖示，跨過門檻平滑轉為 BitChord 主強調緋紅色（右拉）與深靛藍紫羅蘭色（左拉）並搭配圖示彈跳放大與 `UIImpactFeedbackGenerator(.medium)` 觸覺回饋，回拉自動取消、放手柔和彈回原位並彈出輕量提示；內建水平鎖定（`abs(dx) > abs(dy) * 1.3` 且 `>= 12pt`）與右側 28pt 滾輪防衝突邊界，拖曳狀態僅侷限於單一歌曲列不觸發整頁重繪",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.50-70.ipa",
-      "size": 35698243,
+      "version": "1.3.51",
+      "versionDate": "2026-12-21T20:35:11Z",
+      "versionDescription": "- 緊急修復歌單／專輯列表無法上下捲動的 Bug：移除歌曲列上會搶佔 `UIScrollView` 垂直觸控的 SwiftUI `DragGesture(minimumDistance: 10)`，改以純 UIKit 單一共享 `UIPanGestureRecognizer`＋`UIGestureRecognizerDelegate`（`RowSwipeCoordinator`）實作水平側滑偵測，於 `gestureRecognizerShouldBegin(_:)` 嚴格比對水平／垂直速度與位移（`abs(vx) > abs(vy) * 1.25`），垂直滑動立即回傳 `false` 讓底層 `UIScrollView` 零阻礙原生捲動；同時避開右側 28pt 滾輪熱區與左側 24pt 返回手勢、不阻擋點擊播放與「•••」選單，並為右側滾輪補上 `hitTest` 強制回傳 `nil` 雙重防護\n- 統一歌曲列左右滑動色塊內的圖示為與歌曲「•••」選單完全相同的 SF Symbols：右拉「下一首播放」（BitChord 緋紅底）改用 `text.insert`（`AppSymbol.playNext`）、左拉「加入播放佇列」（深靛紫底）改用 `text.append`（`AppSymbol.addToQueue`），字級 `20pt semibold` 置中對齊並保留原兩段式變色、彈跳縮放、Medium 震動回饋與彈性回彈動畫",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.51-71.ipa",
+      "size": 35693394,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.51",
+          "buildVersion": "71",
+          "date": "2026-12-21T20:35:11Z",
+          "localizedDescription": "- 緊急修復歌單／專輯列表無法上下捲動的 Bug：移除歌曲列上會搶佔 `UIScrollView` 垂直觸控的 SwiftUI `DragGesture(minimumDistance: 10)`，改以純 UIKit 單一共享 `UIPanGestureRecognizer`＋`UIGestureRecognizerDelegate`（`RowSwipeCoordinator`）實作水平側滑偵測，於 `gestureRecognizerShouldBegin(_:)` 嚴格比對水平／垂直速度與位移（`abs(vx) > abs(vy) * 1.25`），垂直滑動立即回傳 `false` 讓底層 `UIScrollView` 零阻礙原生捲動；同時避開右側 28pt 滾輪熱區與左側 24pt 返回手勢、不阻擋點擊播放與「•••」選單，並為右側滾輪補上 `hitTest` 強制回傳 `nil` 雙重防護\n- 統一歌曲列左右滑動色塊內的圖示為與歌曲「•••」選單完全相同的 SF Symbols：右拉「下一首播放」（BitChord 緋紅底）改用 `text.insert`（`AppSymbol.playNext`）、左拉「加入播放佇列」（深靛紫底）改用 `text.append`（`AppSymbol.addToQueue`），字級 `20pt semibold` 置中對齊並保留原兩段式變色、彈跳縮放、Medium 震動回饋與彈性回彈動畫",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.51-71.ipa",
+          "size": 35693394,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.50",
           "buildVersion": "70",
