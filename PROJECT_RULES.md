@@ -40,7 +40,11 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.48+ (即將打包)**
+- **v1.3.49+ (即將打包)**
+  - **專輯頁底部新增「更多來自 [歌手名]」橫向其他專輯區塊**：於 `CollectionsStore` 快取並背景抓取主歌手其他專輯／EP（排除目前專輯、無資料自動隱藏），於 `AlbumPlaylistScreen` 以方形圓角封面＋兩行標題＋年份橫向整排呈現並收斂多餘底部留白。
+  - **播放頁收放動效滑順化＋點擊單行歌詞放大過渡置中**：統一 `NowPlayingMotion` 與 `PlayerDockMotion` 彈簧曲線（`response: 0.42, dampingFraction: 0.88`）、修復單行歌詞與進度條微疊（移除 `offset(y: 6)`）、修正封面↔歌詞切換重疊與跳動（`PlayerSleeve` 單一圖片實體＋錯開透明度過渡＋`credits` 位置對齊），點擊進度條上方單行歌詞觸發放大上移切入全螢幕歌詞頁並首幀直接定位於目前演唱句。
+  - **徹底修復歌詞翻譯偶發消失 Bug**：將 `LyricsTranslationController` 持久化於 `CurrentTrackLyrics` 並由 `NowPlayingScreen` 注入環境、加入同曲刷新／音質升級保護＋`trackId` 競態取消＋每曲記憶體快取＋±150ms／行索引容錯對齊＋開關一致性自癒。
+- **v1.3.48 (Build 68, `7c8d647` → `6742f4f`)**
   - **歌詞翻譯三層架構升級（網易雲人工翻譯優先＋標題清理＋簡轉繁＋上下文機翻備援）**：依序走本地快取 v5 → 網易雲 `tlyric` 人工翻譯（自動濾除 Live/Tour/feat./Remix/Remastered 後綴、2.2 秒超時、中位數時間偏移＋原文對齊、`Hans-Hant` 簡轉繁）→ 整首帶前後文機翻備援（換行／編號／標記多層回退），全程背景執行緒並寫入來源 debug log。
 - **v1.3.47 (Build 67, `a8a2e5e` / `a1b9827` → `1452cd3`)**
   - **歌單滾輪 Spotify 兩段式互動風格＋還原歌曲列 16pt 右邊距**：歌曲列恢復標準 16pt 右邊距；滾輪改為緊貼右緣 2.5pt 之 3pt 極細霧白線（靜止 1.3 秒自動淡出），局部 26pt×(滑塊+24pt) 熱區搭配自訂 `PlaylistScrubGestureRecognizer` 讓短按穿透給「•••」，按住／垂直拖曳平滑放大成 7.5pt 霧灰白膠囊＋輕量 Haptic、純 UIKit 零 SwiftUI 重繪。

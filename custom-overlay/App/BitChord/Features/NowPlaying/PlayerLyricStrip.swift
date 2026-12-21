@@ -31,9 +31,7 @@ struct PlayerLyricStrip: View {
         .lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: 26)
-        // The slider's touch target reaches above the drawn bar, so the strip reads as further
-        // off it than it is; nudged down into that dead space (CurrentLyricStrip's offset).
-        .offset(y: 6)
+        .padding(.bottom, 2)
         .accessibilityIdentifier("nowPlaying.lyricStrip")
     }
 
@@ -323,7 +321,7 @@ struct PlayerLyricsStatus: View {
         }
         .font(.headline)
         .frame(height: 26)
-        .offset(y: 6)
+        .padding(.bottom, 2)
     }
 
     /// Android's status line without the translation states (the translation lives with the

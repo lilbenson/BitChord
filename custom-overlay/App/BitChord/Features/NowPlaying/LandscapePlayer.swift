@@ -64,11 +64,23 @@ struct LandscapePlayer: View {
                             .transition(.opacity)
                     case .lyrics:
                         VStack(spacing: compact ? 8 : 12) {
-                            LyricsPanel()
+                            LyricsPanel(centerOnInitialOpen: model.lyricsOpenedFromStrip)
                             PlayerActions(song: song, model: model, showsOutputCaption: false)
                         }
                         .frame(maxWidth: NowPlayingLayout.maxWidth, maxHeight: .infinity)
-                        .transition(.opacity)
+                        .transition(
+                            model.lyricsOpenedFromStrip
+                                ? .asymmetric(
+                                    insertion: .opacity
+                                        .combined(with: .scale(scale: 0.88, anchor: .leading))
+                                        .combined(with: .offset(y: 36)),
+                                    removal: .opacity.animation(.easeIn(duration: 0.14))
+                                )
+                                : .asymmetric(
+                                    insertion: .opacity.animation(.easeOut(duration: 0.24).delay(0.08)),
+                                    removal: .opacity.animation(.easeIn(duration: 0.14))
+                                )
+                        )
                     case .queue:
                         VStack(spacing: compact ? 8 : 12) {
                             QueuePanel()
@@ -80,7 +92,7 @@ struct LandscapePlayer: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
-                .animation(.easeInOut(duration: 0.22), value: model.panes.pane)
+                .animation(NowPlayingMotion.collapse, value: model.panes.pane)
             }
             .padding(.horizontal, outerGutter)
             .frame(maxWidth: Self.maxWidth)
@@ -179,7 +191,7 @@ struct LandscapePlayer: View {
             .artworkSlot(.landscape)
             .contentShape(Rectangle())
             .onTapGesture {
-                if panelOpen { withAnimation(.easeInOut(duration: 0.22)) { model.panes.showMain() } }
+                if panelOpen { withAnimation(NowPlayingMotion.collapse) { model.panes.showMain() } }
             }
             .gesture(
                 DragGesture(minimumDistance: 10, coordinateSpace: .global)

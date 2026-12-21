@@ -224,17 +224,12 @@ struct PlayerSleeve: View {
         Color.black.opacity(0.18)
             .overlay {
                 if let image {
-                    if preserveAspectRatio && canvas == nil {
-                        Image(uiImage: image)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .transition(.opacity)
-                    } else {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
-                            .transition(.opacity)
-                    }
+                    // Keep a single Image identity across Cover ↔ Lyrics transitions so switching
+                    // `preserveAspectRatio` never tears down and fades the cover mid-flight.
+                    Image(uiImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: (preserveAspectRatio && canvas == nil) ? .fit : .fill)
+                        .transition(.opacity)
                 } else {
                     Image(systemName: AppSymbol.musicNote)
                         .font(.system(size: 40, weight: .medium))

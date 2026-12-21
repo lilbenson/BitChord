@@ -16,6 +16,10 @@ import SwiftUI
 /// ``LyricsTranslationController`` when the player provides one, so the status line and the strip
 /// agree with the panel; otherwise the panel keeps its own.
 struct LyricsPanel: View {
+    /// When true (tapped from the single-line lyric preview strip above the scrubber), immediately
+    /// centers the currently sung line on first layout without flashing or scrolling from line 1.
+    var centerOnInitialOpen: Bool = false
+
     @Environment(AppModel.self) private var app: AppModel?
     @Environment(PlayerController.self) private var player: PlayerController?
     @Environment(AppSettings.self) private var settings
@@ -34,6 +38,12 @@ struct LyricsPanel: View {
     private var translation: LyricsTranslationController { injectedTranslation ?? ownTranslation }
     private var trackKey: String { player?.currentSong?.videoId ?? "" }
     private var displayedSourceLines: [LyricLine] { translation.primaryLines ?? (session?.lines ?? []) }
+    private var livePositionMs: Int {
+        guard let player else { return 0 }
+        let live = player.engine.livePosition
+        let seconds = live > 0 ? live : player.position
+        return LyricsOffset.adjustedPosition(positionMs: Int(seconds * 1_000), offsetMs: settings.lyricsOffsetMs)
+    }
 
     var body: some View {
         LyricsPanelContent(
@@ -42,6 +52,8 @@ struct LyricsPanel: View {
             looking: !(session?.isChecked ?? false),
             trackKey: trackKey,
             clock: clock,
+            initialPositionMs: livePositionMs,
+            centerOnInitialOpen: centerOnInitialOpen,
             isPlaying: player?.isPlaying ?? false,
             translation: translation,
             onSeek: seek,
@@ -96,6 +108,12 @@ struct LyricsPanel: View {
         .onAppear {
             clock.isRunnable = runnable
             clock.resume()
+            translation.ensureConsistencyIfNeeded()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                translation.ensureConsistencyIfNeeded()
+            }
         }
         .onChange(of: translation.notice) { _, notice in
             guard let notice else { return }
@@ -231,6 +249,8 @@ struct LyricsPanelContent: View {
     let looking: Bool
     let trackKey: String
     let clock: LyricFrameClock
+    var initialPositionMs: Int = 0
+    var centerOnInitialOpen: Bool = false
     let isPlaying: Bool
     let translation: LyricsTranslationController
     let onSeek: (Int) -> Void
@@ -258,6 +278,8 @@ struct LyricsPanelContent: View {
                     subLines: subLines,
                     trackKey: trackKey,
                     clock: clock,
+                    initialPositionMs: initialPositionMs,
+                    centerOnInitialOpen: centerOnInitialOpen,
                     playing: isPlaying && chrome.active,
                     blurEnabled: settings.lyricsBlur && !settings.reduceDynamicBlur,
                     glowing: !reduceMotion && !settings.reduceDynamicBlur && settings.lyricsBlur,
@@ -293,8 +315,12 @@ struct LyricsPanelContent: View {
             }
         }
         .onChange(of: lines, initial: true) {
+            let effectivePos = clock.positionMs > 0 ? clock.positionMs : initialPositionMs
+            if clock.positionMs == 0 && initialPositionMs > 0 {
+                clock.reset(positionMs: initialPositionMs, isPlaying: isPlaying)
+            }
             model.setLines(lines)
-            model.update(positionMs: clock.positionMs, isPlaying: isPlaying)
+            model.update(positionMs: effectivePos, isPlaying: isPlaying)
         }
         .onChange(of: isPlaying) {
             model.update(positionMs: clock.positionMs, isPlaying: isPlaying)
@@ -316,10 +342,14 @@ struct LyricsPanelContent: View {
         .onAppear {
             let panel = model
             let frameClock = clock
+            if clock.positionMs == 0 && initialPositionMs > 0 {
+                clock.reset(positionMs: initialPositionMs, isPlaying: isPlaying)
+            }
             clock.onTick = { [weak panel, weak frameClock] position in
                 panel?.update(positionMs: position, isPlaying: frameClock?.isPlaying ?? false)
             }
-            model.update(positionMs: clock.positionMs, isPlaying: isPlaying)
+            model.setLines(lines)
+            model.update(positionMs: clock.positionMs > 0 ? clock.positionMs : initialPositionMs, isPlaying: isPlaying)
         }
         // A container: without this the identifier lands on every child and hides theirs.
         .accessibilityElement(children: .contain)
@@ -412,6 +442,8 @@ private struct LyricsList: View {
     let subLines: [LyricLine]?
     let trackKey: String
     let clock: LyricFrameClock
+    let initialPositionMs: Int
+    let centerOnInitialOpen: Bool
     let playing: Bool
     let blurEnabled: Bool
     let glowing: Bool
@@ -436,6 +468,9 @@ private struct LyricsList: View {
     /// Keyed to the track, not the lines: toggling a translation replaces every line while the
     /// reader's place in the song is unchanged, and must not snap the page back to the top.
     @State private var placedTrack: String?
+    /// Keeps the list invisible for the sub-frame before the non-animated jump lands on the active
+    /// line so opening lyrics never flashes line 1 or scrolls down from the top.
+    @State private var initialPlacementDone = false
     @State private var visibleRows: Set<Int> = []
     /// The page's journey to the playing line, for the rows that fan out behind it.
     @State private var fan = LyricFan()
@@ -496,6 +531,7 @@ private struct LyricsList: View {
             // letters, and knocked the platform-drawn lines off their frames.
             .mask(fadingEdges)
             .padding(.horizontal, -chrome.bleed)
+            .opacity((!model.isSynced || initialPlacementDone) ? 1 : 0)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { viewportHeight = $0 }
             .modifier(ScrollInteractionTracking(model: model, onTravel: travel))
             .simultaneousGesture(SpatialTapGesture(coordinateSpace: .local).onEnded { value in
@@ -556,9 +592,28 @@ private struct LyricsList: View {
     /// Keeps the line being sung at the top of the page, arriving on the run-up's own duration
     /// and curve so the move ends as the words start.
     private func follow(_ proxy: ScrollViewProxy, catchingUp: Bool = false) {
-        let focus = model.focusLine
+        if !model.isSynced {
+            if !initialPlacementDone { initialPlacementDone = true }
+            return
+        }
+        let effectivePosition = clock.positionMs > 0 ? clock.positionMs : initialPositionMs
+        let rawFocus = model.focusLine
+        let resolvedFocus: Int
+        if model.lines.indices.contains(rawFocus) {
+            resolvedFocus = rawFocus
+        } else if placedTrack != trackKey, !model.lines.isEmpty {
+            resolvedFocus = LyricFocus.activeRows(model.lines, positionMs: effectivePosition).first
+                ?? model.lines.lastIndex(where: { $0.timeMs <= effectivePosition })
+                ?? 0
+        } else {
+            resolvedFocus = rawFocus
+        }
+        let focus = resolvedFocus
         let gap = model.lines.indices.contains(focus) && model.lines[focus].isGap ? focus : nil
         guard chrome.active, model.isSynced, !model.browsing, !picking, model.lines.indices.contains(focus), viewportHeight > 0 else {
+            if (model.browsing || picking), !initialPlacementDone {
+                initialPlacementDone = true
+            }
             // No move to ride on: the break still opens and closes, on its own.
             if gap != openGap { withAnimation(LyricMotion.settle) { openGap = gap } }
             return
@@ -566,9 +621,41 @@ private struct LyricsList: View {
         // Freeze automatic scrolling while paused (preserve the listener's current position once
         // the track has been placed initially; explicit tap-to-seek scrolls directly in `seek`).
         if placedTrack == trackKey, !playing {
+            if !initialPlacementDone { initialPlacementDone = true }
             if gap != openGap { withAnimation(LyricMotion.settle) { openGap = gap } }
             return
         }
+        // First placement for this track (including tapping the single-line lyric strip): jump
+        // immediately without animation to the exact currently sung line before revealing the list
+        // so the user never sees line 1 flash or scroll down from the top.
+        if placedTrack != trackKey {
+            placedTrack = trackKey
+            catchUpAt = nil
+            if fan.elapsedMs != 0 { endFan(run: fan.run) }
+            let openingAnchor: UnitPoint = centerOnInitialOpen ? UnitPoint(x: 0.5, y: 0.42) : LyricsPanelMetrics.followAnchor
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                openGap = gap
+                proxy.scrollTo(focus, anchor: openingAnchor)
+            }
+            let targetTrack = trackKey
+            Task { @MainActor in
+                await Task.yield()
+                guard placedTrack == targetTrack, model.lines.indices.contains(focus) else {
+                    if !initialPlacementDone { initialPlacementDone = true }
+                    return
+                }
+                var settle = Transaction()
+                settle.disablesAnimations = true
+                withTransaction(settle) {
+                    proxy.scrollTo(focus, anchor: openingAnchor)
+                    initialPlacementDone = true
+                }
+            }
+            return
+        }
+        if !initialPlacementDone { initialPlacementDone = true }
         // An animated scrollTo issued while the last one is still running is lost: the page
         // finishes the old move and the sung line rests a row low. Android retargets
         // the running scroll; here a line that lands mid-move follows once that move is over. Only
@@ -752,10 +839,7 @@ private struct LyricsList: View {
                 )
             } else {
                 let focus = model.focusLine
-                let matchedSub: LyricLine? = subLines.flatMap { subs in
-                    guard subs.indices.contains(index), subs[index].timeMs == line.timeMs else { return nil }
-                    return subs[index]
-                }
+                let matchedSub = Self.matchedSubLine(at: index, for: line, in: subLines, isSynced: synced)
                 LyricRow(
                     line: line,
                     sub: matchedSub,
@@ -803,6 +887,34 @@ private struct LyricsList: View {
             }
             onSeek(line.timeMs)
         }
+    }
+
+    /// Matches a translated / romanized sub-line by stable line index with a ±150 ms timestamp
+    /// tolerance (and nearby index fallback) so minor timestamp drift never hides translations.
+    private static func matchedSubLine(at index: Int, for line: LyricLine, in subLines: [LyricLine]?, isSynced: Bool) -> LyricLine? {
+        guard let subs = subLines, !subs.isEmpty else { return nil }
+        if subs.indices.contains(index) {
+            let direct = subs[index]
+            if !isSynced || abs(direct.timeMs - line.timeMs) <= 150 {
+                return direct
+            }
+        }
+        guard isSynced else { return nil }
+        let lower = max(0, index - 3)
+        let upper = min(subs.count - 1, index + 3)
+        var best: LyricLine?
+        var bestDelta = 151
+        if lower <= upper {
+            for candidateIndex in lower...upper {
+                let candidate = subs[candidateIndex]
+                let delta = abs(candidate.timeMs - line.timeMs)
+                if delta < bestDelta {
+                    bestDelta = delta
+                    best = candidate
+                }
+            }
+        }
+        return best
     }
 }
 

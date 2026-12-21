@@ -106,15 +106,15 @@ struct ArtworkPlacement: Equatable {
 
 /// Android 1.8's numbers and the decisions built on them. No views, no state.
 enum PlayerDockMotion {
-    /// Matches SwiftUI `.spring(response: 0.35, dampingFraction: 0.88)`: ω = 2π / 0.35 ≈ 17.95,
-    /// stiffness = ω² ≈ 322.27 — snappy, smooth, and free of harsh overshoot.
-    static let springResponse: Double = 0.35
+    /// Matches SwiftUI `.spring(response: 0.42, dampingFraction: 0.88)`: ω = 2π / 0.42 ≈ 14.96,
+    /// stiffness = ω² ≈ 223.80 — silky, unified with Cover ↔ Lyrics transitions, zero harsh overshoot.
+    static let springResponse: Double = 0.42
     static let dampingFraction: Double = 0.88
     static let stiffness: Double = (2 * .pi / springResponse) * (2 * .pi / springResponse)
     static let settledPoints: CGFloat = 0.5
     /// The least time a slide takes over what is left of its way: a release can't hand over more
-    /// speed than covers the remaining distance in this long.
-    static let leastSettle: CGFloat = 0.15
+    /// speed than covers the remaining distance in this long, preventing abrupt snap-dismissals.
+    static let leastSettle: CGFloat = 0.18
     static let fadeLead: CGFloat = 0.12
     static let scrimAlpha: Double = 0.32
     static let flickSpeed: CGFloat = 400
@@ -133,7 +133,7 @@ enum PlayerDockMotion {
     static let edgeBlur: CGFloat = 0.45
     static let layoutWait: Duration = .milliseconds(120)
     static let layoutQuiet: Duration = .milliseconds(24)
-    static let liftSpringBack = Animation.spring(response: 0.35, dampingFraction: 0.88)
+    static let liftSpringBack = Animation.spring(response: 0.42, dampingFraction: 0.88)
 
     static func rect(open: CGRect, mini: CGRect, t: CGFloat, travel: CGFloat) -> CGRect {
         func lerp(_ a: CGFloat, _ b: CGFloat, by share: CGFloat) -> CGFloat { a * (1 - share) + b * share }

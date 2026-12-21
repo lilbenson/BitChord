@@ -65,6 +65,7 @@ struct NowPlayingScreen: View {
             sheetContent(sheet)
         }
         .environment(model.lyrics)
+        .environment(model.lyricsTranslation)
         .environment(lyricsShare)
         .onChange(of: router.sheet) { _, sheet in
             // A sheet the app asks for while the player is up (the song menu's "Add to playlist",
@@ -325,24 +326,16 @@ private struct PortraitPlayer: View {
                 if deckShown || deckMounted {
                     PlayerDeck(song: song, model: model, spread: spread)
                         .frame(maxWidth: NowPlayingLayout.maxWidth)
-                        .padding(.horizontal, main ? Self.portraitControlGutter : NowPlayingLayout.gutter)
+                        .padding(.horizontal, Self.portraitControlGutter)
                         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
                             let base = (height - spread).rounded()
                             if abs(base - deckBase) > 0.5 { deckBase = base }
                         }
                         .padding(.top, main ? PlayerDeck.portraitBandGap(spread: spread) : 10)
-                        // Back on the artwork with the deck away, it arrives at its full height and
-                        // fades up instead: the sleeve sizes itself against the deck's room, and
-                        // sliding the deck up under it squeezed the artwork over the whole trip.
-                        // Slower than the slide, and linear: eased, it was nearly up within a few
-                        // frames and read as simply being there (Android's PLAYER_DECK_FADE_IN_MS).
-                        // Leaving, it stays in the layout until it has no height left, as Android's
-                        // does. Removed at the start, it stopped taking room at once: the lyrics
-                        // grew down under a deck still on screen.
                         .modifier(PlayerDeckReveal(reveal: deckShown ? 1 : 0))
                         .animation(NowPlayingMotion.collapse, value: deckShown)
                         .transition(.asymmetric(
-                            insertion: main ? AnyTransition.opacity.animation(.linear(duration: 0.7)) : .playerDeckSlide,
+                            insertion: main ? AnyTransition.opacity.animation(.easeOut(duration: 0.28).delay(0.08)) : .playerDeckSlide,
                             removal: .identity
                         ))
                 }
@@ -516,13 +509,16 @@ private struct PortraitPlayer: View {
                 Spacer(minLength: minGap)
                 PlayerCredits(song: song, model: model)
                     .padding(.horizontal, max(Self.portraitControlGutter - Self.portraitArtGutter, 0))
-                    .matchedGeometryEffect(id: "credits", in: namespace)
+                    .matchedGeometryEffect(id: "credits", in: namespace, properties: .position, anchor: .leading)
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
         .contentShape(Rectangle())
         .gesture(artworkDrag)
-        .transition(.opacity)
+        .transition(.asymmetric(
+            insertion: .opacity.animation(.easeOut(duration: 0.24).delay(0.10)),
+            removal: .opacity.animation(.easeIn(duration: 0.14))
+        ))
     }
 
     /// The card's place in the layout. The artwork itself is drawn by ``artworkOverlay``.
@@ -565,6 +561,7 @@ private struct PortraitPlayer: View {
                             onCanvasFrame: canvasFrameHandler(main: true)
                         )
                         .docked(open: rect, shape: ArtworkShape(corner: main ? 12 : 6, castsShadow: image != nil), pose: pose)
+                        .animation(reduceAnimation ? nil : NowPlayingMotion.collapse, value: main)
                         .animation(reduceAnimation ? nil : .spring(response: 0.55, dampingFraction: 0.62), value: player.playWhenReady)
                         .transition(.opacity)
                     }
@@ -607,7 +604,7 @@ private struct PortraitPlayer: View {
                     .accessibilityAction { withAnimation(NowPlayingMotion.collapse) { model.panes.showMain() } }
                     .accessibilityIdentifier("nowPlaying.thumbnail")
                 PlayerCredits(song: song, model: model, compact: true)
-                    .matchedGeometryEffect(id: "credits", in: namespace)
+                    .matchedGeometryEffect(id: "credits", in: namespace, properties: .position, anchor: .leading)
             }
             .frame(height: NowPlayingLayout.headerHeight)
             .padding(.top, 8)
@@ -617,7 +614,7 @@ private struct PortraitPlayer: View {
                 if model.panes.lyricsOpen {
                     // Only the portrait player puts its deck away; the landscape one leaves the
                     // panel the defaults, controls always up, as Android's side panel does.
-                    LyricsPanel()
+                    LyricsPanel(centerOnInitialOpen: model.lyricsOpenedFromStrip)
                         .environment(\.lyricsPanelChrome, model.lyricsPanelChrome)
                 } else {
                     QueuePanel()
@@ -631,8 +628,28 @@ private struct PortraitPlayer: View {
             // bleedHorizontally), and a clip at the column cut the lit line's glow — and any
             // letter reaching past the edge — off on the left.
             .mask { Rectangle().padding(.horizontal, -NowPlayingLayout.gutter) }
-            .transition(.opacity.animation(.easeOut(duration: 0.2).delay(0.25)))
+            .transition(panelContentTransition)
         }
+    }
+
+    private var panelContentTransition: AnyTransition {
+        if reduceAnimation {
+            return .opacity
+        }
+        if model.panes.lyricsOpen && model.lyricsOpenedFromStrip {
+            return .asymmetric(
+                insertion: .opacity
+                    .combined(with: .scale(scale: 0.86, anchor: .leading))
+                    .combined(with: .offset(y: 48)),
+                removal: .opacity.animation(.easeIn(duration: 0.14))
+            )
+        }
+        return .asymmetric(
+            insertion: .opacity
+                .combined(with: .offset(y: 16))
+                .animation(.easeOut(duration: 0.24).delay(0.10)),
+            removal: .opacity.animation(.easeIn(duration: 0.14))
+        )
     }
 
     // MARK: Gestures

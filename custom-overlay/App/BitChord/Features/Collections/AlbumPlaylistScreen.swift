@@ -84,6 +84,13 @@ struct AlbumPlaylistScreen: View {
                               spotifyFirst: settings.prioritizeSpotifyCanvas)) {
             await loadCanvas(page: page)
         }
+        .task(id: OtherAlbumsQuery(type: page.type, browseId: browseId, artistId: primaryArtistId(of: page), artistName: credit(of: page))) {
+            guard page.type == .album else { return }
+            let name = credit(of: page)
+            let artistId = primaryArtistId(of: page)
+            guard (artistId != nil && !(artistId?.isEmpty ?? true)) || !name.isEmpty else { return }
+            await store.loadArtistOtherAlbumsIfNeeded(artistId: artistId, artistName: name)
+        }
         .onChange(of: store.pendingReorderFocus) { _, request in
             handleReorderFocusRequest(request)
         }
@@ -215,9 +222,25 @@ struct AlbumPlaylistScreen: View {
                                      topInset: CGFloat, bottomInset: CGFloat, tracks: DetailTrackList,
                                      suggested: [Song], downloadedTint: Color?) -> some View {
         let artHeight = detailArtHeight(size: size, isArtist: false)
-        let listBottomInset = isLandscape
-            ? max(20, bottomInset + 12)
-            : detailBottomInset(bottomInset: bottomInset, isPlaying: player.hasCurrentSong)
+        let listBottomInset: CGFloat
+        if isLandscape {
+            listBottomInset = max(20, bottomInset + 12)
+        } else if page.type == .album {
+            // Trim excess empty space below an album's tracklist / other-albums shelf while
+            // preserving comfortable clearance above the floating MiniPlayer + TabBar.
+            listBottomInset = max(0, (player.hasCurrentSong ? 168 : 112) - bottomInset)
+        } else {
+            listBottomInset = detailBottomInset(bottomInset: bottomInset, isPlaying: player.hasCurrentSong)
+        }
+        let artistName = credit(of: page)
+        let otherAlbums: [ShelfItem] = page.type == .album && !(searching && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            ? store.cachedOtherAlbums(
+                artistId: primaryArtistId(of: page),
+                artistName: artistName,
+                excludingAlbumId: browseId,
+                excludingTitle: page.title
+            )
+            : []
 
         return ScrollViewReader { reader in
             ScrollView {
@@ -266,6 +289,11 @@ struct AlbumPlaylistScreen: View {
                                 .prefetchingCovers(after: index, in: suggested) { [$0.thumbnailUrl] }
                                 if index < suggested.count - 1 { RowDivider(color: palette.dividerColor) }
                             }
+                        }
+                        if !otherAlbums.isEmpty {
+                            moreFromArtistSection(artistName: artistName, items: otherAlbums, palette: palette)
+                                .padding(.top, 22)
+                                .padding(.bottom, 8)
                         }
                     }
                     .padding(.top, isLandscape ? 4 : 0)
@@ -649,6 +677,52 @@ struct AlbumPlaylistScreen: View {
         }
     }
 
+    // MARK: - More from Artist (Album Page)
+
+    private struct OtherAlbumsQuery: Equatable {
+        let type: BrowseType
+        let browseId: String
+        let artistId: String?
+        let artistName: String
+    }
+
+    private func primaryArtistId(of page: DetailPage) -> String? {
+        page.songs.value?.first(where: { !($0.artistId?.isEmpty ?? true) })?.artistId
+    }
+
+    private func moreFromArtistSection(artistName: String, items: [ShelfItem], palette: ArtworkPalette) -> some View {
+        let cleanedArtist = artistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let heading: String
+        if cleanedArtist.isEmpty {
+            heading = LanguageBundle.isTraditionalChinese ? "其他專輯" : "More Albums"
+        } else {
+            heading = LanguageBundle.isTraditionalChinese ? "更多來自 \(cleanedArtist)" : "More from \(cleanedArtist)"
+        }
+        return VStack(alignment: .leading, spacing: 0) {
+            DetailSectionHeading(title: heading, palette: palette)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                        AlbumOtherReleaseCard(item: item, palette: palette)
+                            .onTapGesture {
+                                guard let route = ArtistScreen.route(for: item) else { return }
+                                model.router.open(route)
+                            }
+                            .onLongPressGesture(minimumDuration: 0.4) {
+                                guard let browse = item.asBrowseItem(), browse.type != .artist else { return }
+                                Haptics.shared.play(.tap)
+                                model.router.present(.browseActions(browse))
+                            }
+                            .prefetchingCovers(after: index, in: items, ahead: 6, pixels: ArtworkSize.card) { [$0.thumbnailUrl] }
+                    }
+                }
+                .padding(.horizontal, CollectionsMetrics.gutter)
+            }
+            .scrollClipDisabled()
+        }
+        .accessibilityIdentifier("album.moreFromArtist")
+    }
+
     // MARK: - Canvas
 
     private struct CanvasQuery: Equatable {
@@ -821,6 +895,61 @@ struct DetailSearchField: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5))
         .padding(.horizontal, CollectionsMetrics.headerGutter)
         .padding(.bottom, 10)
+    }
+}
+
+/// Horizontal card for "More from [Artist]" on an album detail page, matching the Home
+/// "Albums & Singles" square rounded card styling with up to 2 title lines and release year.
+private struct AlbumOtherReleaseCard: View {
+    let item: ShelfItem
+    let palette: ArtworkPalette
+
+    private static let cardWidth: CGFloat = 148
+
+    private var yearOrSubtitle: String {
+        let raw = item.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return "" }
+        let parts = raw
+            .components(separatedBy: CharacterSet(charactersIn: "•·,，/ "))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if let year = parts.first(where: { $0.count == 4 && $0.allSatisfy(\.isNumber) && ($0.hasPrefix("19") || $0.hasPrefix("20")) }) {
+            return year
+        }
+        return ShelfLocalization.cardSubtitle(raw)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear
+                .frame(width: Self.cardWidth, height: Self.cardWidth)
+                .overlay {
+                    ArtworkImage(item.thumbnailUrl, pixels: ArtworkSize.card, cornerRadius: 12)
+                }
+                .background(palette.elevatedColor, in: shape)
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5))
+            Text(item.title)
+                .font(CollectionsType.title)
+                .foregroundStyle(palette.onBackgroundColor)
+                .multilineTextAlignment(.leading)
+                .lineLimit(2)
+                .padding(.top, 8)
+            let meta = yearOrSubtitle
+            if !meta.isEmpty {
+                Text(meta)
+                    .font(CollectionsType.bodySmall)
+                    .foregroundStyle(palette.onBackgroundVariantColor)
+                    .lineLimit(1)
+                    .padding(.top, 2)
+            }
+        }
+        .frame(width: Self.cardWidth, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("album.otherReleaseCard")
     }
 }
 

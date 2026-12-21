@@ -19,6 +19,10 @@ import Observation
 final class CurrentTrackLyrics {
     /// The current track's lyrics.
     private(set) var session: LyricsSession
+    /// Persistent translation controller owned by the app so switching Cover ↔ Lyrics, opening
+    /// Queue, rotating, closing Now Playing, or locking the screen never destroys translated lines
+    /// or resets the user's translation toggle.
+    let translation = LyricsTranslationController()
     /// Which track ``session`` belongs to.
     @ObservationIgnored private(set) var trackId: String?
 
@@ -90,6 +94,7 @@ final class CurrentTrackLyrics {
                 trackId = nil
                 session.reset()
                 session = makeSession()
+                translation.configure(trackId: "", lines: nil, preferredLanguage: "zh-TW", appLanguageTag: "zh-TW")
             }
             return
         }

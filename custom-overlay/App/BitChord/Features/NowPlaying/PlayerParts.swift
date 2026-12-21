@@ -299,8 +299,16 @@ struct PlayerDeck: View {
         VStack(spacing: 0) {
             if !model.panes.lyricsOpen {
                 PlayerLyricStrip(session: model.lyrics) {
-                    withAnimation(NowPlayingMotion.collapse) { model.panes.openLyrics() }
+                    model.openLyrics(fromStrip: true)
                 }
+                .transition(
+                    .asymmetric(
+                        insertion: .opacity.animation(.easeOut(duration: 0.22).delay(0.10)),
+                        removal: .opacity
+                            .combined(with: .scale(scale: 1.18, anchor: .leading))
+                            .combined(with: .offset(y: -36))
+                    )
+                )
             }
             PlayerScrubberView(
                 scrub: model.scrub,
@@ -383,7 +391,7 @@ struct PlayerActions: View {
                 repeatMode: player.repeatMode,
                 autoplayEnabled: player.isAutoplayEnabled,
                 party: model.party,
-                onToggleLyrics: { withAnimation(NowPlayingMotion.collapse) { model.panes.toggleLyrics() } },
+                onToggleLyrics: { model.toggleLyrics() },
                 onToggleQueue: { withAnimation(NowPlayingMotion.collapse) { model.panes.toggleQueue() } },
                 onToggleShuffle: { player.toggleShuffle() },
                 onCycleRepeat: { player.cycleRepeatMode() },
@@ -513,7 +521,9 @@ enum PlayerQuality {
 }
 
 enum NowPlayingMotion {
-    /// The sleeve collapsing into the header and back: one 420 ms curve for both panels.
+    /// Unified non-jittery spring across Cover ↔ Lyrics, Queue, and expand/collapse transitions.
     static let collapseDuration = 0.42
-    static let collapse = Animation.timingCurve(0.4, 0, 0.2, 1, duration: collapseDuration)
+    static let collapse = Animation.spring(response: 0.42, dampingFraction: 0.88)
+    /// Dedicated zoom-and-rise spring when tapping the single-line lyric strip into full lyrics.
+    static let lyricZoom = Animation.spring(response: 0.44, dampingFraction: 0.88)
 }

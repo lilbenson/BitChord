@@ -57,6 +57,12 @@ public final class LyricsTranslationController {
     /// Which translation tier supplied the active translation (for diagnostics/logging).
     public private(set) var translationSource: LyricsTranslationSource?
 
+    private struct CachedTrackTranslation {
+        let fingerprint: String
+        let lines: [LyricLine]
+        let source: LyricsTranslationSource?
+    }
+
     private let translator: LyricsTranslator
     private var trackId = ""
     private var trackMetadata: LyricsTranslationTrackMetadata?
@@ -66,13 +72,24 @@ public final class LyricsTranslationController {
     private var translationTask: Task<Void, Never>?
     private var romanizationTask: Task<Void, Never>?
     private var configuration = 0
+    /// Whether the listener currently wants translation ON for the active track. Kept across
+    /// same-track lyric refreshes, quality upgrades, and view rebuilds; cleared on track change.
+    private var translationPreferred = false
+    /// In-memory per-track translated cache keyed by `"<trackId>|<targetLanguage>"` so returning to
+    /// a translated song or rebuilding views never drops translations.
+    private var trackCache: [String: CachedTrackTranslation] = [:]
+    private var trackCacheOrder: [String] = []
+    private static let maxTrackCacheEntries = 24
 
     public init(translator: LyricsTranslator = .shared) {
         self.translator = translator
     }
 
-    /// Point the controller at the current track, lyric sheet and language. Any change resets
-    /// both versions to idle and the display to the original, cancelling pending requests.
+    /// Point the controller at the current track, lyric sheet and language.
+    ///
+    /// - Same-track refreshes (e.g. audio quality upgrades, duration updates, or transient nil
+    ///   reloads) preserve active translations and toggle state instead of wiping them.
+    /// - Only a genuine switch to a different track resets translation state and cancels stale work.
     ///
     /// - Parameters:
     ///   - preferredLanguage: `LyricsPreferences.translationLanguage` (blank follows the app).
@@ -88,14 +105,36 @@ public final class LyricsTranslationController {
         let name: String = Self.shouldConvertToTraditionalChinese(target)
             ? "繁體中文"
             : TranslationLanguage.displayName(for: target, in: Locale(identifier: appLanguageTag))
-        if trackId == self.trackId && lines == self.lines && target == targetLanguage {
+
+        let isSameTrack = !trackId.isEmpty && trackId == self.trackId
+
+        // Guard against transient empty trackId/nil lines during view transitions or quality swaps
+        // while the active track already holds translations.
+        if isSameTrack && lines == nil && target == targetLanguage {
             targetLanguageName = name
             if trackMetadata != nil { self.trackMetadata = trackMetadata }
             return
         }
+
+        if trackId == self.trackId && lines == self.lines && target == targetLanguage {
+            targetLanguageName = name
+            if trackMetadata != nil { self.trackMetadata = trackMetadata }
+            ensureConsistencyIfNeeded()
+            return
+        }
+
+        let targetChanged = target != targetLanguage
         let trackChanged = trackId != self.trackId
+        let hadTranslationIntent = isSameTrack && !targetChanged && (
+            translationPreferred || displayMode == .translated || translationState == .loading
+        )
+
         self.trackId = trackId
-        self.trackMetadata = trackMetadata
+        if let trackMetadata {
+            self.trackMetadata = trackMetadata
+        } else if trackChanged {
+            self.trackMetadata = nil
+        }
         self.lines = lines
         if let extracted = Self.extractEmbeddedBilingual(from: lines) {
             self.primaryLines = extracted.primary
@@ -106,18 +145,119 @@ public final class LyricsTranslationController {
         }
         targetLanguage = target
         targetLanguageName = name
+
+        let sourceLines = primaryLines ?? lines ?? []
+        let fingerprint = Self.linesFingerprint(sourceLines)
+        let cacheKey = Self.trackCacheKey(trackId: trackId, target: target)
+
+        // Same-track refresh (e.g. quality upgrade or slightly updated timestamps): keep existing
+        // translations intact without flashing or dropping Chinese lines.
+        if isSameTrack && !targetChanged {
+            if case .ready(let existing) = translationState, !sourceLines.isEmpty,
+               let rebound = Self.rebind(existing, onto: sourceLines) {
+                translationState = .ready(rebound)
+                storeInTrackCache(key: cacheKey, fingerprint: fingerprint, lines: rebound, source: translationSource)
+                if hadTranslationIntent {
+                    displayMode = .translated
+                    translationPreferred = true
+                }
+                return
+            }
+            if !sourceLines.isEmpty, let cached = trackCache[cacheKey], cached.fingerprint == fingerprint,
+               let rebound = Self.rebind(cached.lines, onto: sourceLines) {
+                translationState = .ready(rebound)
+                translationSource = cached.source
+                if hadTranslationIntent {
+                    displayMode = .translated
+                    translationPreferred = true
+                }
+                return
+            }
+            // If lines genuinely changed on the same track (e.g. user picked another lyrics
+            // provider) while translation was ON, seamlessly re-translate instead of silently going blank.
+            configuration += 1
+            translationTask?.cancel()
+            romanizationTask?.cancel()
+            translationState = .idle
+            translationSource = nil
+            romanizationState = .idle
+            if hadTranslationIntent && !sourceLines.isEmpty {
+                translationPreferred = true
+                displayMode = .original
+                startTranslation(allowNotice: false)
+            } else {
+                displayMode = .original
+                translationPreferred = false
+            }
+            return
+        }
+
+        // Genuinely different track or target language changed: cancel stale async tasks and reset.
         configuration += 1
         translationTask?.cancel()
+        translationTask = nil
         romanizationTask?.cancel()
+        romanizationTask = nil
         translationState = .idle
         translationSource = nil
         romanizationState = .idle
         displayMode = .original
+        translationPreferred = false
         if trackChanged { transition = 0 }
+
+        // Warm-restore from in-memory cache if this track was already translated earlier in the
+        // session (leaves displayMode = .original so tapping A文 is instantaneous).
+        if !trackId.isEmpty, !sourceLines.isEmpty,
+           let cached = trackCache[cacheKey], cached.fingerprint == fingerprint,
+           let rebound = Self.rebind(cached.lines, onto: sourceLines) {
+            translationState = .ready(rebound)
+            translationSource = cached.source
+        }
+    }
+
+    /// Self-heals any mismatch where translation is toggled on (e.g. after a view rebuild or lock
+    /// screen resume) but sub-lines are missing: restores immediately from cache or re-queries.
+    public func ensureConsistencyIfNeeded() {
+        let wantsTranslation = translationPreferred || displayMode == .translated
+        guard wantsTranslation else { return }
+        switch translationState {
+        case .ready(let existing):
+            if !existing.isEmpty {
+                if displayMode != .translated { displayMode = .translated }
+            } else {
+                translationState = .idle
+                startTranslation(allowNotice: false)
+            }
+        case .loading:
+            break
+        case .sameLanguage:
+            translationPreferred = false
+            if displayMode == .translated { displayMode = .original }
+        case .idle:
+            guard let source = primaryLines ?? lines, !source.isEmpty else { return }
+            let cacheKey = Self.trackCacheKey(trackId: trackId, target: targetLanguage)
+            let fingerprint = Self.linesFingerprint(source)
+            if let embedded = embeddedTranslation, !embedded.isEmpty,
+               let rebound = Self.rebind(embedded, onto: source) {
+                translationState = .ready(rebound)
+                translationSource = .embedded
+                displayMode = .translated
+                storeInTrackCache(key: cacheKey, fingerprint: fingerprint, lines: rebound, source: .embedded)
+                return
+            }
+            if let cached = trackCache[cacheKey], cached.fingerprint == fingerprint,
+               let rebound = Self.rebind(cached.lines, onto: source) {
+                translationState = .ready(rebound)
+                translationSource = cached.source
+                displayMode = .translated
+                return
+            }
+            startTranslation(allowNotice: false)
+        }
     }
 
     public var showingTranslation: Bool {
-        guard displayMode == .translated, case .ready = translationState else { return false }
+        guard displayMode == .translated, case .ready(let ready) = translationState, !ready.isEmpty else { return false }
         return true
     }
     public var showingRomanization: Bool { displayMode == .romanized }
@@ -136,8 +276,8 @@ public final class LyricsTranslationController {
     /// panel itself always keeps the original words; one mode at a time by construction.
     public var subLines: [LyricLine]? {
         switch displayMode {
-        case .translated: if case .ready(let lines) = translationState { return lines }
-        case .romanized: if case .ready(let lines) = romanizationState { return lines }
+        case .translated: if case .ready(let lines) = translationState, !lines.isEmpty { return lines }
+        case .romanized: if case .ready(let lines) = romanizationState, !lines.isEmpty { return lines }
         case .original: break
         }
         return nil
@@ -147,75 +287,168 @@ public final class LyricsTranslationController {
     public func toggleTranslation() {
         switch translationState {
         case .ready:
-            displayMode = showingTranslation ? .original : .translated
+            let nextShow = !showingTranslation
+            translationPreferred = nextShow
+            displayMode = nextShow ? .translated : .original
             transition += 1
         case .loading:
             break
         case .sameLanguage:
+            translationPreferred = false
+            if displayMode == .translated { displayMode = .original }
             post(.alreadyInLanguage(languageName: targetLanguageName))
         case .idle:
-            if let embedded = embeddedTranslation, !embedded.isEmpty {
-                romanizationTask?.cancel()
-                if romanizationState == .loading { romanizationState = .idle }
-                translationState = .ready(embedded)
-                translationSource = .embedded
-                displayMode = .translated
-                transition += 1
-                DebugLog.i("LyricsTranslation", "source=\(LyricsTranslationSource.embedded.logLabel) track=\(trackId)")
-                return
-            }
-            guard let source = primaryLines ?? lines, !source.isEmpty else { return }
-            translationState = .loading
+            translationPreferred = true
+            startTranslation(allowNotice: true)
+        }
+    }
+
+    private func startTranslation(allowNotice: Bool) {
+        guard let source = primaryLines ?? lines, !source.isEmpty else {
+            translationPreferred = false
+            return
+        }
+        let expectedTrackId = trackId
+        let expectedTarget = targetLanguage
+        let fingerprint = Self.linesFingerprint(source)
+        let cacheKey = Self.trackCacheKey(trackId: expectedTrackId, target: expectedTarget)
+
+        if let embedded = embeddedTranslation, !embedded.isEmpty,
+           let rebound = Self.rebind(embedded, onto: source) {
             romanizationTask?.cancel()
             if romanizationState == .loading { romanizationState = .idle }
-            translationTask?.cancel()
-            let configuration = configuration
-            let (trackId, target, translator, metadata) = (trackId, targetLanguage, translator, trackMetadata)
-            let wantsTraditional = Self.shouldConvertToTraditionalChinese(target)
-            // Execute all network I/O, NetEase alignment, and Hans-Hant conversion off MainActor.
-            let worker = Task.detached(priority: .userInitiated) { () -> (LyricsTranslator.TranslationResult, LyricsTranslationSource?, [LyricLine]?) in
-                let (result, origin) = await translator.translateWithSource(
-                    trackId: trackId,
-                    lines: source,
-                    targetLanguage: target,
-                    metadata: metadata
-                )
-                guard case .translated(let translatedLines, _, _) = result else {
-                    return (result, origin, nil)
-                }
-                let finalLines = wantsTraditional ? Self.toTraditionalChinese(translatedLines) : translatedLines
-                return (result, origin, finalLines)
+            translationState = .ready(rebound)
+            translationSource = .embedded
+            displayMode = .translated
+            translationPreferred = true
+            transition += 1
+            storeInTrackCache(key: cacheKey, fingerprint: fingerprint, lines: rebound, source: .embedded)
+            DebugLog.i("LyricsTranslation", "source=\(LyricsTranslationSource.embedded.logLabel) track=\(expectedTrackId)")
+            return
+        }
+
+        if let cached = trackCache[cacheKey], cached.fingerprint == fingerprint,
+           let rebound = Self.rebind(cached.lines, onto: source) {
+            romanizationTask?.cancel()
+            if romanizationState == .loading { romanizationState = .idle }
+            translationState = .ready(rebound)
+            translationSource = cached.source
+            displayMode = .translated
+            translationPreferred = true
+            transition += 1
+            return
+        }
+
+        translationState = .loading
+        romanizationTask?.cancel()
+        if romanizationState == .loading { romanizationState = .idle }
+        translationTask?.cancel()
+        let configuration = configuration
+        let translator = translator
+        let metadata = trackMetadata
+        let wantsTraditional = Self.shouldConvertToTraditionalChinese(expectedTarget)
+        // Execute all network I/O, NetEase alignment, and Hans-Hant conversion off MainActor.
+        let worker = Task.detached(priority: .userInitiated) { () -> (LyricsTranslator.TranslationResult, LyricsTranslationSource?, [LyricLine]?) in
+            let (result, origin) = await translator.translateWithSource(
+                trackId: expectedTrackId,
+                lines: source,
+                targetLanguage: expectedTarget,
+                metadata: metadata
+            )
+            guard case .translated(let translatedLines, _, _) = result else {
+                return (result, origin, nil)
             }
-            translationTask = Task { @MainActor [weak self] in
-                let (result, origin, preparedLines) = await withTaskCancellationHandler {
-                    await worker.value
-                } onCancel: {
-                    worker.cancel()
-                }
-                guard let self, self.configuration == configuration, !Task.isCancelled else { return }
-                switch result {
-                case .translated:
-                    let finalLines = preparedLines ?? []
-                    if Self.hasMeaningfulDifference(source: source, translated: finalLines) {
-                        self.translationState = .ready(finalLines)
-                        self.translationSource = origin
-                        self.displayMode = .translated
-                        self.transition += 1
-                    } else {
-                        self.translationState = .sameLanguage
-                        self.translationSource = nil
-                        self.post(.alreadyInLanguage(languageName: self.targetLanguageName))
-                    }
-                case .sameLanguage:
+            let finalLines = wantsTraditional ? Self.toTraditionalChinese(translatedLines) : translatedLines
+            return (result, origin, finalLines)
+        }
+        translationTask = Task { @MainActor [weak self] in
+            let (result, origin, preparedLines) = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.trackId == expectedTrackId,
+                  self.configuration == configuration else { return }
+            switch result {
+            case .translated:
+                let rawLines = preparedLines ?? []
+                let alignedLines = Self.rebind(rawLines, onto: source) ?? rawLines
+                if !alignedLines.isEmpty && Self.hasMeaningfulDifference(source: source, translated: alignedLines) {
+                    self.translationState = .ready(alignedLines)
+                    self.translationSource = origin
+                    self.displayMode = .translated
+                    self.translationPreferred = true
+                    self.transition += 1
+                    self.storeInTrackCache(key: cacheKey, fingerprint: fingerprint, lines: alignedLines, source: origin)
+                } else {
                     self.translationState = .sameLanguage
                     self.translationSource = nil
+                    self.translationPreferred = false
+                    if self.displayMode == .translated { self.displayMode = .original }
+                    if allowNotice {
+                        self.post(.alreadyInLanguage(languageName: self.targetLanguageName))
+                    }
+                }
+            case .sameLanguage:
+                self.translationState = .sameLanguage
+                self.translationSource = nil
+                self.translationPreferred = false
+                if self.displayMode == .translated { self.displayMode = .original }
+                if allowNotice {
                     self.post(.alreadyInLanguage(languageName: self.targetLanguageName))
-                case .unavailable:
-                    self.translationState = .idle
-                    self.translationSource = nil
+                }
+            case .unavailable:
+                self.translationState = .idle
+                self.translationSource = nil
+                self.translationPreferred = false
+                if self.displayMode == .translated { self.displayMode = .original }
+                if allowNotice {
                     self.post(.translationUnavailable)
                 }
             }
+        }
+    }
+
+    private func storeInTrackCache(key: String, fingerprint: String, lines: [LyricLine], source: LyricsTranslationSource?) {
+        guard !key.isEmpty, !lines.isEmpty else { return }
+        trackCache[key] = CachedTrackTranslation(fingerprint: fingerprint, lines: lines, source: source)
+        trackCacheOrder.removeAll { $0 == key }
+        trackCacheOrder.append(key)
+        while trackCacheOrder.count > Self.maxTrackCacheEntries {
+            let oldest = trackCacheOrder.removeFirst()
+            trackCache.removeValue(forKey: oldest)
+        }
+    }
+
+    private static func trackCacheKey(trackId: String, target: String) -> String {
+        "\(trackId)|\(target.lowercased())"
+    }
+
+    private static func linesFingerprint(_ lines: [LyricLine]) -> String {
+        var hasher = Hasher()
+        hasher.combine(lines.count)
+        for line in lines {
+            hasher.combine(line.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return "\(lines.count):\(hasher.finalize())"
+    }
+
+    /// Re-binds translated lines 1-to-1 onto `source`'s exact timestamps, end times, and alignment
+    /// so slight timestamp shifts never cause index/timestamp mismatches in the UI.
+    private static func rebind(_ translated: [LyricLine], onto source: [LyricLine]) -> [LyricLine]? {
+        guard !translated.isEmpty, translated.count == source.count else { return nil }
+        return zip(source, translated).map { orig, trans in
+            LyricLine(
+                timeMs: orig.timeMs,
+                text: trans.text,
+                words: trans.words,
+                sungUntilMs: orig.sungUntilMs,
+                background: trans.background,
+                alignment: orig.alignment,
+                timingSource: orig
+            )
         }
     }
 

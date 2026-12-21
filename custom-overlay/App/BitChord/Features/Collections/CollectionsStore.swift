@@ -155,6 +155,12 @@ final class CollectionsStore {
         librarySnapshots[leaving] = page
     }
 
+    /// Cached artist release items (albums / EPs / singles) keyed by artist browseId or normalized
+    /// artist name so album pages can display "More from [Artist]" instantaneously without extra
+    /// network traffic or mutating the active navigation `pages` store.
+    private(set) var artistReleasesCache: [String: [ShelfItem]] = [:]
+    @ObservationIgnored private var artistReleasesInFlight: Set<String> = []
+
     /// Drops cached library snapshots and detail pages when the app language changes so YouTube
     /// Music data reloads with the newly selected `hl`/`gl` locale.
     func invalidateForLanguageChange() {
@@ -162,6 +168,7 @@ final class CollectionsStore {
         libraryFetched = false
         libraryStale = true
         pages.removeAll()
+        artistReleasesCache.removeAll()
     }
 
     /// Signing out drops every snapshot: nothing that was on screen survives a
@@ -842,6 +849,131 @@ final class CollectionsStore {
         guard pageGeneration[browseId] == generation else { return }
         pages[browseId] = loaded
         if let more { await fillIn(browseId, token: more, generation: generation) }
+    }
+
+    // MARK: - Artist other albums (for Album detail page)
+
+    private static func artistReleasesKey(artistId: String?, artistName: String) -> String? {
+        if let artistId = artistId?.trimmingCharacters(in: .whitespacesAndNewlines), !artistId.isEmpty {
+            return "id:\(artistId)"
+        }
+        let normalized = normalizeArtistForMatch(primaryArtistName(artistName))
+        return normalized.isEmpty ? nil : "name:\(normalized)"
+    }
+
+    /// Returns cached other albums/EPs for an album's main artist, excluding the currently viewed
+    /// album (both by `browseId` and by normalized title in case of regional duplicate IDs).
+    func cachedOtherAlbums(
+        artistId: String?,
+        artistName: String,
+        excludingAlbumId: String,
+        excludingTitle: String
+    ) -> [ShelfItem] {
+        guard let key = Self.artistReleasesKey(artistId: artistId, artistName: artistName),
+              let cached = artistReleasesCache[key],
+              !cached.isEmpty else {
+            return []
+        }
+        let normalizedCurrentTitle = Self.normalizeTitleForDedupe(excludingTitle)
+        return cached.filter { item in
+            guard let id = item.browseId, !id.isEmpty else { return false }
+            if id == excludingAlbumId { return false }
+            if !normalizedCurrentTitle.isEmpty,
+               Self.normalizeTitleForDedupe(item.title) == normalizedCurrentTitle {
+                return false
+            }
+            return true
+        }
+    }
+
+    /// Fetches and caches the main artist's albums/EPs asynchronously in the background.
+    /// Reuses an already-loaded `ArtistPage` from `pages` when available to avoid redundant requests.
+    func loadArtistOtherAlbumsIfNeeded(artistId: String?, artistName: String) async {
+        let trimmedName = Self.primaryArtistName(artistName)
+        guard let key = Self.artistReleasesKey(artistId: artistId, artistName: trimmedName) else { return }
+        if artistReleasesCache[key] != nil { return }
+        guard artistReleasesInFlight.insert(key).inserted else { return }
+        defer { artistReleasesInFlight.remove(key) }
+
+        // Fast path: reuse sections if this artist's page is already in memory.
+        if let artistId, !artistId.isEmpty, let existingArtist = pages[artistId], existingArtist.type == .artist,
+           !existingArtist.sections.isEmpty {
+            artistReleasesCache[key] = Self.extractAlbumReleases(from: existingArtist.sections)
+            return
+        }
+
+        do {
+            var resolvedArtist: ArtistPage?
+            if let artistId = artistId?.trimmingCharacters(in: .whitespacesAndNewlines), !artistId.isEmpty {
+                var loaded = try await service.artistPage(artistId)
+                if !trimmedName.isEmpty {
+                    loaded = await resolveMismatchedArtistIfNeeded(browseId: artistId, expectedName: trimmedName, loaded: loaded)
+                }
+                resolvedArtist = loaded
+            } else if !trimmedName.isEmpty {
+                let candidates = try await service.searchArtists(trimmedName)
+                if let matched = candidates.first(where: { Self.artistNamesMatchDirectly(expected: trimmedName, actual: $0.title) }) ?? candidates.first {
+                    resolvedArtist = try await service.artistPage(matched.browseId)
+                }
+            }
+            guard !Task.isCancelled else { return }
+            let releases = resolvedArtist.map { Self.extractAlbumReleases(from: $0.sections) } ?? []
+            artistReleasesCache[key] = releases
+        } catch {
+            if Self.isCancellation(error) || Task.isCancelled { return }
+            // Keep uncached on transient failure so reopening later can retry cleanly.
+        }
+    }
+
+    private static func extractAlbumReleases(from sections: [HomeShelf]) -> [ShelfItem] {
+        let albumShelfKeywords = ["album", "single", "ep", "release", "專輯", "专辑", "單曲", "单曲", "唱片", "精選", "精选"]
+        let excludedShelfKeywords = ["playlist", "video", "fan", "featured", "related", "播放清單", "播放列表", "影片", "视频", "粉絲", "粉丝", "相關", "相关", "精選演出"]
+
+        var prioritized: [ShelfItem] = []
+        var fallback: [ShelfItem] = []
+
+        for shelf in sections {
+            let lowerTitle = shelf.title.lowercased()
+            if excludedShelfKeywords.contains(where: { lowerTitle.contains($0) }) {
+                continue
+            }
+            let isAlbumShelf = albumShelfKeywords.contains(where: { lowerTitle.contains($0) })
+            for item in shelf.items {
+                guard let id = item.browseId, !id.isEmpty else { continue }
+                let kind = BrowseType.of(browseId: id, fallback: .album)
+                guard kind == .album else { continue }
+                // Exclude artist channels (`UC...`) or playlists (`VL...`/`PL...`) even if misclassified.
+                if id.hasPrefix("UC") || id.hasPrefix("VL") || id.hasPrefix("PL") { continue }
+                if isAlbumShelf {
+                    prioritized.append(item)
+                } else {
+                    fallback.append(item)
+                }
+            }
+        }
+
+        let combined = prioritized.isEmpty ? fallback : (prioritized + fallback)
+        var seenIds = Set<String>()
+        var seenTitles = Set<String>()
+        var result: [ShelfItem] = []
+        result.reserveCapacity(min(combined.count, 16))
+        for item in combined {
+            guard let id = item.browseId, seenIds.insert(id).inserted else { continue }
+            let normTitle = normalizeTitleForDedupe(item.title)
+            if !normTitle.isEmpty, !seenTitles.insert(normTitle).inserted { continue }
+            result.append(item)
+            if result.count >= 16 { break }
+        }
+        return result
+    }
+
+    private static func normalizeTitleForDedupe(_ raw: String) -> String {
+        let folded = raw.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+        var scalars = String.UnicodeScalarView()
+        for scalar in folded.unicodeScalars where CharacterSet.alphanumerics.contains(scalar) {
+            scalars.append(scalar)
+        }
+        return String(scalars)
     }
 
     /// Follows a page's continuations, preparing deduplicated rows off the main thread and
