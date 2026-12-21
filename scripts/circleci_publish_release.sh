@@ -155,13 +155,16 @@ for a in stale:
     print(f"  [DELETE] {name} (created_at={created_at}, id={asset_id})")
 PY
 
+# Capture the exact commit that built this IPA before syncing the branch ref.
+BUILT_SHA=$(git rev-parse --short HEAD 2>/dev/null || true)
+
 # Sync explicitly with the branch ref (never the tag of the same name) before editing custom-source.json.
 AUTH_URL="https://x-access-token:${TOKEN}@github.com/${REPO}.git"
 git remote set-url origin "$AUTH_URL"
 git fetch origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
 git reset --hard "refs/remotes/origin/${BRANCH}"
 
-export VERSION BUILD_VERSION IPA_SIZE DOWNLOAD_URL RELEASE_DATE
+export VERSION BUILD_VERSION IPA_SIZE DOWNLOAD_URL RELEASE_DATE BUILT_SHA
 export MIN_OS_VERSION="17.0"
 python3 scripts/update_custom_source.py
 

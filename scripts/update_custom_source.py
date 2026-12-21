@@ -65,8 +65,9 @@ def extract_and_archive_changelog(version: str, iso_date: str) -> str | None:
     return notes
 
 
-def fallback_notes_from_git(version: str, build_version: str) -> str:
-    # Collect commits since the previous bot source update (or fallback to the latest 10 commits).
+def fallback_notes_from_git(version: str, build_version: str, built_sha: str = "") -> str:
+    # Collect commits between the previous bot source update and the built commit (or HEAD).
+    target_ref = built_sha.strip() or "HEAD"
     try:
         prev_bot = subprocess.check_output(
             [
@@ -76,30 +77,45 @@ def fallback_notes_from_git(version: str, build_version: str) -> str:
                 "-n",
                 "1",
                 "--pretty=%H",
+                target_ref,
             ],
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()
-        rev_range = f"{prev_bot}..HEAD" if prev_bot else "-n 10"
-        cmd = ["git", "log", "--pretty=%s"]
+        cmd = ["git", "log", "--pretty=%s%n%b%x1e"]
         if prev_bot:
-            cmd.append(rev_range)
+            cmd.append(f"{prev_bot}..{target_ref}")
         else:
-            cmd.extend(["-n", "10"])
-        raw_commits = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL).splitlines()
+            cmd.extend(["-n", "10", target_ref])
+        raw_log = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL)
     except Exception:
-        raw_commits = []
+        raw_log = ""
 
     bullets: list[str] = []
-    for subj in raw_commits:
-        cleaned = clean_commit_subject(subj)
-        if not cleaned or cleaned.lower().startswith("update custom-source.json"):
+    seen: set[str] = set()
+    for record in raw_log.split("\x1e"):
+        lines = [line.strip() for line in record.splitlines() if line.strip()]
+        if not lines:
             continue
-        bullets.append(f"- {cleaned}")
+        subject = clean_commit_subject(lines[0])
+        if not subject or subject.lower().startswith("update custom-source.json"):
+            continue
+
+        body_bullets = [
+            clean_commit_subject(line.lstrip("-*• ").strip())
+            for line in lines[1:]
+            if line.startswith(("-", "*", "•"))
+        ]
+        entries = [b for b in body_bullets if b] or [subject]
+        for item in entries:
+            if item not in seen:
+                seen.add(item)
+                bullets.append(f"- {item}")
 
     if bullets:
         return "\n".join(bullets)
-    return f"- 例行穩定性與效能優化（v{version} Build {build_version}）"
+    sha_label = f"，Commit {built_sha.strip()}" if built_sha.strip() else ""
+    return f"- 重建版本（與前一版程式碼相同{sha_label}，v{version} Build {build_version}）"
 
 
 def main() -> int:
@@ -109,10 +125,11 @@ def main() -> int:
     download_url = os.environ["DOWNLOAD_URL"].strip()
     date = os.environ["RELEASE_DATE"].strip()
     min_os = os.environ.get("MIN_OS_VERSION", "17.0").strip() or "17.0"
+    built_sha = os.environ.get("BUILT_SHA", "").strip()
 
     notes = extract_and_archive_changelog(version, date)
     if not notes:
-        notes = fallback_notes_from_git(version, build_version)
+        notes = fallback_notes_from_git(version, build_version, built_sha)
 
     with SOURCE_PATH.open("r", encoding="utf-8") as f:
         data = json.load(f)

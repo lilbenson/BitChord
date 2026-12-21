@@ -1,0 +1,61 @@
+# BitChord 客製版永久開發規則（PROJECT_RULES）
+
+> 新對話（含手機雲端接續開發）開始進行任何修改前，請先完整閱讀本檔案並嚴格遵守。
+
+## 1. 分支與程式碼覆蓋架構
+- **唯一目標分支**：固定操作 `lilbenson/BitChord` 的 `custom-ui-1.3.4`（遠端 `origin/custom-ui-1.3.4`），**絕不誤改 `main`**。
+- **推送防同名 Tag 衝突**：因遠端存在同名 tag `custom-ui-1.3.4`，拉取與推送請明確指定分支 ref：
+  ```bash
+  git fetch origin refs/heads/custom-ui-1.3.4:refs/remotes/origin/custom-ui-1.3.4
+  git push origin HEAD:refs/heads/custom-ui-1.3.4
+  ```
+- **客製程式碼位置**：所有客製 UI 與功能修改一律寫在 `custom-overlay/` 底下對應完整路徑（例如 `custom-overlay/App/BitChord/...`、`custom-overlay/BitChordKit/...`）。
+  - 建置腳本 `scripts/build-custom-ipa.sh` 會先 checkout 上游 `1.0.2` 基底（`390b05884987c018b2efffaef535a92d9f3d9999`），再執行 `cp -R custom-overlay/. "$WORK/base/"` 覆蓋後編譯 IPA。
+  - `.circleci/config.yml` 與 `custom-overlay/.circleci/config.yml` 必須保持同步（皆為 `manual_build.default: true`）。
+- **正則安全守則**：嚴禁使用 `try! NSRegularExpression` 或 `preconditionFailure` 初始化正則，亦不可在 Swift raw string 內寫 `\u{...}`；一律使用安全建構與合法 ICU 語法。
+
+## 2. 嚴格禁區（絕對禁止更動）
+1. **核心音訊與播放引擎**：絕不改動核心音訊管線、緩衝區、DSP、`AudioPlayerEngine`、`PlaybackDeck`、`AudioPipeline`、`SourceResolver`、`PlaybackPolicy`，以及**播放頁空間音訊按鈕**。
+2. **識別資訊**：絕不改動 Bundle ID（`com.music.bitchord`）。
+3. **已穩定修正的佈局與功能**：絕不隨意重構或破壞 `RootTabView`／`MiniPlayer` 的硬體底欄 `safeAreaInset` 與鍵盤避讓邏輯、歌單直向搜尋框防遮擋 `scrollTo("search")`、搜尋收合動畫、設定頁空間音訊位置、Cover Flow、首頁節慶歌單與排行榜。
+4. **最小幅度修改與機密保護**：僅修改本次任務相關檔案；嚴禁提交或推送 `.env`、`.cm_last_build` 或任何 API Token。
+
+## 3. SideStore 發布與 CI 規則
+- **繁體中文更新說明＋版號遞增**：
+  - 每次功能或 UI 修改，必須在根目錄 `CHANGELOG.md` 的 `## [Unreleased]` 撰寫清楚的繁體中文條列說明。
+  - 每次打包必須遞增 `MARKETING_VERSION` 與 `CURRENT_PROJECT_VERSION`（`scripts/build-custom-ipa.sh` 自動從 `custom-source.json` 遞增並產出唯一檔名 `BitChord-<VERSION>-<BUILD>.ipa`），並由 `scripts/update_custom_source.py` 將繁中改動說明寫入 `custom-source.json` 的 `versionDescription` 與 `versions[0].localizedDescription`（若未寫 `CHANGELOG.md` 則自動擷取自上一版以來的 git commit 條列）。
+- **CI 防無限迴圈（`[skip ci]` 規則）**：
+  - 推送至 `custom-ui-1.3.4` 預設自動觸發 CircleCI 打包與 GitHub Release 上傳（保留最新 3 份 `.ipa`）。
+  - **CI 自動回寫 `custom-source.json` 與 `CHANGELOG.md` 的 commit 必須帶 `[skip ci]`**，防止無限迴圈。
+  - 僅備份進度或更新文件、不想觸發打包時，亦請在 commit 訊息加上 `[skip ci]`。
+- **SideStore 訂閱網址**：
+  - 務必使用明確分支路徑：`https://raw.githubusercontent.com/lilbenson/BitChord/refs/heads/custom-ui-1.3.4/custom-source.json`（GitHub Raw CDN 約有 3–5 分鐘快取）。
+
+## 4. 效能規則
+- **禁止捲動期間每幀重繪 SwiftUI**：歌單滾輪／捲動條與橫向卡片列表嚴禁在捲動或拖曳時每幀寫入 SwiftUI `@State` 導致整頁重繪。
+- **建議實作方式**：
+  - 快速滾輪採純 UIKit 層（透過 `NSKeyValueObservation` 監聽 `UIScrollView`、直接更新 `CALayer` 與 `UIScrollView.contentOffset.y`），保持直橫向 60/120Hz 零卡頓。
+  - 橫向卡片／視覺過渡優先採用 iOS 原生 `scrollTransition`、單一門檻隔離觀測或 GPU 快取（`.drawingGroup()`）。
+
+## 5. 目前進度追蹤
+
+### 已完成並已打包發布於 `custom-ui-1.3.4`
+- **v1.3.46 (Build 66, `d150603` → `d805bf0`)**
+  - **歌單／專輯與播放紀錄頁滾輪「方案 A」好拉優化（純 UIKit 防卡頓）**：保留貼齊最右緣 3pt 極細霧白質感（僅進入歌曲列表區顯示、封面區與不可捲動狀態隱藏並停用觸控）；右側補上 36pt 透明感應熱區（避開橫向安全區／動態島與圓角）並將歌曲列「•••」與「＋」按鈕左移錯開（右側保留 38pt 淨空）；觸碰即無延遲平滑加粗至 6.5pt 並觸發輕量 Haptic 回饋，拖曳直接調整 `UIScrollView.contentOffset.y` 與 `CALayer`，全程零 SwiftUI `@State` 重繪。
+  - **歌詞頁翻譯修復、按鈕靠右與雙語同步跟唱**：修復 Google 繁中模型損毀私用區分隔符與內嵌雙語誤判導致「亮白底無譯文」的根因，改以 ASCII 編號標記（`[[[0001]]]`）＋多層備援直接逐句翻譯目前載入歌詞為繁體中文（`zh-TW` / `zh-Hant`，記憶體＋磁碟快取 v4、中文歌自動略過、中央低干擾狀態膠囊）；「A/文」移至控制列最右緣與左側地球分開對齊，加高底部完全遮罩區（56pt 漸層＋54pt 完全透明）杜絕按鈕遮字；繁中譯文左緣對齊原文、緊貼下方 4pt、字級約原文 68%–70%（`23pt`/`21pt` Medium、不透明度 `0.78`），同列綁定時間軸同步逐字高亮／放大／模糊淡出，開關翻譯維持演唱句捲動錨點不亂跳。
+- **v1.3.45 (Build 65, `ecb2429` → `2249a3a`)**
+  - 歌單內「搜尋此清單」補齊下滑互動收鍵盤、點框外（含橫向左側封面區與列表空白處）收鍵盤／空關鍵字同步關閉搜尋列，以及直橫一致的淡出＋滑動收合動畫。
+  - 設定頁「空間音訊」開關移至「音質」區塊中「杜比全景聲 (Dolby Atmos)」正下方、「直接來源串流」上方。
+  - 首頁「立即收聽 → 最近播放」實作經典蘋果 Cover Flow 質感（`HomeShelves.swift` 的 `CoverFlowStyle` 集中可調常數，原生 `scrollTransition` + `viewAligned`）。
+- **v1.3.42 (Build 62, `bd7222b`)**
+  - 直向浮動 TabBar＋MiniPlayer `safeAreaInset` 與鍵盤避讓修復、歌單直向搜尋框防遮擋 `scrollTo("search")` 定位。
+  - 首頁「專輯和單曲」下方新增「節慶與季節應景歌單」（國曆／農曆 8 大節慶與四季主題＋每日快取）。
+  - 探索頁新增「熱門排行榜」入口與專區（台灣／全球／日韓／飆升榜＋4 小時快取）。
+
+### 待辦項目清單
+- [ ] **真機驗證 v1.3.46 (Build 66)**（透過 SideStore 更新）：
+  - [ ] 驗證歌單／專輯與播放紀錄頁「方案 A」滾輪（封面區隱藏、歌曲區 3pt 極細霧白、36pt 熱區即拉即跟手＋6.5pt 加粗＋輕量震動、`•••` 不搶觸控、橫向順暢不卡頓且避開動態島與圓角）。
+  - [ ] 驗證歌詞頁「A/文」靠右對齊、底部不遮字、英／日／韓／Live 現場版繁中雙語翻譯正常顯示、逐字同步跟唱高亮與開關錨點不亂跳、中文歌略過提示與離線失敗提示。
+  - [ ] 驗證設定頁「空間音訊」位置、歌單搜尋收合手勢與直向防遮擋。
+- [ ] **Cover Flow 視覺手感微調**：依真機觀感調整 `HomeShelves.swift` 中 `CoverFlowStyle` 的傾角（`36°`）、縮放（`0.84`）、間距（`6pt`）、透視深度（`0.55`）等常數。
+- [ ] **確認 SideStore 訂閱來源**：確認已使用 `https://raw.githubusercontent.com/lilbenson/BitChord/refs/heads/custom-ui-1.3.4/custom-source.json` 並正常讀取 v1.3.46 繁中更新日誌。
