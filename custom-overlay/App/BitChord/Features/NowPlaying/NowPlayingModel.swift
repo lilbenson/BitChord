@@ -51,9 +51,13 @@ final class NowPlayingModel {
                 if panes.pane != .lyrics {
                     lyricsOpenedFromStrip = false
                 }
+                beginPaneTransition()
             }
         }
     }
+    /// True during the ~0.36 s Cover ↔ Lyrics / Queue switch so expensive live per-row blurs and
+    /// title marquee re-measurements pause until the spring settles.
+    private(set) var isPaneTransitioning = false
     /// True when the lyrics panel was opened by tapping the single-line lyric preview strip above
     /// the scrubber, enabling the dedicated zoom-and-rise transition directly to the active line.
     var lyricsOpenedFromStrip = false
@@ -92,6 +96,7 @@ final class NowPlayingModel {
     var volumeDragging = false
 
     @ObservationIgnored var persistPane: ((LastPlayerScreen) -> Void)?
+    @ObservationIgnored private var paneTransitionTask: Task<Void, Never>?
     @ObservationIgnored private var lastEntry: String?
     @ObservationIgnored private var lastStream: ResolvedStream?
 
@@ -129,6 +134,20 @@ final class NowPlayingModel {
         }
     }
 
+    private func beginPaneTransition() {
+        paneTransitionTask?.cancel()
+        if !isPaneTransitioning {
+            isPaneTransitioning = true
+        }
+        paneTransitionTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(360))
+            guard !Task.isCancelled, let self else { return }
+            withAnimation(.easeOut(duration: 0.22)) {
+                self.isPaneTransitioning = false
+            }
+        }
+    }
+
     /// How long the deck stands under the lyrics untouched before going (Android's
     /// `LYRICS_CONTROLS_IDLE_MS`).
     nonisolated static let lyricsControlsIdle: Duration = .seconds(5)
@@ -139,6 +158,7 @@ final class NowPlayingModel {
     var lyricsPanelChrome: LyricsPanelChrome {
         LyricsPanelChrome(
             controlsOpen: panes.lyricsControlsOpen,
+            transitioning: isPaneTransitioning,
             onRevealControls: { [weak self] in self?.setLyricsControls(open: true) },
             onHideControls: { [weak self] in self?.setLyricsControls(open: false) }
         )

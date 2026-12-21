@@ -424,7 +424,6 @@ struct CollectionsSongRow: View {
         // Subscribe ONLY to this song's isolated per-track state so track switches / quality
         // upgrades update at most 2 rows instead of redrawing the entire 500+ song playlist.
         let rowState = player.rowPlaybackState(for: song)
-        let swipePlayNext = player.settings.swipeToPlayNext
         CollectionsSongRowBody(
             song: song,
             trackNumber: trackNumber,
@@ -433,13 +432,13 @@ struct CollectionsSongRow: View {
             downloadedTint: downloadedTint,
             activeTint: activeTint,
             swipeToQueue: swipeToQueue,
-            swipePlayNext: swipePlayNext,
             trailingPadding: trailingPadding,
             isCurrent: rowState.isCurrent,
             isPlaying: rowState.isPlaying,
             onTap: onTap,
             onMore: onMore,
-            onSwipeQueue: { player.queueFromSwipe(song) }
+            onPlayNext: { player.playNext([song]) },
+            onAddToQueue: { player.addToQueue([song]) }
         )
         .equatable()
     }
@@ -454,13 +453,13 @@ private struct CollectionsSongRowBody: View, Equatable {
     let downloadedTint: Color?
     let activeTint: Color
     let swipeToQueue: Bool
-    let swipePlayNext: Bool
     let trailingPadding: CGFloat
     let isCurrent: Bool
     let isPlaying: Bool
     let onTap: () -> Void
     let onMore: () -> Void
-    let onSwipeQueue: () -> Void
+    let onPlayNext: () -> Void
+    let onAddToQueue: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.song == rhs.song
@@ -469,7 +468,6 @@ private struct CollectionsSongRowBody: View, Equatable {
             && lhs.isPlaying == rhs.isPlaying
             && lhs.trailingPadding == rhs.trailingPadding
             && lhs.swipeToQueue == rhs.swipeToQueue
-            && lhs.swipePlayNext == rhs.swipePlayNext
             && lhs.subtitleColor == rhs.subtitleColor
             && lhs.titleColor == rhs.titleColor
             && lhs.downloadedTint == rhs.downloadedTint
@@ -525,10 +523,11 @@ private struct CollectionsSongRowBody: View, Equatable {
             Haptics.shared.play(.tap)
             onMore()
         }
-        .modifier(SwipeToQueue(enabled: swipeToQueue, playNext: swipePlayNext, action: onSwipeQueue))
+        .modifier(SwipeToQueue(enabled: swipeToQueue, onPlayNext: onPlayNext, onAddToQueue: onAddToQueue))
         .animation(.easeInOut(duration: 0.18), value: isCurrent)
         .modifier(SongRowAccessibility(song: song, isCurrent: isCurrent, onTap: onTap, onMore: onMore))
-        .accessibilityAction(named: Text(swipePlayNext ? L10n.playNext : L10n.addToQueue), onSwipeQueue)
+        .accessibilityAction(named: Text(L10n.playNext), onPlayNext)
+        .accessibilityAction(named: Text(L10n.addToQueue), onAddToQueue)
     }
 
     @ViewBuilder

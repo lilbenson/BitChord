@@ -770,9 +770,11 @@ private struct ChartTrackRow: View {
             Haptics.shared.play(.tap)
             onMore()
         }
-        .modifier(SwipeToQueue(enabled: true, playNext: player.settings.swipeToPlayNext) {
-            player.queueFromSwipe(song)
-        })
+        .modifier(SwipeToQueue(
+            enabled: true,
+            onPlayNext: { player.playNext([song]) },
+            onAddToQueue: { player.addToQueue([song]) }
+        ))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel("#\(rank), \(song.title), \(song.artist)")

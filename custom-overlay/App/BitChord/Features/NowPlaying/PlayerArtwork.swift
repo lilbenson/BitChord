@@ -25,10 +25,36 @@ final class PlayerArtworkLoader {
 
     private(set) var url: URL?
     private(set) var image: UIImage?
+    /// In-memory stand-in cover decoded once for the active song so both the lyrics-mode small
+    /// thumbnail and the main-mode large cover share one pre-decoded `UIImage` with zero
+    /// synchronous disk I/O during Cover ↔ Lyrics transitions.
+    @ObservationIgnored private var cachedStandInKey: String?
+    @ObservationIgnored private var cachedStandInImage: UIImage?
     /// Which go at this cover we are on.
     private(set) var attempt = 0
 
     var loaded: Bool { image != nil }
+
+    /// Returns the shared pre-decoded cover image for `song`: the high-res player image once
+    /// loaded, or the cached in-memory row thumbnail stand-in without blocking the Main Thread.
+    func sharedImage(for song: Song?) -> UIImage? {
+        if let image { return image }
+        let key = song?.thumbnailUrl
+        if key == cachedStandInKey, let cachedStandInImage {
+            return cachedStandInImage
+        }
+        guard let raw = key,
+              let thumbURL = Artwork.resized(raw, to: ArtworkSize.row).flatMap(URL.init(string:)) else {
+            return nil
+        }
+        // Memory-only lookup during render passes so Cover ↔ Lyrics animations never hit disk I/O.
+        if let mem = ArtworkImageCache.shared.memoryImage(for: thumbURL, pixels: ArtworkSize.row) {
+            cachedStandInKey = key
+            cachedStandInImage = mem
+            return mem
+        }
+        return nil
+    }
 
     typealias Fetch = @Sendable (URL) async -> UIImage?
 
@@ -118,7 +144,11 @@ final class PlayerArtworkLoader {
             self.url = url
             attempt = 0
             // Two tracks off one album share a cover: keep it on screen rather than blanking it.
-            if url == nil { image = nil }
+            if url == nil {
+                image = nil
+                cachedStandInKey = nil
+                cachedStandInImage = nil
+            }
         }
         guard let url else { return }
         if let cached = ArtworkImageCache.shared.memoryImage(for: url) {

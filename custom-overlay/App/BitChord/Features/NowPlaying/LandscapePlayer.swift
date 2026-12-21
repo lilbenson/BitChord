@@ -38,12 +38,13 @@ struct LandscapePlayer: View {
         let columnGap: CGFloat = compact ? 24 : 32
         ZStack(alignment: .top) {
             PlayerArtworkBlurBackdrop(url: PlayerArtworkLoader.url(for: song), palettes: app.palettes)
+                .drawingGroup()
                 .dockFade()
             HStack(spacing: columnGap) {
                 // Pure artwork column: adapts to the cover's natural aspect ratio (square, portrait,
                 // or 16:9 MV) inside 96% column width × 88% safe-area height with zero cropping.
                 GeometryReader { geo in
-                    let cover = model.artwork.image ?? PlayerArtworkLoader.standIn(for: song)
+                    let cover = model.artwork.sharedImage(for: song)
                     let artSize = PlayerArtworkLoader.fittedSize(
                         for: cover,
                         maxWidth: geo.size.width * 0.96,
@@ -248,7 +249,7 @@ struct LandscapePlayer: View {
         GeometryReader { proxy in
             if let slot = slots.last(where: { $0.surface == .landscape }) {
                 let rect = proxy[slot.bounds]
-                let image = model.artwork.image ?? PlayerArtworkLoader.standIn(for: song)
+                let image = model.artwork.sharedImage(for: song)
                 let pose = ArtworkPose(
                     scale: PlayerArtworkPose.landscapeScale(isPlaying: player.playWhenReady, scrubbing: model.scrub.scrubbing),
                     offset: CGSize(width: PlayerSkipSwipe.artworkOffset(translation: model.swipeTranslation), height: 0)

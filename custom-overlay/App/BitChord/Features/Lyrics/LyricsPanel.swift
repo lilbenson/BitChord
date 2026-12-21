@@ -281,8 +281,8 @@ struct LyricsPanelContent: View {
                     initialPositionMs: initialPositionMs,
                     centerOnInitialOpen: centerOnInitialOpen,
                     playing: isPlaying && chrome.active,
-                    blurEnabled: settings.lyricsBlur && !settings.reduceDynamicBlur,
-                    glowing: !reduceMotion && !settings.reduceDynamicBlur && settings.lyricsBlur,
+                    blurEnabled: settings.lyricsBlur && !settings.reduceDynamicBlur && !chrome.transitioning,
+                    glowing: !reduceMotion && !settings.reduceDynamicBlur && settings.lyricsBlur && !chrome.transitioning,
                     rises: !systemReduceMotion,
                     reduceMotion: reduceMotion,
                     systemReduceMotion: systemReduceMotion,
@@ -517,14 +517,16 @@ private struct LyricsList: View {
                     }
                 }
                 .padding(.horizontal, max(chrome.bleed - LyricsPanelMetrics.glowRoom, 4) + 6)
-                // Room to scroll the last line cleanly above the bottom globe / translate discs.
-                .padding(.bottom, max(viewportHeight * 0.68, 140))
+                // Compact bottom tail clearance (~152 pt total with discs, ~76 pt fullscreen) so
+                // scrolling to the end keeps the last original + translated line naturally in the
+                // lower half above the 110 pt bottom fade & globe/translate lane without 2/3 void.
+                .padding(.bottom, showsBottomDiscs ? 28 : 20)
                 .animation(reduceMotion ? nil : LyricMotion.easing(milliseconds: 360), value: subLines == nil)
             }
             .scrollBounceBehavior(.basedOnSize)
             // The followed line rests at this margin, whatever its height: see followAnchor.
             .contentMargins(.top, LyricsPanelMetrics.followTop, for: .scrollContent)
-            .contentMargins(.bottom, showsBottomDiscs ? 116 : 28, for: .scrollContent)
+            .contentMargins(.bottom, showsBottomDiscs ? 124 : 56, for: .scrollContent)
             .coordinateSpace(name: Self.space)
             // Masked before bleeding out: a mask applied after the negative padding is sized to the
             // panel's own column, which shaved the bloom and every start-aligned line's first

@@ -272,8 +272,18 @@ private struct PortraitPlayer: View {
         let spread = self.spread
         let deckShown = model.panes.deckShown(picking: lyricsShare?.picking ?? false)
         ZStack(alignment: .top) {
-            backdrop(main: main, seam: hero ? bannerHeight : 0)
-                .dockFade()
+            PortraitBackdropView(
+                url: PlayerArtworkLoader.url(for: song),
+                trackKey: song.videoId,
+                main: main,
+                seam: hero ? bannerHeight : 0,
+                legacyMeshGradient: settings.legacyMeshGradient,
+                reduceDynamicBlur: settings.reduceDynamicBlur,
+                reduceMotion: reduceAnimation,
+                model: model,
+                palettes: app.palettes
+            )
+            .dockFade()
             if hero, bannerHeight > 0 {
                 PlayerHeroBanner(
                     image: artworkImage,
@@ -351,8 +361,18 @@ private struct PortraitPlayer: View {
         }
         .coordinateSpace(.named(Self.space))
         // The one real artwork, drawn over the faded player and placed by the dock.
+        // Isolated into its own subview so playWhenReady / swipeTranslation / queuePull changes
+        // never re-evaluate PortraitPlayer's body or backdrop during Cover ↔ Lyrics transitions.
         .overlayPreferenceValue(ArtworkSlotKey.self) { slots in
-            artworkOverlay(slots, main: main, hero: hero)
+            PortraitArtworkOverlay(
+                slots: slots,
+                song: song,
+                model: model,
+                main: main,
+                hero: hero,
+                reduceAnimation: reduceAnimation,
+                onCanvasFrame: canvasFrameHandler(main: true)
+            )
         }
         .onChange(of: heroMode, initial: true) { _, now in
             router.nowPlaying.reportBanner(now)
@@ -439,29 +459,6 @@ private struct PortraitPlayer: View {
 
     // MARK: Backdrop
 
-    @ViewBuilder
-    private func backdrop(main: Bool, seam: CGFloat) -> some View {
-        let url = PlayerArtworkLoader.url(for: song)
-        ZStack {
-            ArtworkMeshBackdropStyle.fallback.color
-            if settings.legacyMeshGradient {
-                PlayerLegacyMeshBackdrop(palette: model.legacyPalette.palette, trackKey: song.videoId, reduceMotion: reduceAnimation)
-            } else {
-                PlayerMeshBackdrop(
-                    mesh: model.mesh.currentMesh(for: url),
-                    seam: seam,
-                    reduceBlur: settings.reduceDynamicBlur,
-                    reduceMotion: reduceAnimation
-                )
-            }
-            // The lyrics and the queue have no artwork edge to continue from, so they stand on
-            // one blurred copy of the cover instead. Kept mounted; only its opacity changes.
-            PlayerArtworkBlurBackdrop(url: url, palettes: app.palettes)
-                .opacity(main ? 0 : 1)
-                .animation(.easeInOut(duration: 0.36), value: main)
-        }
-    }
-
     /// The status bar always sits on light glyphs; this gradient gives them their contrast,
     /// following the cover's top band rather than flipping the glyphs per cover. A panel gets a
     /// modest floor.
@@ -507,7 +504,7 @@ private struct PortraitPlayer: View {
                 // Absorbs remaining room between the artwork and credits so the credits,
                 // lyric+scrubber, and transport blocks stay aligned with equal spacing.
                 Spacer(minLength: minGap)
-                PlayerCredits(song: song, model: model)
+                PlayerCredits(song: song, model: model, pauseMarquee: model.isPaneTransitioning)
                     .padding(.horizontal, max(Self.portraitControlGutter - Self.portraitArtGutter, 0))
                     .matchedGeometryEffect(id: "credits", in: namespace, properties: .position, anchor: .leading)
             }
@@ -515,10 +512,9 @@ private struct PortraitPlayer: View {
         }
         .contentShape(Rectangle())
         .gesture(artworkDrag)
-        .transition(.asymmetric(
-            insertion: .opacity.animation(.easeOut(duration: 0.24).delay(0.10)),
-            removal: .opacity.animation(.easeIn(duration: 0.14))
-        ))
+        // Keep the matched credits continuously visible (no delayed fade-in gap) while the artwork
+        // overlay smoothly scales between the small lyrics thumbnail and the full-size sleeve.
+        .transition(.identity)
     }
 
     /// The card's place in the layout. The artwork itself is drawn by ``artworkOverlay``.
@@ -532,43 +528,9 @@ private struct PortraitPlayer: View {
             .overlay(alignment: .bottom) { skipHint(side: min(size.width, size.height)) }
     }
 
-    /// The cover as the player shows it: its own, or the mini player's until that is in memory.
+    /// Shared pre-decoded cover image (zero disk I/O during animation frames).
     private var artworkImage: UIImage? {
-        model.artwork.image ?? PlayerArtworkLoader.standIn(for: song)
-    }
-
-    /// The sleeve (the card, or the thumb over a panel), once, above the player and outside its
-    /// fade, and the stats on its foot. The banner is the sleeve's stand-in on the main pane.
-    private func artworkOverlay(_ slots: [ArtworkSlot], main: Bool, hero: Bool) -> some View {
-        let surface: ArtworkSurface = main ? .card : .thumb
-        return GeometryReader { proxy in
-            if let slot = slots.last(where: { $0.surface == surface }) {
-                let rect = proxy[slot.bounds]
-                let image = artworkImage
-                let pose = main && !hero ? ArtworkPose(
-                    scale: PlayerArtworkPose.portraitScale(isPlaying: player.playWhenReady),
-                    offset: CGSize(width: PlayerSkipSwipe.artworkOffset(translation: model.swipeTranslation), height: -model.queuePull * 36)
-                ) : .rest
-                ZStack {
-                    if !(main && hero) {
-                        PlayerSleeve(
-                            image: image,
-                            canvas: main ? model.canvas.canvas : nil,
-                            isPlaying: player.isPlaying,
-                            pausedForTransition: router.nowPlaying.isMoving,
-                            preserveAspectRatio: main,
-                            onCanvasRendered: { model.canvas.rendered = $0 },
-                            onCanvasFrame: canvasFrameHandler(main: true)
-                        )
-                        .docked(open: rect, shape: ArtworkShape(corner: main ? 12 : 6, castsShadow: image != nil), pose: pose)
-                        .animation(reduceAnimation ? nil : NowPlayingMotion.collapse, value: main)
-                        .animation(reduceAnimation ? nil : .spring(response: 0.55, dampingFraction: 0.62), value: player.playWhenReady)
-                        .transition(.opacity)
-                    }
-                }
-            }
-        }
-        .allowsHitTesting(false)
+        model.artwork.sharedImage(for: song)
     }
 
     /// A glyph under the sleeve that fades in with the drag to say which way a release would skip.
@@ -603,13 +565,14 @@ private struct PortraitPlayer: View {
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { withAnimation(NowPlayingMotion.collapse) { model.panes.showMain() } }
                     .accessibilityIdentifier("nowPlaying.thumbnail")
-                PlayerCredits(song: song, model: model, compact: true)
+                PlayerCredits(song: song, model: model, compact: true, pauseMarquee: model.isPaneTransitioning)
                     .matchedGeometryEffect(id: "credits", in: namespace, properties: .position, anchor: .leading)
             }
             .frame(height: NowPlayingLayout.headerHeight)
             .padding(.top, 8)
             .contentShape(Rectangle())
             .gesture(dismissDrag)
+            .transition(.identity)
             Group {
                 if model.panes.lyricsOpen {
                     // Only the portrait player puts its deck away; the landscape one leaves the
@@ -646,9 +609,9 @@ private struct PortraitPlayer: View {
         }
         return .asymmetric(
             insertion: .opacity
-                .combined(with: .offset(y: 16))
-                .animation(.easeOut(duration: 0.24).delay(0.10)),
-            removal: .opacity.animation(.easeIn(duration: 0.14))
+                .combined(with: .offset(y: 14))
+                .animation(.easeOut(duration: 0.22).delay(0.08)),
+            removal: .opacity.animation(.easeIn(duration: 0.12))
         )
     }
 
@@ -815,5 +778,92 @@ private struct PlayerDeckRevealLayout: Layout {
         let size = deck.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
         // No translation of its own: the shrinking frame moves the deck's top.
         deck.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(size))
+    }
+}
+
+// MARK: - GPU-isolated Backdrop & Artwork Overlay
+
+/// Isolated backdrop subview rasterized onto a GPU backing layer (`.drawingGroup()`) so high-
+/// frequency playback updates and Cover ↔ Lyrics layout transitions never re-evaluate or stall
+/// the mesh gradient and full-cover blur layers.
+private struct PortraitBackdropView: View {
+    let url: URL?
+    let trackKey: String
+    let main: Bool
+    let seam: CGFloat
+    let legacyMeshGradient: Bool
+    let reduceDynamicBlur: Bool
+    let reduceMotion: Bool
+    let model: NowPlayingModel
+    let palettes: ArtworkPaletteCache
+
+    var body: some View {
+        ZStack {
+            ArtworkMeshBackdropStyle.fallback.color
+            if legacyMeshGradient {
+                PlayerLegacyMeshBackdrop(palette: model.legacyPalette.palette, trackKey: trackKey, reduceMotion: reduceMotion)
+            } else {
+                PlayerMeshBackdrop(
+                    mesh: model.mesh.currentMesh(for: url),
+                    seam: seam,
+                    reduceBlur: reduceDynamicBlur,
+                    reduceMotion: reduceMotion
+                )
+            }
+            // The lyrics and the queue stand on one pre-blurred copy of the cover. Kept mounted
+            // inside the rasterized backdrop group; only its opacity crossfades cleanly.
+            PlayerArtworkBlurBackdrop(url: url, palettes: palettes)
+                .opacity(main ? 0 : 1)
+                .animation(.easeInOut(duration: 0.34), value: main)
+        }
+        .drawingGroup()
+    }
+}
+
+/// Isolated artwork overlay hosting the single shared pre-decoded `UIImage` across Cover Mode and
+/// Lyrics Mode so `playWhenReady`, `swipeTranslation`, and `queuePull` never invalidate the rest
+/// of `PortraitPlayer` during transitions.
+private struct PortraitArtworkOverlay: View {
+    let slots: [ArtworkSlot]
+    let song: Song
+    let model: NowPlayingModel
+    let main: Bool
+    let hero: Bool
+    let reduceAnimation: Bool
+    let onCanvasFrame: ((ArtworkPixels) -> Void)?
+
+    @Environment(PlayerController.self) private var player
+    @Environment(AppRouter.self) private var router
+
+    var body: some View {
+        let surface: ArtworkSurface = main ? .card : .thumb
+        GeometryReader { proxy in
+            if let slot = slots.last(where: { $0.surface == surface }) {
+                let rect = proxy[slot.bounds]
+                let image = model.artwork.sharedImage(for: song)
+                let pose = main && !hero ? ArtworkPose(
+                    scale: PlayerArtworkPose.portraitScale(isPlaying: player.playWhenReady),
+                    offset: CGSize(width: PlayerSkipSwipe.artworkOffset(translation: model.swipeTranslation), height: -model.queuePull * 36)
+                ) : .rest
+                ZStack {
+                    if !(main && hero) {
+                        PlayerSleeve(
+                            image: image,
+                            canvas: main ? model.canvas.canvas : nil,
+                            isPlaying: player.isPlaying,
+                            pausedForTransition: router.nowPlaying.isMoving || model.isPaneTransitioning,
+                            preserveAspectRatio: main,
+                            onCanvasRendered: { model.canvas.rendered = $0 },
+                            onCanvasFrame: onCanvasFrame
+                        )
+                        .docked(open: rect, shape: ArtworkShape(corner: main ? 12 : 6, castsShadow: image != nil), pose: pose)
+                        .animation(reduceAnimation ? nil : NowPlayingMotion.collapse, value: main)
+                        .animation(reduceAnimation ? nil : .spring(response: 0.55, dampingFraction: 0.62), value: player.playWhenReady)
+                        .transition(.opacity)
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
     }
 }

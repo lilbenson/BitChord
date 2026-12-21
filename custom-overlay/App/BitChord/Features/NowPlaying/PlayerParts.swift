@@ -94,6 +94,9 @@ struct PlayerCredits: View {
     /// copies of a long title; in the narrow right column both copies are visible at once
     /// mid-scroll and read as two overlapping titles, so landscape never marquees.
     var staticTitle = false
+    /// Temporarily pauses marquee re-measurement & scrolling during Cover ↔ Lyrics transitions so
+    /// the title and artist glide continuously without flickering or dropping frames.
+    var pauseMarquee = false
 
     @Environment(PlayerController.self) private var player
     @Environment(AppModel.self) private var app
@@ -113,7 +116,7 @@ struct PlayerCredits: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityIdentifier("nowPlaying.title")
                     } else {
-                        PlayerMarqueeText(text: song.title, font: compact ? .headline : .title3.weight(.bold), enabled: !compact,
+                        PlayerMarqueeText(text: song.title, font: compact ? .headline : .title3.weight(.bold), enabled: !compact && !pauseMarquee,
                                     onOverflowChange: { titleOverflowing = $0 })
                             .accessibilityIdentifier("nowPlaying.title")
                     }
@@ -137,7 +140,7 @@ struct PlayerCredits: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         PlayerMarqueeText(text: song.artist, font: compact ? .subheadline.weight(.medium) : .title3.weight(.medium),
-                                    color: .white.opacity(0.55), enabled: !compact,
+                                    color: .white.opacity(0.55), enabled: !compact && !pauseMarquee,
                                     startDelay: titleOverflowing ? PlayerMarqueeText.artistStagger : 0)
                     }
                 }
@@ -147,9 +150,7 @@ struct PlayerCredits: View {
                     .accessibilityIdentifier("nowPlaying.artist")
             }
             .padding(.trailing, staticTitle ? 12 : 0)
-            .id("\(song.title)\u{1F}\(song.artist)")
-            .transition(.opacity)
-            .animation(.easeInOut(duration: 0.3), value: "\(song.title)\u{1F}\(song.artist)")
+            .animation(.easeInOut(duration: 0.25), value: "\(song.title)\u{1F}\(song.artist)")
             if app.accounts.isSignedIn && song.localUri == nil {
                 let liked = player.likeStatus(of: song) == .like
                 Button {
@@ -522,8 +523,8 @@ enum PlayerQuality {
 
 enum NowPlayingMotion {
     /// Unified non-jittery spring across Cover ↔ Lyrics, Queue, and expand/collapse transitions.
-    static let collapseDuration = 0.42
-    static let collapse = Animation.spring(response: 0.42, dampingFraction: 0.88)
+    static let collapseDuration = 0.38
+    static let collapse = Animation.spring(response: 0.38, dampingFraction: 0.88)
     /// Dedicated zoom-and-rise spring when tapping the single-line lyric strip into full lyrics.
-    static let lyricZoom = Animation.spring(response: 0.44, dampingFraction: 0.88)
+    static let lyricZoom = Animation.spring(response: 0.42, dampingFraction: 0.88)
 }

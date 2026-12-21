@@ -40,7 +40,11 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.49+ (即將打包)**
+- **v1.3.50+ (即將打包)**
+  - **歌詞頁底部過大空白收斂**：將 `LyricsList` 尾端留白由 `max(viewportHeight * 0.68, 140) + 116pt`（約 400–540pt）收斂為 `152pt`（控制列顯示）／`76pt`（控制列隱藏），雙語與單語末行皆完整避開漸層與地球／`A文` 按鈕。
+  - **播放頁點擊小封面放大／切回歌詞動畫流暢度優化**：`PlayerArtworkLoader.sharedImage(for:)` 共用記憶體解碼封面（零主執行緒讀盤）、`PortraitBackdropView` 套用 `.drawingGroup()` 隔離 GPU 渲染、`PortraitArtworkOverlay` 隔離高頻狀態、過渡期間（360ms）暫緩歌詞多列即時 `.blur()` 與跑馬燈重繪並消除標題短暫消失閃爍，統一彈簧 `.spring(response: 0.38, dampingFraction: 0.88)`。
+  - **歌曲列 Spotify 風格兩段式回彈左右滑動（BitChord 主題配色）**：右拉「下一首播放」（BitChord 緋紅 `AppTheme.accentRed`＋`text.line.first.and.arrowtriangle.forward`）、左拉「加入佇列」（深靛藍紫羅蘭＋`text.badge.plus`），68pt 門檻搭配圖示彈跳＋Medium Haptic，水平方向鎖定＋右側 28pt 防滾輪衝突，狀態完全隔離於單一歌曲列。
+- **v1.3.49 (Build 69, `5d4b7c9` → `ce2d5c9`)**
   - **專輯頁底部新增「更多來自 [歌手名]」橫向其他專輯區塊**：於 `CollectionsStore` 快取並背景抓取主歌手其他專輯／EP（排除目前專輯、無資料自動隱藏），於 `AlbumPlaylistScreen` 以方形圓角封面＋兩行標題＋年份橫向整排呈現並收斂多餘底部留白。
   - **播放頁收放動效滑順化＋點擊單行歌詞放大過渡置中**：統一 `NowPlayingMotion` 與 `PlayerDockMotion` 彈簧曲線（`response: 0.42, dampingFraction: 0.88`）、修復單行歌詞與進度條微疊（移除 `offset(y: 6)`）、修正封面↔歌詞切換重疊與跳動（`PlayerSleeve` 單一圖片實體＋錯開透明度過渡＋`credits` 位置對齊），點擊進度條上方單行歌詞觸發放大上移切入全螢幕歌詞頁並首幀直接定位於目前演唱句。
   - **徹底修復歌詞翻譯偶發消失 Bug**：將 `LyricsTranslationController` 持久化於 `CurrentTrackLyrics` 並由 `NowPlayingScreen` 注入環境、加入同曲刷新／音質升級保護＋`trackId` 競態取消＋每曲記憶體快取＋±150ms／行索引容錯對齊＋開關一致性自癒。
