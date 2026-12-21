@@ -37,7 +37,7 @@ struct AlbumPlaylistScreen: View {
     @State private var highlightClearTask: Task<Void, Never>?
     @State private var showingReorderSheet = false
     @State private var reorderFocusSong: Song?
-    @State private var scrollState = PlaylistScrollState()
+    @State private var scrubberBridge = PlaylistScrubberBridge()
     /// The search field's frame in `.named("detail")`, kept in plain storage (not observed) so a
     /// field moving with the scroll never rebuilds the page; read only by the outside-tap check.
     @State private var searchFieldFrame = SearchFieldFrameBox()
@@ -255,7 +255,11 @@ struct AlbumPlaylistScreen: View {
                         if !suggested.isEmpty {
                             DetailSectionHeading(title: L10n.suggested, palette: palette)
                             ForEach(Array(suggested.enumerated()), id: \.element.videoId) { index, song in
-                                SuggestedSongRow(song: song, palette: palette) {
+                                SuggestedSongRow(
+                                    song: song,
+                                    palette: palette,
+                                    trailingPadding: PlaylistTrackScrubberMetrics.rowTrailingClearance
+                                ) {
                                     player.play(suggested, startAt: index, source: source(page))
                                 } onMore: {
                                     openSongMenu(song, page: page)
@@ -274,14 +278,17 @@ struct AlbumPlaylistScreen: View {
                 // orientations, with the track rows below gliding smoothly into place.
                 .animation(Self.searchMotion, value: searching)
                 .padding(.bottom, listBottomInset)
+                .background(PlaylistScrollViewAnchor(bridge: scrubberBridge))
             }
-            .trackPlaylistScrollProgress(scrollState, trackStartOffset: isLandscape ? 0 : max(artHeight + detailHeaderDrop - topInset, 0))
-            // Native iOS hairline indicator flush to the trailing edge, only over the song rows;
-            // kept below the bar (portrait ignores the top safe area) and above the floating
-            // mini player / tab bar, reusing the list's own bottom inset (not recalculated).
-            .nativeTrackScrollIndicator(scrollState)
-            .contentMargins(.top, isLandscape ? 0 : topInset, for: .scrollIndicators)
-            .contentMargins(.bottom, listBottomInset, for: .scrollIndicators)
+            // Plan A UIKit-backed fast scrubber: hairline frosted-white pill flush to the trailing
+            // edge with a 36 pt transparent drag zone, visible only past the cover / header and
+            // driving UIScrollView.contentOffset directly without touching SwiftUI @State.
+            .playlistFastScrubber(
+                scrubberBridge,
+                topInset: isLandscape ? 10 : topInset + 10,
+                bottomInset: listBottomInset + 8,
+                trackStartOffset: isLandscape ? 0 : max(artHeight + detailHeaderDrop - topInset, 0)
+            )
             .ignoresSafeArea(edges: isLandscape ? [] : .top)
             // While searching or in landscape split-pane, rows scroll directly under the bar so the
             // bar uses a soft edge; in portrait at rest the artwork header runs cleanly under it.
@@ -574,7 +581,8 @@ struct AlbumPlaylistScreen: View {
                     subtitleColor: palette.onBackgroundVariantColor,
                     titleColor: palette.onBackgroundColor,
                     downloadedTint: downloadedTint,
-                    activeTint: palette.accentColor
+                    activeTint: palette.accentColor,
+                    trailingPadding: PlaylistTrackScrubberMetrics.rowTrailingClearance
                 ) {
                     if isFilteredSearch {
                         let fullIndex: Int = fullPlaylistIndex(of: song, in: allSorted) ?? position

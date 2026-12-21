@@ -12,7 +12,7 @@ struct HistoryScreen: View {
     @Environment(PlayerController.self) private var player
 
     @State private var visibleCount = 30
-    @State private var scrollState = PlaylistScrollState()
+    @State private var scrubberBridge = PlaylistScrubberBridge()
 
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
 
@@ -32,7 +32,10 @@ struct HistoryScreen: View {
                         let count = min(songs.count, visibleCount)
                         ForEach(0..<count, id: \.self) { index in
                             let song = songs[index]
-                            CollectionsSongRow(song: song) {
+                            CollectionsSongRow(
+                                song: song,
+                                trailingPadding: PlaylistTrackScrubberMetrics.rowTrailingClearance
+                            ) {
                                 player.play(songs, startAt: index, source: QueueSource(title: L10n.history, type: .history))
                             } onMore: {
                                 model.router.present(.songActions(song))
@@ -50,9 +53,9 @@ struct HistoryScreen: View {
                         }
                     }
                 }
+                .background(PlaylistScrollViewAnchor(bridge: scrubberBridge))
             }
-            .trackPlaylistScrollProgress(scrollState)
-            .nativeTrackScrollIndicator(scrollState)
+            .playlistFastScrubber(scrubberBridge, topInset: 8, bottomInset: 0, trackStartOffset: 0)
             .softTopScrollEdge()
             .collectionsListBottomInset()
         }

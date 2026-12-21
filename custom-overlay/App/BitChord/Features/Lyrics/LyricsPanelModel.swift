@@ -92,7 +92,7 @@ enum LyricRowStyle {
     static let unsungAlpha = 0.45
     static let plainAlpha = 0.95
     static let backingAlpha = 0.72
-    static let subAlpha = 0.85
+    static let subAlpha = 0.78
     /// Apple's bloom on the line being sung, at its very strongest.
     static let glowAlpha: CGFloat = 0.62
 

@@ -537,6 +537,7 @@ struct SongRowAccessibility: ViewModifier {
 struct SuggestedSongRow: View {
     let song: Song
     let palette: ArtworkPalette
+    var trailingPadding: CGFloat = CollectionsMetrics.gutter
     let onTap: () -> Void
     let onMore: () -> Void
     let onAdd: () -> Void
@@ -571,7 +572,8 @@ struct SuggestedSongRow: View {
             .accessibilityLabel(L10n.addToPlaylist)
             .accessibilityIdentifier("suggested.add")
         }
-        .padding(.horizontal, CollectionsMetrics.gutter)
+        .padding(.leading, CollectionsMetrics.gutter)
+        .padding(.trailing, trailingPadding)
         .padding(.vertical, 4)
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
@@ -638,76 +640,543 @@ extension View {
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
-    /// Tracks whether the list has scrolled past its header into the song rows, into an isolated
-    /// ``PlaylistScrollState`` on iOS 18+ so normal scrolling never invalidates the parent list's body.
-    ///
-    /// - Parameter trackStartOffset: Vertical distance from the top of the scroll content to the
-    ///   first song row (e.g. the artwork header height on portrait playlists). The system scroll
-    ///   indicator stays hidden while the header / cover is on screen.
-    @ViewBuilder
-    func trackPlaylistScrollProgress(_ state: PlaylistScrollState, trackStartOffset: CGFloat = 0) -> some View {
-        if #available(iOS 18.0, *) {
-            modifier(PlaylistScrollProgressModifier(state: state, trackStartOffset: trackStartOffset))
-        } else {
-            self
+    /// Attaches the UIKit-backed Plan A fast scrubber (hairline frosted-white 3pt indicator with
+    /// a 36pt transparent drag zone, smooth expansion to 6.5pt + light haptic on grab, and zero
+    /// SwiftUI `@State` writes during scroll or scrub).
+    func playlistFastScrubber(
+        _ bridge: PlaylistScrubberBridge,
+        topInset: CGFloat = 8,
+        bottomInset: CGFloat = 0,
+        trackStartOffset: CGFloat = 0
+    ) -> some View {
+        scrollIndicators(.hidden, axes: .vertical)
+            .overlay(alignment: .trailing) {
+                PlaylistTrackScrubberRepresentable(
+                    bridge: bridge,
+                    topInset: topInset,
+                    bottomInset: bottomInset,
+                    trackStartOffset: trackStartOffset
+                )
+                .frame(width: PlaylistTrackScrubberMetrics.hitZoneWidth)
+            }
+    }
+}
+
+/// Shared layout & visual metrics for the Plan A playlist fast scrubber.
+enum PlaylistTrackScrubberMetrics {
+    /// Transparent right-edge drag hot zone (32–40 pt range).
+    static let hitZoneWidth: CGFloat = 36
+    /// Trailing padding on song rows so the `•••` button's 36×44 pt touch target stays cleanly
+    /// separated from the 36 pt right-edge scrubber hot zone.
+    static let rowTrailingClearance: CGFloat = 38
+    /// Hairline frosted-white width at rest.
+    static let restWidth: CGFloat = 3.0
+    /// Expanded width while actively dragging.
+    static let activeWidth: CGFloat = 6.5
+    /// Distance from the trailing safe edge to the indicator pill.
+    static let trailingEdgeInset: CGFloat = 3.0
+    static let minThumbHeight: CGFloat = 44.0
+    static let maxThumbHeight: CGFloat = 96.0
+    static let restOpacity: Float = 0.62
+    static let idleOpacity: Float = 0.44
+    static let activeOpacity: Float = 0.92
+}
+
+/// Plain (non-`@Observable`) UIKit bridge connecting a SwiftUI `ScrollView`'s underlying
+/// `UIScrollView` to ``PlaylistTrackScrubberUIView`` with zero SwiftUI view invalidations.
+@MainActor
+final class PlaylistScrubberBridge {
+    weak var scrollView: UIScrollView?
+    weak var scrubberView: PlaylistTrackScrubberUIView?
+
+    func attach(scrollView: UIScrollView) {
+        if self.scrollView !== scrollView {
+            self.scrollView = scrollView
+        }
+        scrubberView?.bind(to: scrollView)
+    }
+
+    func attach(scrubber: PlaylistTrackScrubberUIView) {
+        scrubberView = scrubber
+        if let scrollView {
+            scrubber.bind(to: scrollView)
         }
     }
+}
 
-    /// Apple Music-style native scroll indicator: the iOS system indicator (hairline, frosted white
-    /// on dark pages), flush to the trailing edge, shown only once the song rows are reached and
-    /// hidden over the header / cover. Apply after ``trackPlaylistScrollProgress(_:trackStartOffset:)``.
-    func nativeTrackScrollIndicator(_ state: PlaylistScrollState) -> some View {
-        modifier(NativeTrackScrollIndicator(state: state))
+/// Zero-size passive anchor placed inside a `ScrollView`'s content tree to locate its owning
+/// `UIScrollView` reliably across iOS versions and portrait/landscape rotations.
+struct PlaylistScrollViewAnchor: UIViewRepresentable {
+    let bridge: PlaylistScrubberBridge
+
+    func makeUIView(context: Context) -> AnchorUIView {
+        let view = AnchorUIView()
+        view.bridge = bridge
+        return view
+    }
+
+    func updateUIView(_ uiView: AnchorUIView, context: Context) {
+        uiView.bridge = bridge
+        uiView.resolveScrollView()
+    }
+
+    final class AnchorUIView: UIView {
+        weak var bridge: PlaylistScrubberBridge?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+            isHidden = true
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            resolveScrollView()
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            resolveScrollView()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if bridge?.scrollView == nil {
+                resolveScrollView()
+            }
+        }
+
+        func resolveScrollView() {
+            var current = superview
+            while let candidate = current {
+                if let scrollView = candidate as? UIScrollView {
+                    bridge?.attach(scrollView: scrollView)
+                    return
+                }
+                current = candidate.superview
+            }
+        }
     }
 }
 
-/// Isolated observable scroll state for the native track-list scroll indicator.
-///
-/// Observed ONLY by ``NativeTrackScrollIndicator``, and it flips only when the list crosses the
-/// header / first-row boundary, so 60/120 Hz scroll updates never trigger parent
-/// `AlbumPlaylistScreen` / `HistoryScreen` body recomputation.
-@MainActor
-@Observable
-final class PlaylistScrollState {
-    /// Whether the visible region has reached the song rows (past the cover / header).
-    var inTrackRegion: Bool = false
-
-    func updateFromScroll(inTrackRegion newValue: Bool) {
-        if newValue != inTrackRegion { inTrackRegion = newValue }
-    }
-}
-
-@available(iOS 18.0, *)
-private struct PlaylistScrollProgressModifier: ViewModifier {
-    let state: PlaylistScrollState
+/// SwiftUI wrapper for ``PlaylistTrackScrubberUIView``.
+private struct PlaylistTrackScrubberRepresentable: UIViewRepresentable {
+    let bridge: PlaylistScrubberBridge
+    let topInset: CGFloat
+    let bottomInset: CGFloat
     let trackStartOffset: CGFloat
 
-    func body(content: Content) -> some View {
-        content.onScrollGeometryChange(for: Bool.self) { geo in
-            let scrollable = max(geo.contentSize.height - geo.containerSize.height, 0)
-            guard scrollable > 1 else { return false }
-            let offset = geo.contentOffset.y + geo.contentInsets.top
-            // Portrait pages: the indicator arrives as the first song row reaches the bar, never
-            // over the cover art or the action buttons. Header-less lists: as soon as they move.
-            let activationOffset = trackStartOffset > 1 ? max(trackStartOffset - 24, 60) : 4
-            return offset >= activationOffset
-        } action: { _, inTrackRegion in
-            state.updateFromScroll(inTrackRegion: inTrackRegion)
-        }
+    func makeUIView(context: Context) -> PlaylistTrackScrubberUIView {
+        let view = PlaylistTrackScrubberUIView()
+        view.configure(topInset: topInset, bottomInset: bottomInset, trackStartOffset: trackStartOffset)
+        bridge.attach(scrubber: view)
+        return view
+    }
+
+    func updateUIView(_ uiView: PlaylistTrackScrubberUIView, context: Context) {
+        uiView.configure(topInset: topInset, bottomInset: bottomInset, trackStartOffset: trackStartOffset)
+        bridge.attach(scrubber: uiView)
+    }
+
+    static func dismantleUIView(_ uiView: PlaylistTrackScrubberUIView, coordinator: ()) {
+        uiView.detach()
     }
 }
 
-/// Gates the system vertical scroll indicator on ``PlaylistScrollState/inTrackRegion``. Only this
-/// modifier reads the flag, so a flip re-applies `.scrollIndicators` without rebuilding the list.
-/// iOS 17 has no scroll geometry reading, so it keeps the plain automatic system indicator.
-private struct NativeTrackScrollIndicator: ViewModifier {
-    let state: PlaylistScrollState
+/// Pure-UIKit Plan A fast scrubber:
+/// - Draws an Apple Music-style 3 pt hairline frosted-white pill via `CALayer`.
+/// - Stays completely hidden & non-interactive while over the header/cover or non-scrollable.
+/// - Exposes a 36 pt transparent touch zone along the song rows (respecting safe areas).
+/// - Expands smoothly to 6.5 pt with a single light haptic on touch and writes directly to
+///   `UIScrollView.contentOffset.y` at 60/120 Hz without mutating any SwiftUI `@State`.
+@MainActor
+final class PlaylistTrackScrubberUIView: UIView {
+    private weak var scrollView: UIScrollView?
+    private var offsetObservation: NSKeyValueObservation?
+    private var contentSizeObservation: NSKeyValueObservation?
+    private var boundsObservation: NSKeyValueObservation?
 
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.scrollIndicators(state.inTrackRegion ? .automatic : .hidden, axes: .vertical)
+    private let thumbLayer = CALayer()
+    private let impactGenerator = UIImpactFeedbackGenerator(style: .light)
+    private lazy var scrubGesture: UILongPressGestureRecognizer = {
+        let gesture = UILongPressGestureRecognizer(target: self, action: #selector(handleScrub(_:)))
+        gesture.minimumPressDuration = 0.01
+        gesture.allowableMovement = .greatestFiniteMagnitude
+        gesture.cancelsTouchesInView = true
+        gesture.delaysTouchesBegan = false
+        return gesture
+    }()
+
+    private var configuredTopInset: CGFloat = 8
+    private var configuredBottomInset: CGFloat = 0
+    private var trackStartOffset: CGFloat = 0
+
+    private var canInteract = false
+    private var isDragging = false
+    private var currentThumbTop: CGFloat = 0
+    private var currentThumbHeight: CGFloat = PlaylistTrackScrubberMetrics.minThumbHeight
+    private var grabOffsetY: CGFloat = 0
+    private var idleDimTask: Task<Void, Never>?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        clipsToBounds = false
+        isExclusiveTouch = true
+
+        thumbLayer.backgroundColor = UIColor.white.cgColor
+        thumbLayer.cornerRadius = PlaylistTrackScrubberMetrics.restWidth / 2
+        thumbLayer.cornerCurve = .continuous
+        thumbLayer.shadowColor = UIColor.black.cgColor
+        thumbLayer.shadowOpacity = 0.28
+        thumbLayer.shadowRadius = 1.5
+        thumbLayer.shadowOffset = .zero
+        thumbLayer.opacity = 0
+        thumbLayer.actions = [
+            "position": NSNull(),
+            "bounds": NSNull(),
+            "frame": NSNull(),
+            "cornerRadius": NSNull(),
+            "opacity": NSNull(),
+        ]
+        layer.addSublayer(thumbLayer)
+
+        addGestureRecognizer(scrubGesture)
+        impactGenerator.prepare()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(topInset: CGFloat, bottomInset: CGFloat, trackStartOffset: CGFloat) {
+        let changed = abs(configuredTopInset - topInset) > 0.5
+            || abs(configuredBottomInset - bottomInset) > 0.5
+            || abs(self.trackStartOffset - trackStartOffset) > 0.5
+        configuredTopInset = topInset
+        configuredBottomInset = bottomInset
+        self.trackStartOffset = trackStartOffset
+        if changed {
+            syncFromScrollView(isScrollMotion: false)
+        }
+    }
+
+    func bind(to scrollView: UIScrollView) {
+        if self.scrollView === scrollView, offsetObservation != nil {
+            syncFromScrollView(isScrollMotion: false)
+            return
+        }
+        detach()
+        self.scrollView = scrollView
+        offsetObservation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+            Self.runOnMain { self?.syncFromScrollView(isScrollMotion: true) }
+        }
+        contentSizeObservation = scrollView.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
+            Self.runOnMain { self?.syncFromScrollView(isScrollMotion: false) }
+        }
+        boundsObservation = scrollView.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+            Self.runOnMain { self?.syncFromScrollView(isScrollMotion: false) }
+        }
+        syncFromScrollView(isScrollMotion: false)
+    }
+
+    func detach() {
+        idleDimTask?.cancel()
+        idleDimTask = nil
+        offsetObservation?.invalidate()
+        contentSizeObservation?.invalidate()
+        boundsObservation?.invalidate()
+        offsetObservation = nil
+        contentSizeObservation = nil
+        boundsObservation = nil
+        scrollView = nil
+        canInteract = false
+        isDragging = false
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        syncFromScrollView(isScrollMotion: false)
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        syncFromScrollView(isScrollMotion: false)
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard canInteract else { return false }
+        let rightSafe = max(safeAreaInsets.right, 0)
+        let maxX = bounds.width - rightSafe
+        let minX = max(0, maxX - PlaylistTrackScrubberMetrics.hitZoneWidth)
+        let (top, bottom) = trackBounds()
+        guard bottom > top else { return false }
+        return point.x >= minX && point.x <= maxX && point.y >= top && point.y <= bottom
+    }
+
+    // MARK: - Track geometry & UIKit sync
+
+    private func trackBounds() -> (top: CGFloat, bottom: CGFloat) {
+        let top = max(configuredTopInset, safeAreaInsets.top + 8)
+        let bottomInset = max(
+            configuredBottomInset,
+            scrollView?.adjustedContentInset.bottom ?? 0,
+            safeAreaInsets.bottom + 8
+        )
+        let bottom = max(top, bounds.height - bottomInset)
+        return (top, bottom)
+    }
+
+    private func scrollMetrics(for scrollView: UIScrollView) -> (minY: CGFloat, maxY: CGFloat, scrollable: CGFloat) {
+        let minY = -scrollView.adjustedContentInset.top
+        let maxY = max(minY, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+        return (minY, maxY, maxY - minY)
+    }
+
+    private func activationThreshold() -> CGFloat {
+        trackStartOffset > 1 ? max(trackStartOffset - 24, 60) : 4
+    }
+
+    private func syncFromScrollView(isScrollMotion: Bool) {
+        guard let scrollView, bounds.height > 1 else {
+            setHiddenState(animated: false)
+            return
+        }
+        let metrics = scrollMetrics(for: scrollView)
+        guard metrics.scrollable > 24 else {
+            if !isDragging { setHiddenState(animated: true) }
+            return
+        }
+        let scrolled = scrollView.contentOffset.y - metrics.minY
+        let inTrackRegion = scrolled >= activationThreshold()
+
+        if !isDragging && !inTrackRegion {
+            setHiddenState(animated: true)
+            return
+        }
+
+        let (top, bottom) = trackBounds()
+        let trackHeight = bottom - top
+        guard trackHeight > PlaylistTrackScrubberMetrics.minThumbHeight else {
+            if !isDragging { setHiddenState(animated: false) }
+            return
+        }
+
+        let wasInteractive = canInteract
+        canInteract = true
+
+        let visibleRatio = min(max(scrollView.bounds.height / max(scrollView.contentSize.height, 1), 0.06), 1.0)
+        let thumbHeight = min(
+            max(trackHeight * visibleRatio, PlaylistTrackScrubberMetrics.minThumbHeight),
+            min(PlaylistTrackScrubberMetrics.maxThumbHeight, trackHeight)
+        )
+        let travel = max(trackHeight - thumbHeight, 1)
+        let progress = min(max((scrollView.contentOffset.y - metrics.minY) / metrics.scrollable, 0), 1)
+        let thumbY = top + progress * travel
+
+        currentThumbHeight = thumbHeight
+        currentThumbTop = thumbY
+
+        if !isDragging {
+            positionThumb(top: thumbY, height: thumbHeight, width: PlaylistTrackScrubberMetrics.restWidth)
+            if !wasInteractive || isScrollMotion {
+                animateThumbOpacity(to: PlaylistTrackScrubberMetrics.restOpacity, duration: wasInteractive ? 0.12 : 0.18)
+                scheduleIdleDim()
+            }
+        }
+    }
+
+    private func positionThumb(top: CGFloat, height: CGFloat, width: CGFloat) {
+        let rightSafe = max(safeAreaInsets.right, 0)
+        let x = bounds.width - rightSafe - PlaylistTrackScrubberMetrics.trailingEdgeInset - width
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        thumbLayer.frame = CGRect(x: x, y: top, width: width, height: height)
+        thumbLayer.cornerRadius = width / 2
+        CATransaction.commit()
+    }
+
+    private func setHiddenState(animated: Bool) {
+        idleDimTask?.cancel()
+        idleDimTask = nil
+        canInteract = false
+        if thumbLayer.opacity > 0.001 {
+            animateThumbOpacity(to: 0, duration: animated ? 0.16 : 0)
+        }
+    }
+
+    private func scheduleIdleDim() {
+        idleDimTask?.cancel()
+        idleDimTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1_600))
+            guard !Task.isCancelled, let self, self.canInteract, !self.isDragging else { return }
+            self.animateThumbOpacity(to: PlaylistTrackScrubberMetrics.idleOpacity, duration: 0.32)
+        }
+    }
+
+    private func animateThumbOpacity(to target: Float, duration: CFTimeInterval) {
+        if duration <= 0 {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            thumbLayer.removeAnimation(forKey: "scrubberOpacity")
+            thumbLayer.opacity = target
+            CATransaction.commit()
+            return
+        }
+        let from = thumbLayer.presentation()?.opacity ?? thumbLayer.opacity
+        guard abs(from - target) > 0.005 else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            thumbLayer.opacity = target
+            CATransaction.commit()
+            return
+        }
+        let anim = CABasicAnimation(keyPath: "opacity")
+        anim.fromValue = from
+        anim.toValue = target
+        anim.duration = duration
+        anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        thumbLayer.opacity = target
+        CATransaction.commit()
+        thumbLayer.add(anim, forKey: "scrubberOpacity")
+    }
+
+    private func animateThumbWidth(to targetWidth: CGFloat, targetOpacity: Float, duration: CFTimeInterval) {
+        let rightSafe = max(safeAreaInsets.right, 0)
+        let targetX = bounds.width - rightSafe - PlaylistTrackScrubberMetrics.trailingEdgeInset - targetWidth
+        let targetFrame = CGRect(x: targetX, y: currentThumbTop, width: targetWidth, height: currentThumbHeight)
+        let targetRadius = targetWidth / 2
+
+        let presentation = thumbLayer.presentation()
+        let fromBounds = presentation?.bounds ?? thumbLayer.bounds
+        let fromPosition = presentation?.position ?? thumbLayer.position
+        let fromRadius = presentation?.cornerRadius ?? thumbLayer.cornerRadius
+        let fromOpacity = presentation?.opacity ?? thumbLayer.opacity
+
+        let toBounds = CGRect(origin: .zero, size: targetFrame.size)
+        let toPosition = CGPoint(x: targetFrame.midX, y: targetFrame.midY)
+
+        let group = CAAnimationGroup()
+        group.duration = duration
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+
+        let boundsAnim = CABasicAnimation(keyPath: "bounds")
+        boundsAnim.fromValue = NSValue(cgRect: fromBounds)
+        boundsAnim.toValue = NSValue(cgRect: toBounds)
+
+        let posAnim = CABasicAnimation(keyPath: "position")
+        posAnim.fromValue = NSValue(cgPoint: fromPosition)
+        posAnim.toValue = NSValue(cgPoint: toPosition)
+
+        let radiusAnim = CABasicAnimation(keyPath: "cornerRadius")
+        radiusAnim.fromValue = fromRadius
+        radiusAnim.toValue = targetRadius
+
+        let opacityAnim = CABasicAnimation(keyPath: "opacity")
+        opacityAnim.fromValue = fromOpacity
+        opacityAnim.toValue = targetOpacity
+
+        group.animations = [boundsAnim, posAnim, radiusAnim, opacityAnim]
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        thumbLayer.frame = targetFrame
+        thumbLayer.cornerRadius = targetRadius
+        thumbLayer.opacity = targetOpacity
+        CATransaction.commit()
+        thumbLayer.add(group, forKey: "scrubberExpand")
+    }
+
+    // MARK: - Direct UIKit drag scrubbing
+
+    @objc private func handleScrub(_ gesture: UILongPressGestureRecognizer) {
+        guard let scrollView else { return }
+        let location = gesture.location(in: self)
+
+        switch gesture.state {
+        case .began:
+            let metrics = scrollMetrics(for: scrollView)
+            guard canInteract, metrics.scrollable > 24 else { return }
+            isDragging = true
+            idleDimTask?.cancel()
+            idleDimTask = nil
+
+            // Halt any running scroll deceleration before taking manual control.
+            scrollView.setContentOffset(scrollView.contentOffset, animated: false)
+
+            impactGenerator.impactOccurred(intensity: 0.65)
+            impactGenerator.prepare()
+
+            let nearThumb = location.y >= currentThumbTop - 28 && location.y <= currentThumbTop + currentThumbHeight + 28
+            if nearThumb {
+                grabOffsetY = min(max(location.y - currentThumbTop, 0), currentThumbHeight)
+            } else {
+                grabOffsetY = currentThumbHeight / 2
+                applyScrub(atY: location.y, scrollView: scrollView)
+            }
+
+            animateThumbWidth(
+                to: PlaylistTrackScrubberMetrics.activeWidth,
+                targetOpacity: PlaylistTrackScrubberMetrics.activeOpacity,
+                duration: 0.16
+            )
+
+        case .changed:
+            guard isDragging else { return }
+            applyScrub(atY: location.y, scrollView: scrollView)
+
+        case .ended, .cancelled, .failed:
+            guard isDragging else { return }
+            isDragging = false
+            let metrics = scrollMetrics(for: scrollView)
+            let scrolled = scrollView.contentOffset.y - metrics.minY
+            let stillInTrackRegion = metrics.scrollable > 24 && scrolled >= activationThreshold()
+            if stillInTrackRegion {
+                animateThumbWidth(
+                    to: PlaylistTrackScrubberMetrics.restWidth,
+                    targetOpacity: PlaylistTrackScrubberMetrics.restOpacity,
+                    duration: 0.22
+                )
+                scheduleIdleDim()
+            } else {
+                canInteract = false
+                animateThumbWidth(
+                    to: PlaylistTrackScrubberMetrics.restWidth,
+                    targetOpacity: 0,
+                    duration: 0.22
+                )
+            }
+
+        default:
+            break
+        }
+    }
+
+    private func applyScrub(atY y: CGFloat, scrollView: UIScrollView) {
+        let metrics = scrollMetrics(for: scrollView)
+        guard metrics.scrollable > 1 else { return }
+        let (top, bottom) = trackBounds()
+        let travel = max((bottom - top) - currentThumbHeight, 1)
+        let clampedTop = min(max(y - grabOffsetY, top), top + travel)
+        let progress = min(max((clampedTop - top) / travel, 0), 1)
+        let targetY = metrics.minY + progress * metrics.scrollable
+
+        currentThumbTop = clampedTop
+        scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: targetY)
+        positionThumb(top: clampedTop, height: currentThumbHeight, width: PlaylistTrackScrubberMetrics.activeWidth)
+    }
+
+    private nonisolated static func runOnMain(_ work: @escaping @MainActor @Sendable () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(work)
         } else {
-            content.scrollIndicators(.automatic, axes: .vertical)
+            Task { @MainActor in work() }
         }
     }
 }

@@ -80,7 +80,9 @@ public final class LyricsTranslationController {
         appLanguageTag: String = LyricsTranslationTarget.appLanguageTag
     ) {
         let target = LyricsTranslationTarget.resolve(preferred: preferredLanguage, appLanguageTag: appLanguageTag)
-        let name = TranslationLanguage.displayName(for: target, in: Locale(identifier: appLanguageTag))
+        let name: String = Self.shouldConvertToTraditionalChinese(target)
+            ? "繁體中文"
+            : TranslationLanguage.displayName(for: target, in: Locale(identifier: appLanguageTag))
         if trackId == self.trackId && lines == self.lines && target == targetLanguage {
             targetLanguageName = name
             return
@@ -106,7 +108,10 @@ public final class LyricsTranslationController {
         if trackChanged { transition = 0 }
     }
 
-    public var showingTranslation: Bool { displayMode == .translated }
+    public var showingTranslation: Bool {
+        guard displayMode == .translated, case .ready = translationState else { return false }
+        return true
+    }
     public var showingRomanization: Bool { displayMode == .romanized }
 
     /// What the one-line strip over the scrubber shows: the chosen version, or the original.
@@ -164,9 +169,14 @@ public final class LyricsTranslationController {
                     let finalLines = Self.shouldConvertToTraditionalChinese(target)
                         ? Self.toTraditionalChinese(lines)
                         : lines
-                    self.translationState = .ready(finalLines)
-                    self.displayMode = .translated
-                    self.transition += 1
+                    if Self.hasMeaningfulDifference(source: source, translated: finalLines) {
+                        self.translationState = .ready(finalLines)
+                        self.displayMode = .translated
+                        self.transition += 1
+                    } else {
+                        self.translationState = .sameLanguage
+                        self.post(.alreadyInLanguage(languageName: self.targetLanguageName))
+                    }
                 case .sameLanguage:
                     self.translationState = .sameLanguage
                     self.post(.alreadyInLanguage(languageName: self.targetLanguageName))
@@ -309,7 +319,8 @@ public final class LyricsTranslationController {
             nlPrimary.append(line)
             nlTranslation.append(line)
         }
-        if newlineMatches >= 2 {
+        let nonEmptyCount = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
+        if newlineMatches >= 3 && newlineMatches * 100 >= max(nonEmptyCount, 1) * 60 {
             return (nlPrimary, nlTranslation)
         }
 
@@ -362,11 +373,20 @@ public final class LyricsTranslationController {
             pairTranslation.append(single)
             index += 1
         }
-        if pairedMatches >= 2 {
+        let estimatedPrimary = max(nonEmptyCount - pairedMatches, 1)
+        if pairedMatches >= 3 && pairedMatches * 100 >= estimatedPrimary * 60 {
             return (pairPrimary, pairTranslation)
         }
 
         return nil
+    }
+
+    private static func hasMeaningfulDifference(source: [LyricLine], translated: [LyricLine]) -> Bool {
+        zip(source, translated).contains { orig, trans in
+            let a = orig.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let b = trans.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return !a.isEmpty && !b.isEmpty && a != b
+        }
     }
 
     private static func isLikelyChinese(_ text: String) -> Bool {

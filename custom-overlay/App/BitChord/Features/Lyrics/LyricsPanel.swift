@@ -69,13 +69,11 @@ struct LyricsPanel: View {
         }
         .task(id: ownLookupKey) { loadOwnLookup() }
         .onChange(of: translationKey, initial: true) {
-            let trimmedPref = settings.translationLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedPreferred = trimmedPref.isEmpty ? "zh-TW" : trimmedPref
             translation.configure(
                 trackId: trackKey,
                 lines: session?.lines,
-                preferredLanguage: resolvedPreferred,
-                appLanguageTag: LanguageBundle.override ?? "zh-TW"
+                preferredLanguage: "zh-TW",
+                appLanguageTag: "zh-TW"
             )
         }
         .onChange(of: runnable, initial: true) { clock.isRunnable = runnable }
@@ -236,10 +234,13 @@ struct LyricsPanelContent: View {
     @Environment(LyricsShareController.self) private var share: LyricsShareController?
     @Environment(PlayerController.self) private var player: PlayerController?
     @State private var model = LyricsPanelModel()
+    @State private var transientBanner: String?
+    @State private var bannerDismissTask: Task<Void, Never>?
 
     var body: some View {
         let picking = share?.picking ?? false
         let showsDiscs = chrome.active && chrome.controlsOpen && !picking
+        let statusBanner = currentStatusBanner
         ZStack(alignment: .bottom) {
             if lines.isEmpty {
                 emptyState
@@ -270,6 +271,7 @@ struct LyricsPanelContent: View {
                 hasLyrics: !lines.isEmpty,
                 hasOffset: settings.lyricsOffsetMs != 0,
                 shown: showsDiscs,
+                statusBanner: statusBanner,
                 onOpenSourceMenu: onOpenSourceMenu
             )
             .padding(.horizontal, 4)
@@ -289,6 +291,20 @@ struct LyricsPanelContent: View {
         .onChange(of: isPlaying) {
             model.update(positionMs: clock.positionMs, isPlaying: isPlaying)
         }
+        .onChange(of: trackKey) { _, _ in
+            clearTransientBanner()
+        }
+        .onChange(of: translation.showingTranslation) { _, showing in
+            if showing { clearTransientBanner() }
+        }
+        .onChange(of: translation.notice) { _, notice in
+            guard let notice else { return }
+            showTransientBanner(for: notice.kind)
+        }
+        .onDisappear {
+            bannerDismissTask?.cancel()
+            bannerDismissTask = nil
+        }
         .onAppear {
             let panel = model
             let frameClock = clock
@@ -300,6 +316,49 @@ struct LyricsPanelContent: View {
         // A container: without this the identifier lands on every child and hides theirs.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lyrics.panel")
+    }
+
+    private var currentStatusBanner: LyricsTranslationStatusBanner? {
+        if translation.translationState == .loading {
+            return .loading("翻譯中…")
+        }
+        if let transientBanner {
+            return .message(transientBanner)
+        }
+        return nil
+    }
+
+    private func showTransientBanner(for kind: LyricsTranslationController.Notice.Kind) {
+        let text: String
+        switch kind {
+        case .alreadyInLanguage:
+            text = "歌詞已是繁體中文"
+        case .translationUnavailable:
+            text = "暫時無法翻譯，請檢查網路"
+        case .alreadyRomanized:
+            text = L10n.lyricsAlreadyRomanized
+        case .romanizationUnavailable:
+            text = L10n.lyricsRomanizationUnavailable
+        }
+        bannerDismissTask?.cancel()
+        withAnimation(.easeOut(duration: 0.2)) {
+            transientBanner = text
+        }
+        bannerDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(2_800))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                if transientBanner == text { transientBanner = nil }
+            }
+        }
+    }
+
+    private func clearTransientBanner() {
+        bannerDismissTask?.cancel()
+        bannerDismissTask = nil
+        if transientBanner != nil {
+            withAnimation(.easeOut(duration: 0.18)) { transientBanner = nil }
+        }
     }
 
     /// Either setting turns off the glow, the particles and the sub-lyric reveal. Only iOS's own
@@ -415,14 +474,14 @@ private struct LyricsList: View {
                     }
                 }
                 .padding(.horizontal, max(chrome.bleed - LyricsPanelMetrics.glowRoom, 4) + 6)
-                // Room to scroll the last line cleanly above the bottom translate/romanize discs.
-                .padding(.bottom, max(viewportHeight * 0.8, 120))
-                .animation(reduceMotion ? nil : LyricMotion.easing(milliseconds: 460), value: subLines == nil)
+                // Room to scroll the last line cleanly above the bottom globe / translate discs.
+                .padding(.bottom, max(viewportHeight * 0.68, 140))
+                .animation(reduceMotion ? nil : LyricMotion.easing(milliseconds: 360), value: subLines == nil)
             }
             .scrollBounceBehavior(.basedOnSize)
             // The followed line rests at this margin, whatever its height: see followAnchor.
             .contentMargins(.top, LyricsPanelMetrics.followTop, for: .scrollContent)
-            .contentMargins(.bottom, showsBottomDiscs ? 92 : 24, for: .scrollContent)
+            .contentMargins(.bottom, showsBottomDiscs ? 116 : 28, for: .scrollContent)
             .coordinateSpace(name: Self.space)
             // Masked before bleeding out: a mask applied after the negative padding is sized to the
             // panel's own column, which shaved the bloom and every start-aligned line's first
@@ -441,6 +500,9 @@ private struct LyricsList: View {
                 chrome.onRevealControls()
             })
             .onChange(of: followKey, initial: true) { follow(proxy) }
+            .onChange(of: subLines != nil) { _, _ in
+                reanchorForTranslationToggle(proxy)
+            }
             .onChange(of: model.isScrolling) { _, scrolling in chrome.onScrollingChange(scrolling) }
             .task(id: catchUpAt) {
                 guard let wake = catchUpAt else { return }
@@ -593,23 +655,62 @@ private struct LyricsList: View {
         }
     }
 
+    /// Keeps the currently sung (or topmost visible) line pinned cleanly in place when bilingual
+    /// translations expand or collapse rows above it.
+    private func reanchorForTranslationToggle(_ proxy: ScrollViewProxy) {
+        guard chrome.active, viewportHeight > 0, !picking else { return }
+        let target: Int?
+        if model.isSynced {
+            if model.focusLine >= 0 {
+                target = model.focusLine
+            } else if model.scrollLine >= 0 {
+                target = model.scrollLine
+            } else {
+                target = visibleRows.min()
+            }
+        } else {
+            target = visibleRows.min()
+        }
+        guard let anchorRow = target, model.lines.indices.contains(anchorRow) else { return }
+        let shouldAnimate = !reduceMotion && !systemReduceMotion
+        Task { @MainActor in
+            await Task.yield()
+            guard chrome.active, model.lines.indices.contains(anchorRow) else { return }
+            if shouldAnimate {
+                withAnimation(LyricMotion.easing(milliseconds: 340)) {
+                    proxy.scrollTo(anchorRow, anchor: LyricsPanelMetrics.followAnchor)
+                }
+            } else {
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    proxy.scrollTo(anchorRow, anchor: LyricsPanelMetrics.followAnchor)
+                }
+            }
+        }
+    }
+
     private var fadingEdges: some View {
         VStack(spacing: 0) {
             LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
                 .frame(height: LyricsPanelMetrics.edgeFade)
             Color.black
-            // Deeper smooth bottom mask so scrolled lyrics dissolve cleanly before reaching the
-            // floating source / translate discs and never overlap those icons.
+            // Smooth bottom dissolve that reaches full transparency ABOVE the 54 pt floating
+            // globe / translate button lane so lyrics never bleed behind the controls.
             LinearGradient(
                 stops: [
                     .init(color: .black, location: 0),
-                    .init(color: .black.opacity(0.42), location: 0.48),
+                    .init(color: .black.opacity(0.42), location: 0.45),
                     .init(color: .clear, location: 1),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: showsBottomDiscs ? 88 : 44)
+            .frame(height: showsBottomDiscs ? 56 : 44)
+            if showsBottomDiscs {
+                Color.clear
+                    .frame(height: 54)
+            }
         }
     }
 
@@ -643,9 +744,13 @@ private struct LyricsList: View {
                 )
             } else {
                 let focus = model.focusLine
+                let matchedSub: LyricLine? = subLines.flatMap { subs in
+                    guard subs.indices.contains(index), subs[index].timeMs == line.timeMs else { return nil }
+                    return subs[index]
+                }
                 LyricRow(
                     line: line,
-                    sub: subLines.flatMap { $0.indices.contains(index) ? $0[index] : nil },
+                    sub: matchedSub,
                     active: active,
                     sung: offset < 0,
                     synced: synced,
@@ -859,16 +964,20 @@ private struct LyricRow: View {
     var body: some View {
         let room = LyricsPanelMetrics.glowRoom
         let lead = synced ? LyricTypeface.synced : LyricTypeface.plain
+        let subTypeface = synced ? LyricTypeface.sub : LyricTypeface.subPlain
         Button {
             if picking { onToggle() } else { onTap() }
         } label: {
             VStack(alignment: alignEnd ? .trailing : .leading, spacing: 0) {
                 voice(line, typeface: lead, room: room, glow: active && glowing && !browsing ? LyricRowStyle.glowAlpha : 0)
                 if let sub, !sub.text.isEmpty, sub.text.lyricDiffers(from: line.text) {
-                    voice(sub, typeface: .sub, room: 0, glow: 0, particles: particleTrigger)
+                    // Tightly tucked 4 pt below the lead text (10 pt lead bottom room - 6 pt tuck),
+                    // aligned pixel-for-pixel with the lead line's leading edge, with comfortable
+                    // paragraph breathing room (12 pt + next row's 10 pt room = 22 pt) below.
+                    voice(sub, typeface: subTypeface, room: 0, glow: 0, particles: particleTrigger)
                         .padding(.horizontal, room)
-                        .padding(.bottom, room)
-                        .offset(y: -LyricsPanelMetrics.subTuck)
+                        .padding(.top, -LyricsPanelMetrics.subTuck)
+                        .padding(.bottom, 12)
                         .opacity(LyricRowStyle.subAlpha)
                         .transition(subTransition)
                 }
@@ -880,8 +989,8 @@ private struct LyricRow: View {
                     if let subBacking = sub?.background, subBacking.text.lyricDiffers(from: backing.text) {
                         voice(subBacking.withoutBracketPunctuation(), typeface: .subBacking, room: 0, glow: 0)
                             .padding(.horizontal, room)
-                            .padding(.bottom, room)
-                            .offset(y: -LyricsPanelMetrics.subTuck)
+                            .padding(.top, -LyricsPanelMetrics.subTuck)
+                            .padding(.bottom, 10)
                             .opacity(LyricRowStyle.backingAlpha * LyricRowStyle.subAlpha)
                             .transition(subTransition)
                     }
@@ -1118,17 +1227,25 @@ private struct LyricsSkeleton: View {
 
 // MARK: - Translate and romanize
 
-/// The source & offset globe disc at the foot's leading corner with the bilingual translate disc
-/// right beside it (same 38 pt frosted glass frame, same spacing), floated over the lyrics.
+/// Compact, low-interference status pill shown between the globe and translate discs while
+/// translating or when reporting a brief notice (already Traditional Chinese / network failure).
+private enum LyricsTranslationStatusBanner: Equatable {
+    case loading(String)
+    case message(String)
+}
+
+/// The source & offset globe disc at the leading corner and the bilingual translate disc at the
+/// trailing corner, with clear space in between for optional low-interference status feedback.
 private struct LyricsTranslationDiscs: View {
     let translation: LyricsTranslationController
     let hasLyrics: Bool
     let hasOffset: Bool
     let shown: Bool
+    let statusBanner: LyricsTranslationStatusBanner?
     let onOpenSourceMenu: (() -> Void)?
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 8) {
             LyricsTranslationDisc(
                 kind: .sourceMenu,
                 state: .idle,
@@ -1138,17 +1255,26 @@ private struct LyricsTranslationDiscs: View {
                 Haptics.shared.play(.tap)
                 onOpenSourceMenu?()
             }
-            // Translate sits immediately right of the globe. Tap-to-fetch (cached by
-            // LyricsTranslator in memory + Caches), tap again for the original; a miss or failure
-            // leaves the original lyrics on screen.
+
+            Spacer(minLength: 8)
+
+            if let statusBanner {
+                LyricsTranslationStatusPill(banner: statusBanner)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+            }
+
+            Spacer(minLength: 8)
+
+            // Translate sits flush to the trailing edge. Tap-to-fetch (cached in memory + Caches),
+            // tap again for the original; already-Chinese or failures show a brief status pill.
             LyricsTranslationDisc(
                 kind: .translate,
                 state: translation.translationState,
                 showing: translation.showingTranslation,
                 enabled: shown && hasLyrics
             ) { toggle(translation.translationState) { translation.toggleTranslation() } }
-            Spacer(minLength: 0)
         }
+        .animation(.easeOut(duration: 0.2), value: statusBanner)
         .opacity(shown ? 1 : 0)
         .animation(.easeOut(duration: shown ? 0.22 : 0.16), value: shown)
         .allowsHitTesting(shown)
@@ -1168,6 +1294,37 @@ private struct LyricsTranslationDiscs: View {
     private func toggle(_ state: LyricsTranslationController.State, _ action: () -> Void) {
         if case .ready = state { Haptics.shared.play(.select) } else if state != .loading { Haptics.shared.play(.tap) }
         action()
+    }
+}
+
+/// Compact frosted status pill shown in the center gap between the globe and translate discs.
+private struct LyricsTranslationStatusPill: View {
+    let banner: LyricsTranslationStatusBanner
+
+    var body: some View {
+        HStack(spacing: 6) {
+            switch banner {
+            case .loading(let text):
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(.white.opacity(0.9))
+                Text(text)
+            case .message(let text):
+                Text(text)
+            }
+        }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(.white.opacity(0.92))
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(.ultraThinMaterial, in: Capsule())
+        .background(Color.black.opacity(0.45), in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 0.7))
+        .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+        .allowsHitTesting(false)
+        .environment(\.colorScheme, .dark)
     }
 }
 
