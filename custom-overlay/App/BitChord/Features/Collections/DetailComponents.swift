@@ -1032,6 +1032,11 @@ final class PlaylistTrackScrubberUIView: UIView, UIGestureRecognizerDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    /// Never participate in touch hit-testing: taps and vertical scrolls always pass straight
+    /// through to the underlying `UIScrollView` and song rows; only `PlaylistScrubGestureRecognizer`
+    /// intercepts holds/vertical drags inside the active thumb's localized 26 pt box.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
+
     func configure(topInset: CGFloat, bottomInset: CGFloat, trackStartOffset: CGFloat) {
         let changed = abs(configuredTopInset - topInset) > 0.5
             || abs(configuredBottomInset - bottomInset) > 0.5

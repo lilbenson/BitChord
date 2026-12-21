@@ -40,7 +40,10 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.50+ (即將打包)**
+- **v1.3.51+ (即將打包)**
+  - **緊急修復歌單／專輯無法上下捲動 Bug**：以純 UIKit `UIPanGestureRecognizer`＋`UIGestureRecognizerDelegate`（每 `UIScrollView` 單一共享 `RowSwipeCoordinator`，`gestureRecognizerShouldBegin` 嚴格檢查 `abs(vx) > abs(vy) * 1.25` 與右側 28pt 滾輪／左側 24pt 返回避讓）完全取代原本劫持垂直滑動的 SwiftUI `DragGesture`，並於右側滾輪補上 `hitTest` 回傳 `nil` 雙重保護。
+  - **統一歌曲列側滑圖示為「•••」選單同款 SF Symbols**：右拉「下一首播放」統一使用 `text.insert`（`AppSymbol.playNext`）、左拉「加入播放佇列」統一使用 `text.append`（`AppSymbol.addToQueue`），20pt semibold 視覺置中，保留 BitChord 緋紅／深靛紫雙段變色回彈與 Medium 震動。
+- **v1.3.50 (Build 70, `38aab1c` → `392394d`)**
   - **歌詞頁底部過大空白收斂**：將 `LyricsList` 尾端留白由 `max(viewportHeight * 0.68, 140) + 116pt`（約 400–540pt）收斂為 `152pt`（控制列顯示）／`76pt`（控制列隱藏），雙語與單語末行皆完整避開漸層與地球／`A文` 按鈕。
   - **播放頁點擊小封面放大／切回歌詞動畫流暢度優化**：`PlayerArtworkLoader.sharedImage(for:)` 共用記憶體解碼封面（零主執行緒讀盤）、`PortraitBackdropView` 套用 `.drawingGroup()` 隔離 GPU 渲染、`PortraitArtworkOverlay` 隔離高頻狀態、過渡期間（360ms）暫緩歌詞多列即時 `.blur()` 與跑馬燈重繪並消除標題短暫消失閃爍，統一彈簧 `.spring(response: 0.38, dampingFraction: 0.88)`。
   - **歌曲列 Spotify 風格兩段式回彈左右滑動（BitChord 主題配色）**：右拉「下一首播放」（BitChord 緋紅 `AppTheme.accentRed`＋`text.line.first.and.arrowtriangle.forward`）、左拉「加入佇列」（深靛藍紫羅蘭＋`text.badge.plus`），68pt 門檻搭配圖示彈跳＋Medium Haptic，水平方向鎖定＋右側 28pt 防滾輪衝突，狀態完全隔離於單一歌曲列。

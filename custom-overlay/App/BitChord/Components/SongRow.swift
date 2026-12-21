@@ -158,15 +158,20 @@ struct ExplicitSongTitle: View {
     }
 }
 
-/// Spotify-style two-stage elastic spring-back horizontal swipe for song rows in BitChord's theme:
-/// - **Right pull (left → right, exposing leading side)**: Play Next (`text.line.first.and.arrowtriangle.forward`),
-///   shifting from dark frosted gray to BitChord's primary crimson accent (`AppTheme.accentRed`) once past threshold.
-/// - **Left pull (right → left, exposing trailing side)**: Add to Queue (`text.badge.plus`),
-///   shifting from dark frosted gray to a deep indigo-violet accent once past threshold.
-/// - **Direction lock & edge guard**: locks horizontally only when `abs(dx) > abs(dy) * 1.3 && abs(dx) >= 12`
-///   and yields the trailing 28 pt edge to the right-edge playlist fast scrubber.
-/// - **State isolation**: all drag state stays local to the dragged row so vertical scrolling and sibling
-///   rows in 500+ track playlists never re-render.
+/// Spotify-style two-stage elastic spring-back horizontal swipe for song rows in BitChord's theme,
+/// powered by a lightweight UIKit `UIPanGestureRecognizer` + `UIGestureRecognizerDelegate`:
+/// - **Zero vertical scroll interference**: `gestureRecognizerShouldBegin(_:)` checks pan velocity
+///   (`abs(velocity.x) > abs(velocity.y) * 1.25`) and immediately returns `false` for vertical scrolls
+///   so `UIScrollView` owns vertical scrolling with zero hijacking or delay.
+/// - **Zero tap / `•••` / long-press blocking**: each row mounts only a non-interactive anchor view
+///   (`isUserInteractionEnabled = false`, `hitTest` returns `nil`), while a single shared pan
+///   recognizer per `UIScrollView` routes horizontal swipes to the touched row.
+/// - **Right pull (left → right, exposing leading side)**: Play Next (`AppSymbol.playNext` /
+///   `text.insert`), transitioning from dark frosted glass to BitChord's crimson `AppTheme.accentRed`.
+/// - **Left pull (right → left, exposing trailing side)**: Add to Queue (`AppSymbol.addToQueue` /
+///   `text.append`), transitioning from dark frosted glass to deep indigo-violet (`#4F46E5`).
+/// - **Edge guards**: yields the rightmost 28 pt to the playlist fast scrubber and the leftmost 24 pt
+///   to iOS navigation back-swipe.
 struct SwipeToQueue: ViewModifier {
     let enabled: Bool
     let onPlayNext: (() -> Void)?
@@ -196,33 +201,24 @@ struct SwipeToQueue: ViewModifier {
     }
 
     static let threshold: CGFloat = 68
-    private static let maxTravel: CGFloat = 112
-    private static let rightEdgeGuard: CGFloat = 28
-    private static let horizontalStartSlop: CGFloat = 12
-    private static let horizontalDominanceRatio: CGFloat = 1.3
+    fileprivate static let maxTravel: CGFloat = 112
+    fileprivate static let rightEdgeGuard: CGFloat = 28
+    fileprivate static let leftBackSwipeGuard: CGFloat = 24
+    fileprivate static let horizontalDominanceRatio: CGFloat = 1.25
 
     /// Deep indigo-violet for Add to Queue (harmonious with BitChord dark mode, distinct from accentRed).
     private static let addToQueueAccent = Color(red: 0x4F / 255, green: 0x46 / 255, blue: 0xE5 / 255)
     private static let restGlassFill = Color(white: 0.16, opacity: 0.92)
     private static let restGlassSheen = Color.white.opacity(0.06)
 
-    private enum SwipeDirection: Equatable {
+    fileprivate enum SwipeDirection: Equatable {
         case playNext   // Right pull (dx > 0, exposes leading)
         case addToQueue // Left pull (dx < 0, exposes trailing)
-    }
-
-    /// Plain (non-observed) storage for the row width so layout measurements never trigger redraws.
-    private final class WidthBox {
-        var width: CGFloat = 0
     }
 
     @State private var offset: CGFloat = 0
     @State private var armed = false
     @State private var direction: SwipeDirection?
-    @State private var lockedAxis: Axis?
-    @State private var rejectedRightEdge = false
-    @State private var widthBox = WidthBox()
-    @GestureState private var gestureActive = false
 
     func body(content: Content) -> some View {
         if enabled {
@@ -232,24 +228,15 @@ struct SwipeToQueue: ViewModifier {
                     .offset(x: offset)
             }
             .clipped()
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
-                widthBox.width = width
-            }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 10)
-                    .updating($gestureActive) { _, state, _ in state = true }
-                    .onChanged { value in
-                        handleChanged(value)
-                    }
-                    .onEnded { _ in
-                        handleEnded()
-                    }
+            .background(
+                RowSwipeAnchorRepresentable(
+                    canPlayNext: onPlayNext != nil,
+                    canAddToQueue: onAddToQueue != nil,
+                    onChanged: handlePanChanged,
+                    onEnded: handlePanEnded
+                )
+                .allowsHitTesting(false)
             )
-            .onChange(of: gestureActive) { _, active in
-                if !active && (offset != 0 || armed || lockedAxis != nil || rejectedRightEdge) {
-                    resetRow(triggerAction: false)
-                }
-            }
         } else {
             content
         }
@@ -261,9 +248,7 @@ struct SwipeToQueue: ViewModifier {
             let isRightPull = direction == .playNext
             let activeColor: Color = isRightPull ? AppTheme.accentRed : Self.addToQueueAccent
             let fillColor: Color = armed ? activeColor : Self.restGlassFill
-            let iconName: String = isRightPull
-                ? "text.line.first.and.arrowtriangle.forward"
-                : "text.badge.plus"
+            let iconName: String = isRightPull ? AppSymbol.playNext : AppSymbol.addToQueue
             let revealWidth = min(max(abs(offset) + 12, 0), Self.maxTravel + 16)
 
             HStack(spacing: 0) {
@@ -276,7 +261,7 @@ struct SwipeToQueue: ViewModifier {
                     Image(systemName: iconName)
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundStyle(.white)
-                        .scaleEffect(armed ? 1.24 : 0.96)
+                        .scaleEffect(armed ? 1.22 : 0.96)
                         .animation(.spring(response: 0.24, dampingFraction: 0.55), value: armed)
                 }
                 .frame(width: revealWidth)
@@ -289,32 +274,11 @@ struct SwipeToQueue: ViewModifier {
         }
     }
 
-    private func handleChanged(_ value: DragGesture.Value) {
-        if lockedAxis == nil && !rejectedRightEdge {
-            // Yield the rightmost ~28 pt edge to the playlist fast scrubber hot zone.
-            if widthBox.width > 0 && value.startLocation.x >= widthBox.width - Self.rightEdgeGuard {
-                rejectedRightEdge = true
-                return
-            }
-            let absX = abs(value.translation.width)
-            let absY = abs(value.translation.height)
-            if absX >= Self.horizontalStartSlop && absX > absY * Self.horizontalDominanceRatio {
-                lockedAxis = .horizontal
-            } else if absY >= 10 && absX <= absY * Self.horizontalDominanceRatio {
-                lockedAxis = .vertical
-                return
-            } else {
-                return
-            }
-        }
-
-        guard lockedAxis == .horizontal, !rejectedRightEdge else { return }
-
-        let dx = value.translation.width
+    private func handlePanChanged(_ translationX: CGFloat) {
         let candidateDirection: SwipeDirection?
-        if dx > 0 && onPlayNext != nil {
+        if translationX > 0 && onPlayNext != nil {
             candidateDirection = .playNext
-        } else if dx < 0 && onAddToQueue != nil {
+        } else if translationX < 0 && onAddToQueue != nil {
             candidateDirection = .addToQueue
         } else {
             candidateDirection = nil
@@ -323,12 +287,11 @@ struct SwipeToQueue: ViewModifier {
         guard let activeDirection = candidateDirection else {
             if offset != 0 { offset = 0 }
             if armed { armed = false }
-            direction = nil
             return
         }
 
         direction = activeDirection
-        let rawMagnitude = abs(dx)
+        let rawMagnitude = abs(translationX)
         let dampedMagnitude: CGFloat
         if rawMagnitude <= Self.threshold {
             dampedMagnitude = rawMagnitude
@@ -348,15 +311,8 @@ struct SwipeToQueue: ViewModifier {
         }
     }
 
-    private func handleEnded() {
-        let shouldTrigger = lockedAxis == .horizontal && !rejectedRightEdge && armed
-        resetRow(triggerAction: shouldTrigger)
-    }
-
-    private func resetRow(triggerAction: Bool) {
-        let triggeredDirection = triggerAction ? direction : nil
-        lockedAxis = nil
-        rejectedRightEdge = false
+    private func handlePanEnded(cancelled: Bool) {
+        let triggeredDirection = (!cancelled && armed) ? direction : nil
         armed = false
         withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
             offset = 0
@@ -369,5 +325,270 @@ struct SwipeToQueue: ViewModifier {
                 onAddToQueue?()
             }
         }
+    }
+}
+
+// MARK: - UIKit Horizontal Row Swipe Coordinator (Zero Vertical Scroll Conflict)
+
+/// Passive non-interactive anchor placed in a row's `.background` so the owning `UIScrollView`'s
+/// shared ``RowSwipeCoordinator`` can hit-test horizontal swipes without adding any view that
+/// could swallow taps, `•••` button presses, long presses, or vertical scrolling.
+private struct RowSwipeAnchorRepresentable: UIViewRepresentable {
+    let canPlayNext: Bool
+    let canAddToQueue: Bool
+    let onChanged: (CGFloat) -> Void
+    let onEnded: (Bool) -> Void
+
+    func makeUIView(context: Context) -> RowSwipeAnchorUIView {
+        let view = RowSwipeAnchorUIView()
+        view.update(canPlayNext: canPlayNext, canAddToQueue: canAddToQueue, onChanged: onChanged, onEnded: onEnded)
+        return view
+    }
+
+    func updateUIView(_ uiView: RowSwipeAnchorUIView, context: Context) {
+        uiView.update(canPlayNext: canPlayNext, canAddToQueue: canAddToQueue, onChanged: onChanged, onEnded: onEnded)
+        uiView.attachIfNeeded()
+    }
+
+    static func dismantleUIView(_ uiView: RowSwipeAnchorUIView, coordinator: ()) {
+        uiView.detach()
+    }
+}
+
+@MainActor
+private final class RowSwipeAnchorUIView: UIView {
+    var canPlayNext = false
+    var canAddToQueue = false
+    var onChanged: ((CGFloat) -> Void)?
+    var onEnded: ((Bool) -> Void)?
+
+    private weak var coordinator: RowSwipeCoordinator?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Never participate in touch hit-testing so SwiftUI tap, `•••` button, and long-press
+    /// recognizers always receive touches directly.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
+
+    func update(
+        canPlayNext: Bool,
+        canAddToQueue: Bool,
+        onChanged: @escaping (CGFloat) -> Void,
+        onEnded: @escaping (Bool) -> Void
+    ) {
+        self.canPlayNext = canPlayNext
+        self.canAddToQueue = canAddToQueue
+        self.onChanged = onChanged
+        self.onEnded = onEnded
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            attachIfNeeded()
+        } else {
+            detach()
+        }
+    }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        if window != nil {
+            attachIfNeeded()
+        }
+    }
+
+    func attachIfNeeded() {
+        guard window != nil else { return }
+        guard let host = resolveHostView() else { return }
+        let target = RowSwipeCoordinator.shared(for: host)
+        if coordinator !== target {
+            coordinator?.unregister(self)
+            coordinator = target
+            target.register(self)
+        }
+    }
+
+    func detach() {
+        coordinator?.unregister(self)
+        coordinator = nil
+    }
+
+    private func resolveHostView() -> UIView? {
+        var current = superview
+        while let candidate = current {
+            if let scrollView = candidate as? UIScrollView {
+                return scrollView
+            }
+            current = candidate.superview
+        }
+        return superview
+    }
+}
+
+/// Manages a single `UIPanGestureRecognizer` per `UIScrollView` (or fallback container) so 500+
+/// song playlists incur zero gesture overhead and native vertical scrolling is never intercepted.
+@MainActor
+private final class RowSwipeCoordinator: NSObject, UIGestureRecognizerDelegate {
+    private static let registry = NSMapTable<UIView, RowSwipeCoordinator>.weakToStrongObjects()
+
+    private weak var hostView: UIView?
+    private var panGesture: UIPanGestureRecognizer?
+    private let anchors = NSHashTable<RowSwipeAnchorUIView>.weakObjects()
+    private weak var activeAnchor: RowSwipeAnchorUIView?
+
+    static func shared(for hostView: UIView) -> RowSwipeCoordinator {
+        if let existing = registry.object(forKey: hostView) {
+            return existing
+        }
+        let created = RowSwipeCoordinator(hostView: hostView)
+        registry.setObject(created, forKey: hostView)
+        return created
+    }
+
+    private init(hostView: UIView) {
+        self.hostView = hostView
+        super.init()
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.delegate = self
+        pan.maximumNumberOfTouches = 1
+        pan.delaysTouchesBegan = false
+        pan.cancelsTouchesInView = true
+        hostView.addGestureRecognizer(pan)
+        self.panGesture = pan
+    }
+
+    func register(_ anchor: RowSwipeAnchorUIView) {
+        anchors.add(anchor)
+    }
+
+    func unregister(_ anchor: RowSwipeAnchorUIView) {
+        if activeAnchor === anchor {
+            activeAnchor = nil
+        }
+        anchors.remove(anchor)
+        if anchors.allObjects.isEmpty, let panGesture, let hostView {
+            hostView.removeGestureRecognizer(panGesture)
+            self.panGesture = nil
+            Self.registry.removeObject(forKey: hostView)
+        }
+    }
+
+    // MARK: - UIGestureRecognizerDelegate
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === panGesture,
+              let pan = gestureRecognizer as? UIPanGestureRecognizer,
+              let hostView else {
+            return false
+        }
+
+        // If the scroll view is already actively scrolling or decelerating vertically, never hijack.
+        if let scrollView = hostView as? UIScrollView, scrollView.isDragging || scrollView.isDecelerating {
+            return false
+        }
+
+        // Strict velocity & translation dominance check: ANY vertical scroll immediately returns
+        // false so `UIScrollView.panGestureRecognizer` receives 100% unobstructed vertical scrolling.
+        let velocity = pan.velocity(in: hostView)
+        let translation = pan.translation(in: hostView)
+        let horizontalVelocity = abs(velocity.x) > abs(velocity.y) * SwipeToQueue.horizontalDominanceRatio && abs(velocity.x) > 1
+        let horizontalTranslation = abs(translation.x) > abs(translation.y) * SwipeToQueue.horizontalDominanceRatio && abs(translation.x) >= 6
+        guard horizontalVelocity || horizontalTranslation else {
+            return false
+        }
+        let dirX: CGFloat = abs(velocity.x) > 1 ? velocity.x : translation.x
+
+        // Preserve iOS left-edge interactive pop swipe in NavigationStack.
+        if dirX > 0, let window = hostView.window {
+            let pointInWindow = pan.location(in: window)
+            if pointInWindow.x < SwipeToQueue.leftBackSwipeGuard {
+                return false
+            }
+        }
+
+        let locationInHost = pan.location(in: hostView)
+        guard let matched = hitRowAnchor(at: locationInHost, in: hostView) else {
+            return false
+        }
+
+        // Yield the rightmost ~28 pt edge to the playlist fast scrubber hot zone.
+        let localPoint = hostView.convert(locationInHost, to: matched)
+        guard matched.bounds.width > SwipeToQueue.rightEdgeGuard,
+              localPoint.x < matched.bounds.width - SwipeToQueue.rightEdgeGuard else {
+            return false
+        }
+
+        // Only claim the drag if this row supports the swiped direction.
+        if dirX > 0 && !matched.canPlayNext { return false }
+        if dirX < 0 && !matched.canAddToQueue { return false }
+
+        activeAnchor = matched
+        return true
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard gestureRecognizer === panGesture,
+              let scrollView = hostView as? UIScrollView else {
+            return false
+        }
+        // Only the owning scroll view's vertical pan waits a single frame for our velocity check:
+        // vertical scrolls fail `gestureRecognizerShouldBegin` immediately with zero lag, while
+        // horizontal row swipes cleanly prevent accidental vertical jitter.
+        return otherGestureRecognizer === scrollView.panGestureRecognizer
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        false
+    }
+
+    // MARK: - Pan Handling
+
+    @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+        guard let hostView, let anchor = activeAnchor else {
+            if pan.state == .ended || pan.state == .cancelled || pan.state == .failed {
+                activeAnchor = nil
+            }
+            return
+        }
+
+        switch pan.state {
+        case .began, .changed:
+            let translationX = pan.translation(in: hostView).x
+            anchor.onChanged?(translationX)
+        case .ended:
+            activeAnchor = nil
+            anchor.onEnded?(false)
+        case .cancelled, .failed:
+            activeAnchor = nil
+            anchor.onEnded?(true)
+        default:
+            break
+        }
+    }
+
+    private func hitRowAnchor(at pointInHost: CGPoint, in hostView: UIView) -> RowSwipeAnchorUIView? {
+        for anchor in anchors.allObjects {
+            guard anchor.window === hostView.window, !anchor.isHidden, anchor.bounds.height > 1 else { continue }
+            let rectInHost = anchor.convert(anchor.bounds, to: hostView)
+            if rectInHost.contains(pointInHost) {
+                return anchor
+            }
+        }
+        return nil
     }
 }

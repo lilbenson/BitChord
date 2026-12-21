@@ -1,6 +1,8 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+- 緊急修復歌單／專輯列表無法上下捲動的 Bug：移除歌曲列上會搶佔 `UIScrollView` 垂直觸控的 SwiftUI `DragGesture(minimumDistance: 10)`，改以純 UIKit 單一共享 `UIPanGestureRecognizer`＋`UIGestureRecognizerDelegate`（`RowSwipeCoordinator`）實作水平側滑偵測，於 `gestureRecognizerShouldBegin(_:)` 嚴格比對水平／垂直速度與位移（`abs(vx) > abs(vy) * 1.25`），垂直滑動立即回傳 `false` 讓底層 `UIScrollView` 零阻礙原生捲動；同時避開右側 28pt 滾輪熱區與左側 24pt 返回手勢、不阻擋點擊播放與「•••」選單，並為右側滾輪補上 `hitTest` 強制回傳 `nil` 雙重防護
+- 統一歌曲列左右滑動色塊內的圖示為與歌曲「•••」選單完全相同的 SF Symbols：右拉「下一首播放」（BitChord 緋紅底）改用 `text.insert`（`AppSymbol.playNext`）、左拉「加入播放佇列」（深靛紫底）改用 `text.append`（`AppSymbol.addToQueue`），字級 `20pt semibold` 置中對齊並保留原兩段式變色、彈跳縮放、Medium 震動回饋與彈性回彈動畫
 
 ## [1.3.50] - 2026-12-21
 - 縮減歌詞頁滑到底部的過大空白：移除原本高達視窗 68% 加上 116pt 雙重疊加的底部留白（原本約 400–540pt，導致最後兩句被推到螢幕上方 1/3），收斂為開啟底部控制列時總計 `152pt`（28pt 尾距＋124pt 捲動邊界）、隱藏控制列時 `76pt`，無論開啟或關閉繁中雙語翻譯，最後一句原文與譯文皆自然停留在畫面下半部並完整避開漸層遮罩與地球／`A文` 按鈕
