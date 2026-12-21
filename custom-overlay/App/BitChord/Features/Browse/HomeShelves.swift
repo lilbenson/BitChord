@@ -207,6 +207,98 @@ struct HeroCard: View {
     }
 }
 
+/// Tunable visual constants for the classic Apple Cover Flow carousel on Listen Now → Recents.
+enum CoverFlowStyle {
+    /// Width of each cover relative to the available viewport (capped by `maxCardWidth`).
+    static let cardWidthRatio: CGFloat = 0.68
+    /// Maximum cover width so landscape and iPad layouts keep classic Cover Flow proportions.
+    static let maxCardWidth: CGFloat = 290
+    /// Horizontal gap between adjacent covers in the unrotated layout.
+    static let cardSpacing: CGFloat = 6
+    /// Maximum Y-axis 3D rotation angle (degrees) applied to side covers.
+    static let maxRotationDegrees: Double = 36
+    /// Perspective depth passed to `rotation3DEffect` (0 = flat, higher = deeper 3D perspective).
+    static let perspective: CGFloat = 0.55
+    /// Scale factor applied to side covers (`1.0` at center).
+    static let sideScale: CGFloat = 0.84
+    /// Opacity applied to side covers (`1.0` at center).
+    static let sideOpacity: Double = 0.72
+    /// Brightness offset applied to side covers (`0` at center, negative dims slightly).
+    static let sideBrightness: Double = -0.12
+    /// Subtle inward pull (pt) so tilted side covers peek cleanly beside the centered cover.
+    static let sideHorizontalPull: CGFloat = 18
+    /// Subtle downward depth offset (pt) on side covers so the centered cover feels elevated.
+    static let sideVerticalOffset: CGFloat = 6
+    /// Layered shadow parameters for the centered album cover.
+    static let shadowRadius: CGFloat = 18
+    static let shadowY: CGFloat = 10
+    static let shadowOpacity: Double = 0.34
+}
+
+/// Classic Apple Cover Flow horizontal carousel for Listen Now → Recents (big-card layout).
+///
+/// Uses native iOS 17 `scrollTransition(.interactive)` + `scrollTargetBehavior(.viewAligned)`
+/// so all 3D perspective tilt, depth scaling, dimming, and center snapping run smoothly on the
+/// render pipeline without per-frame SwiftUI `@State` invalidation.
+private struct RecentCoverFlowRow: View {
+    let items: [ShelfItem]
+    let width: CGFloat
+    let onOpen: (ShelfItem) -> Void
+    var onMenu: ((ShelfItem) -> Void)?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let cardWidth = max(min(width * CoverFlowStyle.cardWidthRatio, CoverFlowStyle.maxCardWidth), 1)
+        let sideInset = max((width - cardWidth) / 2, BrowseMetrics.gutter)
+        let disable3D = reduceMotion
+
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: CoverFlowStyle.cardSpacing) {
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    HeroCard(item: item, width: cardWidth)
+                        .shadow(
+                            color: .black.opacity(CoverFlowStyle.shadowOpacity),
+                            radius: CoverFlowStyle.shadowRadius,
+                            x: 0,
+                            y: CoverFlowStyle.shadowY
+                        )
+                        .shadow(color: .black.opacity(0.16), radius: 4, x: 0, y: 2)
+                        .cardGestures(item: item, onOpen: onOpen, onMenu: onMenu)
+                        .prefetchingCovers(after: index, in: items, ahead: 3, pixels: ArtworkSize.header) { [$0.thumbnailUrl] }
+                        .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                            let value = disable3D ? 0.0 : phase.value
+                            let distance = min(abs(value), 1.0)
+                            let scale = 1.0 - (1.0 - CoverFlowStyle.sideScale) * CGFloat(distance)
+                            let opacity = 1.0 - (1.0 - CoverFlowStyle.sideOpacity) * distance
+                            let brightness = CoverFlowStyle.sideBrightness * distance
+                            let angle = -value * CoverFlowStyle.maxRotationDegrees
+                            return content
+                                .scaleEffect(scale)
+                                .rotation3DEffect(
+                                    .degrees(angle),
+                                    axis: (x: 0, y: 1, z: 0),
+                                    perspective: CoverFlowStyle.perspective
+                                )
+                                .offset(
+                                    x: CGFloat(-value) * CoverFlowStyle.sideHorizontalPull,
+                                    y: CGFloat(distance) * CoverFlowStyle.sideVerticalOffset
+                                )
+                                .brightness(brightness)
+                                .opacity(opacity)
+                        }
+                }
+            }
+            .scrollTargetLayout()
+            .padding(.top, 8)
+            .padding(.bottom, 22)
+        }
+        .contentMargins(.horizontal, sideInset, for: .scrollContent)
+        .scrollTargetBehavior(.viewAligned)
+        .scrollClipDisabled()
+    }
+}
+
 /// `RecentShelf`: the listener's history, as four-track columns scrolling sideways (the artist
 /// page's Top songs treatment) or as big cards; the heading's button flips between the two and
 /// the choice is remembered.
@@ -241,10 +333,10 @@ struct RecentShelf: View {
                 // A free-scrolling row, as HomeScreen.kt's plain LazyRow (no snapping).
                 .scrollClipDisabled()
             } else {
-                HeroCardsRow(items: shelf.items, width: width, onOpen: onOpen, onMenu: onMenu)
+                RecentCoverFlowRow(items: shelf.items, width: width, onOpen: onOpen, onMenu: onMenu)
             }
         }
-        .padding(.bottom, BrowseMetrics.shelfBottom)
+        .padding(.bottom, isList ? BrowseMetrics.shelfBottom : max(BrowseMetrics.shelfBottom - 12, 8))
     }
 
     private var columns: [[ShelfItem]] {

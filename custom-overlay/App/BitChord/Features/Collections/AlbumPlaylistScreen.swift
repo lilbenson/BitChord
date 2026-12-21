@@ -38,6 +38,9 @@ struct AlbumPlaylistScreen: View {
     @State private var showingReorderSheet = false
     @State private var reorderFocusSong: Song?
     @State private var scrollState = PlaylistScrollState()
+    /// The search field's frame in `.named("detail")`, kept in plain storage (not observed) so a
+    /// field moving with the scroll never rebuilds the page; read only by the outside-tap check.
+    @State private var searchFieldFrame = SearchFieldFrameBox()
     @FocusState private var searchFocused: Bool
 
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
@@ -139,8 +142,18 @@ struct AlbumPlaylistScreen: View {
                 downloadedTint: downloadedTint
             )
         }
+        .contentShape(Rectangle())
         .animation(nil, value: isLandscape)
         .transaction { $0.animation = nil }
+        // Tap outside the search field (landscape cover pane, list blank space, rows) puts the
+        // keyboard away, and closes an empty search. Simultaneous, so rows and buttons still act;
+        // only armed while the search is open.
+        .simultaneousGesture(
+            SpatialTapGesture(coordinateSpace: NamedCoordinateSpace.named("detail")).onEnded { value in
+                handleOutsideSearchTap(at: value.location)
+            },
+            including: searching ? .all : .subviews
+        )
         .onChange(of: isLandscape) { _, landscape in
             if landscape, bar.scrolled {
                 var t = Transaction()
@@ -191,6 +204,8 @@ struct AlbumPlaylistScreen: View {
         .padding(.bottom, max(8, bottomInset))
         .frame(width: leftWidth)
         .frame(maxHeight: .infinity, alignment: .center)
+        // Blank parts of the cover pane count as "outside the search field" taps.
+        .contentShape(Rectangle())
     }
 
     /// Shared `ScrollView` + `LazyVStack` mounted identically in both portrait and landscape so
@@ -199,7 +214,6 @@ struct AlbumPlaylistScreen: View {
                                      topInset: CGFloat, bottomInset: CGFloat, tracks: DetailTrackList,
                                      suggested: [Song], downloadedTint: Color?) -> some View {
         let artHeight = detailArtHeight(size: size, isArtist: false)
-        let showFastScrollbar = tracks.rows.count >= 10
         let listBottomInset = isLandscape
             ? max(20, bottomInset + 12)
             : detailBottomInset(bottomInset: bottomInset, isPlaying: player.currentSong != nil)
@@ -215,12 +229,23 @@ struct AlbumPlaylistScreen: View {
                                isLandscape: isLandscape, songs: tracks.sorted, playtime: tracks.playtime)
                             .id("header")
                     }
-                    LazyVStack(spacing: 0) {
+                    // Hosted in a plain VStack (outside LazyVStack) so SwiftUI reliably runs the
+                    // fade + slide collapse transition in both portrait and landscape while the
+                    // LazyVStack below keeps its structural identity across rotations.
+                    VStack(spacing: 0) {
                         if searching {
                             DetailSearchField(query: $query, focused: $searchFocused, palette: palette, onClose: closeSearch)
                                 .padding(.top, isLandscape ? 8 : 12)
-                                .id("search")
+                                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("detail")) }) {
+                                    searchFieldFrame.rect = $0
+                                }
+                                .onDisappear { searchFieldFrame.rect = .zero }
+                                .transition(.move(edge: .top).combined(with: .opacity))
                         }
+                    }
+                    .id("search")
+                    .clipped()
+                    LazyVStack(spacing: 0) {
                         if page.type == .album, let description = page.description, !description.isEmpty {
                             AboutSection(title: L10n.aboutAlbum, text: description, palette: palette)
                                 .padding(.top, isLandscape ? 8 : 0)
@@ -244,10 +269,19 @@ struct AlbumPlaylistScreen: View {
                     }
                     .padding(.top, isLandscape ? 4 : 0)
                 }
+                // The content tree runs with animations off (rotation); the search slot's arrival
+                // and departure re-enable their own fade + slide here, identical in both
+                // orientations, with the track rows below gliding smoothly into place.
+                .animation(Self.searchMotion, value: searching)
                 .padding(.bottom, listBottomInset)
             }
-            .scrollIndicators(showFastScrollbar ? .hidden : .automatic)
-            .trackPlaylistScrollProgress(scrollState, trackStartOffset: isLandscape ? 0 : max(artHeight - topInset, 0))
+            .trackPlaylistScrollProgress(scrollState, trackStartOffset: isLandscape ? 0 : max(artHeight + detailHeaderDrop - topInset, 0))
+            // Native iOS hairline indicator flush to the trailing edge, only over the song rows;
+            // kept below the bar (portrait ignores the top safe area) and above the floating
+            // mini player / tab bar, reusing the list's own bottom inset (not recalculated).
+            .nativeTrackScrollIndicator(scrollState)
+            .contentMargins(.top, isLandscape ? 0 : topInset, for: .scrollIndicators)
+            .contentMargins(.bottom, listBottomInset, for: .scrollIndicators)
             .ignoresSafeArea(edges: isLandscape ? [] : .top)
             // While searching or in landscape split-pane, rows scroll directly under the bar so the
             // bar uses a soft edge; in portrait at rest the artwork header runs cleanly under it.
@@ -267,29 +301,6 @@ struct AlbumPlaylistScreen: View {
                     .frame(height: max(topInset + 56, 100))
                     .ignoresSafeArea(edges: .top)
                     .allowsHitTesting(false)
-                }
-            }
-            .overlay(alignment: .trailing) {
-                if showFastScrollbar {
-                    PlaylistFastScrollbar(
-                        itemCount: tracks.rows.count,
-                        state: scrollState,
-                        tint: palette.onBackgroundColor,
-                        accent: palette.accentColor
-                    ) { targetIndex in
-                        guard tracks.rows.indices.contains(targetIndex) else { return }
-                        if targetIndex == 0 && !isLandscape {
-                            reader.scrollTo("header", anchor: .top)
-                        } else {
-                            let targetId = rowScrollId(for: tracks.rows[targetIndex])
-                            let anchor: UnitPoint = (targetIndex == 0 && isLandscape)
-                                ? .top
-                                : (targetIndex == tracks.rows.count - 1 ? .bottom : .center)
-                            reader.scrollTo(targetId, anchor: anchor)
-                        }
-                    }
-                    .padding(.top, isLandscape ? 12 : max(topInset, 12) + 8)
-                    .padding(.bottom, isLandscape ? max(20, bottomInset + 12) : max(listBottomInset, 24) + 8)
                 }
             }
             .onChange(of: searching) { _, isSearching in
@@ -504,7 +515,10 @@ struct AlbumPlaylistScreen: View {
             }
             CircleIconButton(symbol: searching ? AppSymbol.close : AppSymbol.search,
                              label: searching ? L10n.closeSearch : L10n.searchThisList, size: size, identifier: "detail.search") {
-                if searching { closeSearch() } else { searching = true }
+                if searching { closeSearch() } else { openSearch() }
+            }
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("detail")) }) {
+                searchFieldFrame.toggleButtonRect = $0
             }
             CircleIconButton(symbol: AppSymbol.more, label: L10n.more, size: size, identifier: "detail.more") {
                 openPageMenu(page: page, songs: songs)
@@ -672,10 +686,41 @@ struct AlbumPlaylistScreen: View {
         QueueSource(title: page.title, type: .browse, id: browseId)
     }
 
-    private func closeSearch() {
-        searching = false
-        query = ""
+    /// The search row's fade + slide, shared by opening, closing and the outside-tap dismissal.
+    private static let searchMotion: Animation = .smooth(duration: 0.3)
+
+    private func openSearch() {
+        withAnimation(Self.searchMotion) { searching = true }
+    }
+
+    private func dismissKeyboard() {
         searchFocused = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private func closeSearch() {
+        // Focus goes first so the keyboard starts its own slide down together with the row's exit.
+        dismissKeyboard()
+        withAnimation(Self.searchMotion) {
+            searching = false
+            query = ""
+        }
+    }
+
+    /// A tap anywhere outside the field (and its toggle button) puts the keyboard away; with
+    /// nothing typed it also closes the search row.
+    private func handleOutsideSearchTap(at location: CGPoint) {
+        guard searching else { return }
+        let field = searchFieldFrame.rect
+        if !field.isEmpty, field.insetBy(dx: -4, dy: -4).contains(location) { return }
+        // Let the header/sidebar search toggle button own its own tap without double-toggling.
+        let toggleButton = searchFieldFrame.toggleButtonRect
+        if !toggleButton.isEmpty, toggleButton.insetBy(dx: -4, dy: -4).contains(location) { return }
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            closeSearch()
+        } else {
+            dismissKeyboard()
+        }
     }
 
     /// An album page's rows carry no album name of their own, so the page title is stamped on as
@@ -703,6 +748,12 @@ struct AlbumPlaylistScreen: View {
 @Observable
 final class DetailBarState {
     var scrolled = false
+}
+
+/// Plain (unobserved) storage for the detail search field and toggle button frames.
+final class SearchFieldFrameBox {
+    var rect: CGRect = .zero
+    var toggleButtonRect: CGRect = .zero
 }
 
 /// The bar's title and background, which come in once the header's own title has gone under it

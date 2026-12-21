@@ -1118,8 +1118,8 @@ private struct LyricsSkeleton: View {
 
 // MARK: - Translate and romanize
 
-/// The source & offset globe disc at the foot's leading corner and the bilingual translate disc
-/// at its trailing corner, floated over the lyrics in frosted circular glass frames.
+/// The source & offset globe disc at the foot's leading corner with the bilingual translate disc
+/// right beside it (same 38 pt frosted glass frame, same spacing), floated over the lyrics.
 private struct LyricsTranslationDiscs: View {
     let translation: LyricsTranslationController
     let hasLyrics: Bool
@@ -1128,7 +1128,7 @@ private struct LyricsTranslationDiscs: View {
     let onOpenSourceMenu: (() -> Void)?
 
     var body: some View {
-        HStack {
+        HStack(spacing: 4) {
             LyricsTranslationDisc(
                 kind: .sourceMenu,
                 state: .idle,
@@ -1138,13 +1138,16 @@ private struct LyricsTranslationDiscs: View {
                 Haptics.shared.play(.tap)
                 onOpenSourceMenu?()
             }
-            Spacer()
+            // Translate sits immediately right of the globe. Tap-to-fetch (cached by
+            // LyricsTranslator in memory + Caches), tap again for the original; a miss or failure
+            // leaves the original lyrics on screen.
             LyricsTranslationDisc(
                 kind: .translate,
                 state: translation.translationState,
                 showing: translation.showingTranslation,
                 enabled: shown && hasLyrics
             ) { toggle(translation.translationState) { translation.toggleTranslation() } }
+            Spacer(minLength: 0)
         }
         .opacity(shown ? 1 : 0)
         .animation(.easeOut(duration: shown ? 0.22 : 0.16), value: shown)
@@ -1190,22 +1193,23 @@ struct LyricsTranslationDisc: View {
         let accentActive = (kind == .translate && showing) || (kind == .sourceMenu && showing)
         let active = showing || loading
         let tint: Double = (!enabled || state == .sameLanguage) ? 0.42 : (active ? 1 : 0.9)
+        let iconColor: Color = accentActive ? Color.black.opacity(0.88) : Color.white.opacity(tint)
         Button(action: action) {
             ZStack {
                 Circle()
                     .fill(.ultraThinMaterial)
                 Circle()
-                    .fill(accentActive ? Color.accentColor.opacity(0.86) : Color.black.opacity(0.46))
+                    .fill(accentActive ? Color.white.opacity(0.92) : Color.black.opacity(0.46))
                 Circle()
-                    .strokeBorder(.white.opacity(accentActive ? 0.42 : 0.24), lineWidth: 0.8)
+                    .strokeBorder(.white.opacity(accentActive ? 0.55 : 0.24), lineWidth: 0.8)
                 if loading {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(.white.opacity(tint))
+                        .tint(iconColor)
                 } else {
                     Image(systemName: kind.symbol)
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white.opacity(tint))
+                        .foregroundStyle(iconColor)
                 }
             }
             .frame(width: 38, height: 38)

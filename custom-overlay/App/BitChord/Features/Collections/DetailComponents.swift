@@ -638,13 +638,12 @@ extension View {
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
-    /// Tracks vertical scroll progress (`0...1`) and header clearance into an isolated
+    /// Tracks whether the list has scrolled past its header into the song rows, into an isolated
     /// ``PlaylistScrollState`` on iOS 18+ so normal scrolling never invalidates the parent list's body.
     ///
     /// - Parameter trackStartOffset: Vertical distance from the top of the scroll content to the
-    ///   first song row (e.g. the artwork header height on portrait playlists). The scrollbar stays
-    ///   hidden while viewing the header and its top edge tracks the first song so it never covers
-    ///   the cover art or action buttons.
+    ///   first song row (e.g. the artwork header height on portrait playlists). The system scroll
+    ///   indicator stays hidden while the header / cover is on screen.
     @ViewBuilder
     func trackPlaylistScrollProgress(_ state: PlaylistScrollState, trackStartOffset: CGFloat = 0) -> some View {
         if #available(iOS 18.0, *) {
@@ -653,66 +652,28 @@ extension View {
             self
         }
     }
+
+    /// Apple Music-style native scroll indicator: the iOS system indicator (hairline, frosted white
+    /// on dark pages), flush to the trailing edge, shown only once the song rows are reached and
+    /// hidden over the header / cover. Apply after ``trackPlaylistScrollProgress(_:trackStartOffset:)``.
+    func nativeTrackScrollIndicator(_ state: PlaylistScrollState) -> some View {
+        modifier(NativeTrackScrollIndicator(state: state))
+    }
 }
 
-/// Isolated observable scroll state for ``PlaylistFastScrollbar``.
+/// Isolated observable scroll state for the native track-list scroll indicator.
 ///
-/// Observed ONLY by ``PlaylistFastScrollbar`` so 60/120 Hz scroll updates never trigger parent
+/// Observed ONLY by ``NativeTrackScrollIndicator``, and it flips only when the list crosses the
+/// header / first-row boundary, so 60/120 Hz scroll updates never trigger parent
 /// `AlbumPlaylistScreen` / `HistoryScreen` body recomputation.
 @MainActor
 @Observable
 final class PlaylistScrollState {
-    var progress: Double = 0
-    var isDragging: Bool = false
-    var isVisible: Bool = false
-    /// Additional top inset so the scrollbar track begins at the first song row rather than
-    /// overlapping the artwork header or play/search buttons above it.
-    var trackTopOffset: CGFloat = 0
+    /// Whether the visible region has reached the song rows (past the cover / header).
+    var inTrackRegion: Bool = false
 
-    @ObservationIgnored private var hideTask: Task<Void, Never>?
-
-    func updateFromScroll(progress newProgress: Double, inTrackRegion: Bool, trackTopOffset newTopOffset: CGFloat) {
-        guard !isDragging else { return }
-        if abs(newTopOffset - trackTopOffset) > 1 {
-            trackTopOffset = newTopOffset
-        }
-        guard inTrackRegion else {
-            hideTask?.cancel()
-            hideTask = nil
-            if isVisible { isVisible = false }
-            if progress != 0 { progress = 0 }
-            return
-        }
-        if abs(newProgress - progress) > 0.002 {
-            progress = newProgress
-            revealTemporarily()
-        }
-    }
-
-    func beginDrag() {
-        hideTask?.cancel()
-        hideTask = nil
-        if !isDragging { isDragging = true }
-        if !isVisible { isVisible = true }
-    }
-
-    func endDrag() {
-        if isDragging { isDragging = false }
-        scheduleFadeOut()
-    }
-
-    private func revealTemporarily() {
-        if !isVisible { isVisible = true }
-        scheduleFadeOut()
-    }
-
-    private func scheduleFadeOut() {
-        hideTask?.cancel()
-        hideTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(1_200))
-            guard !Task.isCancelled, let self, !self.isDragging else { return }
-            self.isVisible = false
-        }
+    func updateFromScroll(inTrackRegion newValue: Bool) {
+        if newValue != inTrackRegion { inTrackRegion = newValue }
     }
 }
 
@@ -721,149 +682,32 @@ private struct PlaylistScrollProgressModifier: ViewModifier {
     let state: PlaylistScrollState
     let trackStartOffset: CGFloat
 
-    private struct Reading: Equatable {
-        let progress: Double
-        let inTrackRegion: Bool
-        let trackTopOffset: CGFloat
-    }
-
     func body(content: Content) -> some View {
-        content.onScrollGeometryChange(for: Reading.self) { geo in
+        content.onScrollGeometryChange(for: Bool.self) { geo in
             let scrollable = max(geo.contentSize.height - geo.containerSize.height, 0)
-            guard scrollable > 1 else {
-                return Reading(progress: 0, inTrackRegion: false, trackTopOffset: max(trackStartOffset, 0))
-            }
+            guard scrollable > 1 else { return false }
             let offset = geo.contentOffset.y + geo.contentInsets.top
-            let activationOffset = trackStartOffset > 1 ? max(trackStartOffset * 0.55, 60) : 4
-            let inTrackRegion = offset >= activationOffset
-            let trackTopOffset = max(0, trackStartOffset - offset)
-            let rangeStart = trackStartOffset > 1 ? activationOffset : 0
-            let effectiveScrollable = max(scrollable - rangeStart, 1)
-            let fraction = min(max(Double((offset - rangeStart) / effectiveScrollable), 0), 1)
-            return Reading(
-                progress: (fraction * 500).rounded() / 500,
-                inTrackRegion: inTrackRegion,
-                trackTopOffset: trackTopOffset.rounded()
-            )
-        } action: { _, reading in
-            state.updateFromScroll(
-                progress: reading.progress,
-                inTrackRegion: reading.inTrackRegion,
-                trackTopOffset: reading.trackTopOffset
-            )
+            // Portrait pages: the indicator arrives as the first song row reaches the bar, never
+            // over the cover art or the action buttons. Header-less lists: as soon as they move.
+            let activationOffset = trackStartOffset > 1 ? max(trackStartOffset - 24, 60) : 4
+            return offset >= activationOffset
+        } action: { _, inTrackRegion in
+            state.updateFromScroll(inTrackRegion: inTrackRegion)
         }
     }
 }
 
-/// Spotify-style right-edge draggable fast-scroll thumb for long playlists and track lists.
-///
-/// Stays completely hidden and non-interactive (`.allowsHitTesting(false)`) while viewing the top
-/// header or after fading out (1.2 s idle), so `•••` buttons at the trailing edge of song rows
-/// always receive taps unimpeded. Once the user scrolls into the tracks, reveals a narrow 21 pt
-/// vertical drag strip aligned to the first song row.
-struct PlaylistFastScrollbar: View {
-    /// Narrow right-edge touch column (20–22 pt, flush to trailing edge) active only while visible.
-    static let hitWidth: CGFloat = 21
-
-    let itemCount: Int
+/// Gates the system vertical scroll indicator on ``PlaylistScrollState/inTrackRegion``. Only this
+/// modifier reads the flag, so a flip re-applies `.scrollIndicators` without rebuilding the list.
+/// iOS 17 has no scroll geometry reading, so it keeps the plain automatic system indicator.
+private struct NativeTrackScrollIndicator: ViewModifier {
     let state: PlaylistScrollState
-    var tint: Color = .primary
-    var accent: Color = .accentColor
-    var onJumpToIndex: (Int) -> Void
 
-    @State private var activeIndex: Int?
-    @State private var lastHapticBucket: Int = -1
-    @State private var verticalDragLocked: Bool?
-    @State private var selectionFeedback: UISelectionFeedbackGenerator?
-
-    private static let visualEdgeInset: CGFloat = 3
-    private static let restingBarWidth: CGFloat = 6
-    private static let activeBarWidth: CGFloat = 8
-    private static let thumbHeight: CGFloat = 48
-
-    var body: some View {
-        let dragging = state.isDragging
-        let visible = state.isVisible || dragging
-        let clamped = min(max(state.progress, 0), 1)
-        let topOffset = state.trackTopOffset
-
-        GeometryReader { geo in
-            let topPad = min(max(topOffset, 0), max(geo.size.height - 60, 0))
-            let availableHeight = max(geo.size.height - topPad, 1)
-            let thumbH = min(Self.thumbHeight, max(availableHeight * 0.25, 36))
-            let travel = max(availableHeight - thumbH, 1)
-            let thumbTop = CGFloat(clamped) * travel
-
-            ZStack(alignment: .topTrailing) {
-                // Pure Spotify-style pill thumb: translucent dark backing with crisp light border
-                // and inner high-contrast grip bar so it stays legible on any artwork backdrop.
-                Capsule()
-                    .fill(dragging ? Color.black.opacity(0.68) : Color.black.opacity(0.46))
-                    .overlay(
-                        Capsule()
-                            .fill(dragging ? accent.opacity(0.92) : Color.white.opacity(0.86))
-                            .padding(.horizontal, 1.5)
-                            .padding(.vertical, 4)
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(Color.white.opacity(dragging ? 0.45 : 0.24), lineWidth: 0.75)
-                    )
-                    .shadow(color: .black.opacity(dragging ? 0.36 : 0.22), radius: dragging ? 4 : 2, y: 1)
-                    .frame(width: dragging ? Self.activeBarWidth : Self.restingBarWidth, height: thumbH)
-                    .padding(.trailing, Self.visualEdgeInset)
-                    .offset(y: thumbTop)
-                    .opacity(visible ? 1 : 0)
-                    .animation(.interactiveSpring(response: 0.2, dampingFraction: 0.86), value: dragging)
-                    .animation(.easeOut(duration: visible ? 0.14 : 0.35), value: visible)
-            }
-            .frame(width: Self.hitWidth, height: availableHeight, alignment: .topTrailing)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 4)
-                    .onChanged { value in
-                        guard itemCount > 1, visible else { return }
-                        if verticalDragLocked == nil {
-                            verticalDragLocked = abs(value.translation.height) >= abs(value.translation.width)
-                        }
-                        guard verticalDragLocked == true else { return }
-                        if !state.isDragging {
-                            state.beginDrag()
-                            let generator = selectionFeedback ?? UISelectionFeedbackGenerator()
-                            selectionFeedback = generator
-                            generator.prepare()
-                        }
-                        let rawY = value.location.y - thumbH / 2
-                        let fraction = min(max(Double(rawY / travel), 0), 1)
-                        state.progress = fraction
-                        let index = min(max(Int((fraction * Double(itemCount - 1)).rounded()), 0), itemCount - 1)
-                        if activeIndex != index {
-                            activeIndex = index
-                            onJumpToIndex(index)
-                            let step = max(1, itemCount / 40)
-                            let bucket = index / step
-                            if bucket != lastHapticBucket {
-                                lastHapticBucket = bucket
-                                selectionFeedback?.selectionChanged()
-                            }
-                        }
-                    }
-                    .onEnded { _ in
-                        verticalDragLocked = nil
-                        activeIndex = nil
-                        lastHapticBucket = -1
-                        if state.isDragging {
-                            state.endDrag()
-                        }
-                    }
-            )
-            .padding(.top, topPad)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.scrollIndicators(state.inTrackRegion ? .automatic : .hidden, axes: .vertical)
+        } else {
+            content.scrollIndicators(.automatic, axes: .vertical)
         }
-        .frame(width: Self.hitWidth)
-        // Strict touch isolation: completely non-interactive when hidden/faded out so right-edge
-        // `•••` buttons receive 100% of taps with zero interference.
-        .allowsHitTesting(visible)
-        .accessibilityHidden(true)
     }
 }

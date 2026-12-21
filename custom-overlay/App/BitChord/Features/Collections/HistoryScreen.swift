@@ -18,9 +18,7 @@ struct HistoryScreen: View {
 
     var body: some View {
         let store = store
-        let loadedSongs: [Song] = store.history.value ?? []
-        let showFastScrollbar = loadedSongs.count >= 10
-        ScrollViewReader { reader in
+        ScrollViewReader { _ in
             ScrollView {
                 LazyVStack(spacing: 0) {
                     switch store.history {
@@ -53,24 +51,10 @@ struct HistoryScreen: View {
                     }
                 }
             }
-            .scrollIndicators(showFastScrollbar ? .hidden : .automatic)
             .trackPlaylistScrollProgress(scrollState)
+            .nativeTrackScrollIndicator(scrollState)
             .softTopScrollEdge()
             .collectionsListBottomInset()
-            .overlay(alignment: .trailing) {
-                if showFastScrollbar {
-                    PlaylistFastScrollbar(
-                        itemCount: loadedSongs.count,
-                        state: scrollState
-                    ) { targetIndex in
-                        if targetIndex >= visibleCount {
-                            visibleCount = min(loadedSongs.count, targetIndex + 20)
-                        }
-                        reader.scrollTo("history:\(targetIndex)", anchor: targetIndex == 0 ? .top : .center)
-                    }
-                    .padding(.vertical, 16)
-                }
-            }
         }
         .navigationTitle(L10n.history)
         .navigationBarTitleDisplayMode(.inline)
