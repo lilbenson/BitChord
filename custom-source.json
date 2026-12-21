@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.44",
-      "versionDate": "2026-12-21T14:25:05Z",
-      "versionDescription": "- 例行穩定性與效能優化（v1.3.44 Build 64）",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.44-64.ipa",
-      "size": 35420753,
+      "version": "1.3.45",
+      "versionDate": "2026-12-21T14:32:47Z",
+      "versionDescription": "- 歌單／專輯詳情與播放紀錄頁移除自訂粗框膠囊快速捲動條，改回 Apple Music 風格的 iOS 原生極細霧白系統捲動條（貼齊最右緣、可原生長按拖曳快速捲動）：僅在捲動到第 1 首歌的歌曲列表區後才出現，停留在頂部封面區時一律隱藏；直向時捲動條上下界限對齊導覽列下緣與浮動 MiniPlayer／TabBar 上緣，與列右側「•••」按鈕保持安全間距\n- 歌單內「搜尋此清單」新增收合手勢與滑順動畫：下滑列表互動式收起鍵盤，點擊搜尋框以外區域（含橫向左側封面區與列表空白處）收起鍵盤、關鍵字為空時同步關閉搜尋列；搜尋列開啟／關閉改為淡出＋滑動收合過渡（直向與橫向一致），底欄安全區與直向搜尋框防遮擋邏輯維持不變\n- 歌詞頁「翻譯（`A/文`）」按鈕移至左下地球圖示正右側（同尺寸毛玻璃圓鈕、等距排列）：按下才觸發翻譯查詢並沿用記憶體＋磁碟本機快取，預設繁體中文雙語對照並維持逐句／逐字同步高亮，無對應翻譯或查詢失敗時保留原歌詞顯示\n- 設定頁「空間音訊」開關從「播放」區塊移至「音質」區塊中「杜比全景聲 (Dolby Atmos)」正下方、「直接來源串流」上方（保留原綁定狀態與儲存鍵）\n- 「立即收聽 → 最近播放」大張專輯封面橫向列表實作初版經典蘋果 Cover Flow 質感：以原生 `scrollTransition` + `viewAligned` 置中吸附呈現 3D Y 軸透視旋轉、景深縮放、微幅亮度／不透明度衰減與中央封面柔和層次陰影，並將所有視覺參數集中於 `CoverFlowStyle` 方便微調",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.45-65.ipa",
+      "size": 35441174,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.45",
+          "buildVersion": "65",
+          "date": "2026-12-21T14:32:47Z",
+          "localizedDescription": "- 歌單／專輯詳情與播放紀錄頁移除自訂粗框膠囊快速捲動條，改回 Apple Music 風格的 iOS 原生極細霧白系統捲動條（貼齊最右緣、可原生長按拖曳快速捲動）：僅在捲動到第 1 首歌的歌曲列表區後才出現，停留在頂部封面區時一律隱藏；直向時捲動條上下界限對齊導覽列下緣與浮動 MiniPlayer／TabBar 上緣，與列右側「•••」按鈕保持安全間距\n- 歌單內「搜尋此清單」新增收合手勢與滑順動畫：下滑列表互動式收起鍵盤，點擊搜尋框以外區域（含橫向左側封面區與列表空白處）收起鍵盤、關鍵字為空時同步關閉搜尋列；搜尋列開啟／關閉改為淡出＋滑動收合過渡（直向與橫向一致），底欄安全區與直向搜尋框防遮擋邏輯維持不變\n- 歌詞頁「翻譯（`A/文`）」按鈕移至左下地球圖示正右側（同尺寸毛玻璃圓鈕、等距排列）：按下才觸發翻譯查詢並沿用記憶體＋磁碟本機快取，預設繁體中文雙語對照並維持逐句／逐字同步高亮，無對應翻譯或查詢失敗時保留原歌詞顯示\n- 設定頁「空間音訊」開關從「播放」區塊移至「音質」區塊中「杜比全景聲 (Dolby Atmos)」正下方、「直接來源串流」上方（保留原綁定狀態與儲存鍵）\n- 「立即收聽 → 最近播放」大張專輯封面橫向列表實作初版經典蘋果 Cover Flow 質感：以原生 `scrollTransition` + `viewAligned` 置中吸附呈現 3D Y 軸透視旋轉、景深縮放、微幅亮度／不透明度衰減與中央封面柔和層次陰影，並將所有視覺參數集中於 `CoverFlowStyle` 方便微調",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.45-65.ipa",
+          "size": 35441174,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.44",
           "buildVersion": "64",
