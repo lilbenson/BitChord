@@ -260,8 +260,13 @@ enum NowPlayingInfoBuilder {
     #endif
 }
 
-/// Fetches lock-screen artwork. One request at a time: a newer item cancels the older fetch, so a
-/// skipped-through queue can't land its covers out of order.
+/// Wraps `MPMediaItemArtwork` for safe handoff from background decode tasks to `@MainActor`.
+private struct SendableMediaArtwork: @unchecked Sendable {
+    let artwork: MPMediaItemArtwork
+}
+
+/// Fetches lock-screen artwork off the main thread with an in-memory LRU cache so track switches
+/// never stall UI scrolling while decoding high-resolution covers.
 @MainActor
 final class NowPlayingArtworkLoader {
     private let session: URLSession
@@ -271,15 +276,19 @@ final class NowPlayingArtworkLoader {
     /// A cover that could not be fetched or decoded: settled, so it is not retried on every
     /// publish, and nothing waits on it any longer.
     private(set) var failedURL: URL?
+    private static let cache: NSCache<NSURL, MPMediaItemArtwork> = {
+        let c = NSCache<NSURL, MPMediaItemArtwork>()
+        c.countLimit = 32
+        return c
+    }()
 
     init(session: URLSession) {
         self.session = session
     }
 
-    /// Loads `url` unless it is already this loader's subject (loaded, loading, or failed): the
-    /// engine calls this on every publish, and restarting an in-flight fetch on each tick would
-    /// never let a slow cover finish. Calls `completion` once it settles: with the artwork on
-    /// success, with nil when the cover cannot be fetched or decoded.
+    /// Loads `url` unless it is already this loader's subject (loaded, loading, or failed).
+    /// Network I/O and ImageIO thumbnail decoding run completely inside `Task.detached` so the
+    /// main thread stays free during 120 Hz list scrolling.
     func load(_ url: URL?, completion: @escaping @MainActor (MPMediaItemArtwork?) -> Void) {
         guard url != loadedURL else { return }
         task?.cancel()
@@ -287,25 +296,33 @@ final class NowPlayingArtworkLoader {
         artwork = nil
         failedURL = nil
         guard let url else { return }
+        if let cached = Self.cache.object(forKey: url as NSURL) {
+            artwork = cached
+            completion(cached)
+            return
+        }
         let session = self.session
         let candidates = Self.candidateURLs(for: url)
-        task = Task { [weak self] in
-            var decoded: MPMediaItemArtwork?
+        let decodeTask = Task.detached(priority: .utility) { () -> SendableMediaArtwork? in
             for candidate in candidates {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled else { return nil }
                 guard let (data, response) = try? await session.data(from: candidate) else { continue }
                 if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { continue }
-                if let artwork = Self.artwork(from: data) {
-                    decoded = artwork
-                    break
+                if let built = Self.artwork(from: data) {
+                    return SendableMediaArtwork(artwork: built)
                 }
             }
+            return nil
+        }
+        task = Task { @MainActor [weak self] in
+            let wrapped = await decodeTask.value
             guard !Task.isCancelled, let self, self.loadedURL == url else { return }
-            guard let artwork = decoded else {
+            guard let artwork = wrapped?.artwork else {
                 self.failedURL = url
                 completion(nil)
                 return
             }
+            Self.cache.setObject(artwork, forKey: url as NSURL)
             self.artwork = artwork
             completion(artwork)
         }
@@ -353,8 +370,18 @@ final class NowPlayingArtworkLoader {
     }
 
     nonisolated static func artwork(from data: Data) -> MPMediaItemArtwork? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        let maxPixels = max(ArtworkSize.lockScreen, 1024)
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         let naturalSize = CGSize(width: image.width, height: image.height)
         guard naturalSize.width > 0, naturalSize.height > 0 else { return nil }
         #if canImport(UIKit)

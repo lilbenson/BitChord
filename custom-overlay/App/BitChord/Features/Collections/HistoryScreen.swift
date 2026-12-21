@@ -32,10 +32,7 @@ struct HistoryScreen: View {
                         let count = min(songs.count, visibleCount)
                         ForEach(0..<count, id: \.self) { index in
                             let song = songs[index]
-                            CollectionsSongRow(
-                                song: song,
-                                trailingPadding: PlaylistTrackScrubberMetrics.rowTrailingClearance
-                            ) {
+                            CollectionsSongRow(song: song) {
                                 player.play(songs, startAt: index, source: QueueSource(title: L10n.history, type: .history))
                             } onMore: {
                                 model.router.present(.songActions(song))
@@ -81,9 +78,7 @@ struct HistoryScreen: View {
         Task.detached(priority: .utility) {
             let urls = slice.compactMap { Artwork.resized($0, to: pixels).flatMap(URL.init(string:)) }
             guard !urls.isEmpty else { return }
-            await MainActor.run {
-                ArtworkImageCache.shared.prefetch(urls, pixels: pixels)
-            }
+            ArtworkImageCache.shared.prefetch(urls, pixels: pixels)
         }
     }
 }

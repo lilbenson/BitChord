@@ -305,15 +305,19 @@ extension ArtworkPaletteCache {
 }
 
 extension View {
-    /// When this list item appears, starts loading the covers of the `ahead` items after it, each
-    /// item's `covers` at `pixels` (the size its row draws them), so a scroll finds them in memory.
-    /// Twenty rows is about an iPad screen; Compose prefetches only the next item.
+    /// When this list item appears, starts loading the covers of the `ahead` items after it off
+    /// the main thread so rapid scrolling through 500+ song lists never pays URL parsing or cache
+    /// lock contention on the UI thread.
     func prefetchingCovers<Item>(after index: Int, in items: [Item], ahead: Int = 20, pixels: Int = ArtworkSize.row,
                                  covers: @escaping (Item) -> [String?]) -> some View {
         onAppear {
-            let urls = items.dropFirst(index + 1).prefix(ahead).flatMap(covers)
-                .compactMap { Artwork.resized($0, to: pixels).flatMap(URL.init(string:)) }
-            ArtworkImageCache.shared.prefetch(urls, pixels: pixels)
+            let rawStrings = items.dropFirst(index + 1).prefix(ahead).flatMap(covers).compactMap { $0 }
+            guard !rawStrings.isEmpty else { return }
+            Task.detached(priority: .utility) {
+                let urls = rawStrings.compactMap { Artwork.resized($0, to: pixels).flatMap(URL.init(string:)) }
+                guard !urls.isEmpty else { return }
+                ArtworkImageCache.shared.prefetch(urls, pixels: pixels)
+            }
         }
     }
 }

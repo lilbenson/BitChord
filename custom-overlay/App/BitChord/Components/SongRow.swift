@@ -21,9 +21,49 @@ struct SongRow: View {
     @Environment(AppRouter.self) private var router
 
     var body: some View {
-        let isCurrent = player.currentSong?.isSameTrackAs(song) == true
+        let rowState = player.rowPlaybackState(for: song)
+        let swipePlayNext = player.settings.swipeToPlayNext
+        SongRowBody(
+            song: song,
+            number: number,
+            subtitle: subtitle,
+            swipeToQueue: swipeToQueue,
+            swipePlayNext: swipePlayNext,
+            isCurrent: rowState.isCurrent,
+            isPlaying: rowState.isPlaying,
+            onTap: onTap,
+            onMore: { router.present(.songActions(song)) },
+            onSwipeQueue: { player.queueFromSwipe(song) }
+        )
+        .equatable()
+    }
+}
+
+private struct SongRowBody: View, Equatable {
+    let song: Song
+    let number: Int?
+    let subtitle: String?
+    let swipeToQueue: Bool
+    let swipePlayNext: Bool
+    let isCurrent: Bool
+    let isPlaying: Bool
+    let onTap: () -> Void
+    let onMore: () -> Void
+    let onSwipeQueue: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.song == rhs.song
+            && lhs.number == rhs.number
+            && lhs.subtitle == rhs.subtitle
+            && lhs.swipeToQueue == rhs.swipeToQueue
+            && lhs.swipePlayNext == rhs.swipePlayNext
+            && lhs.isCurrent == rhs.isCurrent
+            && lhs.isPlaying == rhs.isPlaying
+    }
+
+    var body: some View {
         HStack(spacing: 12) {
-            leading(isCurrent: isCurrent)
+            leading(isCurrent: isCurrent, isPlaying: isPlaying)
             VStack(alignment: .leading, spacing: 2) {
                 ExplicitSongTitle(song: song, font: AppTheme.Typeface.title, color: isCurrent ? .accentColor : .primary)
                 Text(subtitle ?? song.artist)
@@ -39,7 +79,7 @@ struct SongRow: View {
             }
             Button {
                 Haptics.shared.play(.tap)
-                router.present(.songActions(song))
+                onMore()
             } label: {
                 Image(systemName: AppSymbol.more)
                     .font(.system(size: 16, weight: .semibold))
@@ -56,26 +96,22 @@ struct SongRow: View {
         .onTapGesture(perform: onTap)
         .onLongPressGesture(minimumDuration: 0.4) {
             Haptics.shared.play(.tap)
-            router.present(.songActions(song))
+            onMore()
         }
-        .modifier(SwipeToQueue(enabled: swipeToQueue, playNext: player.settings.swipeToPlayNext) {
-            player.queueFromSwipe(song)
-        })
+        .modifier(SwipeToQueue(enabled: swipeToQueue, playNext: swipePlayNext, onTrigger: onSwipeQueue))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("songRow")
-        .accessibilityAction(named: Text(player.settings.swipeToPlayNext ? L10n.playNext : L10n.addToQueue)) {
-            player.queueFromSwipe(song)
-        }
+        .accessibilityAction(named: Text(swipePlayNext ? L10n.playNext : L10n.addToQueue), onSwipeQueue)
     }
 
     @ViewBuilder
-    private func leading(isCurrent: Bool) -> some View {
+    private func leading(isCurrent: Bool, isPlaying: Bool) -> some View {
         if let number {
             ZStack {
                 if isCurrent {
                     Image(systemName: "waveform")
-                        .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
+                        .symbolEffect(.variableColor.iterative, isActive: isPlaying)
                         .foregroundStyle(Color.accentColor)
                 } else {
                     Text("\(number)")
@@ -92,7 +128,7 @@ struct SongRow: View {
                         RoundedRectangle(cornerRadius: AppTheme.artCorner, style: .continuous).fill(.black.opacity(0.35))
                         Image(systemName: "waveform")
                             .foregroundStyle(.white)
-                            .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
+                            .symbolEffect(.variableColor.iterative, isActive: isPlaying)
                     }
                 }
         }

@@ -40,6 +40,10 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
+- **v1.3.47+ (即將打包)**
+  - **歌單滾輪 Spotify 兩段式互動風格＋還原歌曲列 16pt 右邊距**：歌曲列恢復標準 16pt 右邊距；滾輪改為緊貼右緣 2.5pt 之 3pt 極細霧白線（靜止 1.3 秒自動淡出），局部 26pt×(滑塊+24pt) 熱區搭配自訂 `PlaylistScrubGestureRecognizer` 讓短按穿透給「•••」，按住／垂直拖曳平滑放大成 7.5pt 霧灰白膠囊＋輕量 Haptic、純 UIKit 零 SwiftUI 重繪。
+  - **歌單圓形白底主播放大按鈕狀態同步（直橫一致）**：透過獨立隔離 `PlaylistPlayPauseButton` 偵測是否正在播目前歌單，同步顯示 `pause.fill`/`play.fill`，點擊原地暫停／續播不重頭。
+  - **大歌單滑動零卡頓（切歌／開播／音質升級完全不掉幀）**：建立 `TrackPlaybackRegistry`＋`Equatable` 歌曲列＋`hasCurrentSong` 狀態隔離＋`stableRowsMemo`，並將 `NowPlayingArtworkLoader` 鎖屏封面解碼、`WidgetSnapshotObserver` JPEG／IO／WidgetKit、`ReplayObserver` 寫盤與 `prefetchingCovers` 全數移出主執行緒。
 - **v1.3.46 (Build 66, `d150603` → `d805bf0`)**
   - **歌單／專輯與播放紀錄頁滾輪「方案 A」好拉優化（純 UIKit 防卡頓）**：保留貼齊最右緣 3pt 極細霧白質感（僅進入歌曲列表區顯示、封面區與不可捲動狀態隱藏並停用觸控）；右側補上 36pt 透明感應熱區（避開橫向安全區／動態島與圓角）並將歌曲列「•••」與「＋」按鈕左移錯開（右側保留 38pt 淨空）；觸碰即無延遲平滑加粗至 6.5pt 並觸發輕量 Haptic 回饋，拖曳直接調整 `UIScrollView.contentOffset.y` 與 `CALayer`，全程零 SwiftUI `@State` 重繪。
   - **歌詞頁翻譯修復、按鈕靠右與雙語同步跟唱**：修復 Google 繁中模型損毀私用區分隔符與內嵌雙語誤判導致「亮白底無譯文」的根因，改以 ASCII 編號標記（`[[[0001]]]`）＋多層備援直接逐句翻譯目前載入歌詞為繁體中文（`zh-TW` / `zh-Hant`，記憶體＋磁碟快取 v4、中文歌自動略過、中央低干擾狀態膠囊）；「A/文」移至控制列最右緣與左側地球分開對齊，加高底部完全遮罩區（56pt 漸層＋54pt 完全透明）杜絕按鈕遮字；繁中譯文左緣對齊原文、緊貼下方 4pt、字級約原文 68%–70%（`23pt`/`21pt` Medium、不透明度 `0.78`），同列綁定時間軸同步逐字高亮／放大／模糊淡出，開關翻譯維持演唱句捲動錨點不亂跳。

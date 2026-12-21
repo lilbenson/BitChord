@@ -57,6 +57,88 @@ extension PlaybackEventObserver {
     func playback(didChangeLike status: LikeStatus, song: Song) {}
 }
 
+/// Lightweight per-track observable state read by song rows in large lists.
+/// Mutated ONLY for the outgoing and incoming tracks on a track switch (at most 2 rows) and
+/// only for the single active track on play/pause, preventing 500+ row redraws during scrolling.
+@MainActor
+@Observable
+final class TrackRowPlaybackState {
+    var isCurrent: Bool
+    var isPlaying: Bool
+
+    init(isCurrent: Bool = false, isPlaying: Bool = false) {
+        self.isCurrent = isCurrent
+        self.isPlaying = isPlaying
+    }
+}
+
+/// Non-observable registry mapping `(title, artist)` (matching ``Song/isSameTrackAs(_:)``) to
+/// isolated ``TrackRowPlaybackState`` instances.
+@MainActor
+final class TrackPlaybackRegistry {
+    private struct Key: Hashable {
+        let title: String
+        let artist: String
+
+        init(_ song: Song) {
+            self.title = song.title
+            self.artist = song.artist
+        }
+    }
+
+    private var states: [Key: TrackRowPlaybackState] = [:]
+    private var insertionOrder: [Key] = []
+    private var activeKey: Key?
+    private var activePlaying = false
+    private static let maxEntries = 1_500
+
+    func state(for song: Song) -> TrackRowPlaybackState {
+        let key = Key(song)
+        if let existing = states[key] { return existing }
+        let isCurrent = key == activeKey
+        let created = TrackRowPlaybackState(isCurrent: isCurrent, isPlaying: isCurrent && activePlaying)
+        states[key] = created
+        insertionOrder.append(key)
+        if states.count > Self.maxEntries {
+            pruneOldest()
+        }
+        return created
+    }
+
+    func update(currentSong: Song?, isPlaying: Bool) {
+        let nextKey = currentSong.map(Key.init)
+        if nextKey != activeKey {
+            if let old = activeKey, let oldState = states[old] {
+                if oldState.isCurrent { oldState.isCurrent = false }
+                if oldState.isPlaying { oldState.isPlaying = false }
+            }
+            activeKey = nextKey
+        }
+        activePlaying = isPlaying
+        if let nextKey, let nextState = states[nextKey] {
+            if !nextState.isCurrent { nextState.isCurrent = true }
+            if nextState.isPlaying != isPlaying { nextState.isPlaying = isPlaying }
+        }
+    }
+
+    private func pruneOldest() {
+        var removed = 0
+        let targetRemove = 300
+        var kept: [Key] = []
+        kept.reserveCapacity(insertionOrder.count)
+        for key in insertionOrder {
+            if removed < targetRemove, key != activeKey {
+                if states.removeValue(forKey: key) != nil {
+                    removed += 1
+                }
+            } else {
+                kept.append(key)
+            }
+        }
+        insertionOrder = kept
+    }
+}
+
 /// The app's one player API.
 ///
 /// Binds ``PlaybackQueueController`` (what plays, in which order) to ``AudioPlayerEngine`` (how
@@ -97,9 +179,15 @@ final class PlayerController {
     @ObservationIgnored var partySeekIntent: (@MainActor () -> Void)?
     @ObservationIgnored private var observers: [ObjectIdentifier: PlaybackEventObserver] = [:]
     @ObservationIgnored private var trackers: [ChangeTracker] = []
+    /// Per-row isolated playback state registry so track changes / quality upgrades never redraw
+    /// unrelated rows in large playlists.
+    @ObservationIgnored private let rowPlaybackRegistry = TrackPlaybackRegistry()
 
     // MARK: Observable state
 
+    /// Isolated boolean mirroring `currentSong != nil` so list containers (bottom inset etc.)
+    /// do NOT invalidate on every track switch — only when transitioning empty ↔ loaded.
+    private(set) var hasCurrentSong: Bool = false
     /// The resolved stream behind the current track: its source and declared format (stats for
     /// nerds), loudness. Nil until the stream resolves, and for files on the device.
     private(set) var currentStream: ResolvedStream?
@@ -199,12 +287,19 @@ final class PlayerController {
         bindSettings()
         bindQueue()
         bindMusicOnlyConversion()
+        bindRowPlaybackState()
+        syncRowPlaybackIndicators()
     }
 
     // MARK: - What the UI reads
 
     var queueState: PlaybackQueueState { queue.state }
     var currentSong: Song? { queue.currentSong }
+    /// Returns an isolated per-track state object observed by song rows so only the outgoing and
+    /// incoming tracks (at most 2 rows) re-render on track changes or play/pause.
+    func rowPlaybackState(for song: Song) -> TrackRowPlaybackState {
+        rowPlaybackRegistry.state(for: song)
+    }
     var currentIndex: Int { queue.state.currentIndex }
     var songs: [Song] { queue.state.songs }
     var hasNext: Bool { queue.state.hasNext }
@@ -1008,6 +1103,31 @@ final class PlayerController {
         })
     }
 
+    private struct RowPlaybackSnapshot: Equatable {
+        let title: String?
+        let artist: String?
+        let isPlaying: Bool
+    }
+
+    /// Watches ONLY the active song's identity and playing flag so `hasCurrentSong` and the
+    /// per-row `TrackPlaybackRegistry` stay synced without causing full-page SwiftUI redraws.
+    private func bindRowPlaybackState() {
+        trackers.append(ChangeTracker.track({ [weak self] in
+            guard let self else { return RowPlaybackSnapshot(title: nil, artist: nil, isPlaying: false) }
+            let song = self.queue.currentSong
+            return RowPlaybackSnapshot(title: song?.title, artist: song?.artist, isPlaying: self.engine.isPlaying)
+        }, initial: false) { [weak self] _ in
+            self?.syncRowPlaybackIndicators()
+        })
+    }
+
+    private func syncRowPlaybackIndicators() {
+        let song = queue.currentSong
+        let hasSong = song != nil
+        if hasCurrentSong != hasSong { hasCurrentSong = hasSong }
+        rowPlaybackRegistry.update(currentSong: song, isPlaying: engine.isPlaying)
+    }
+
     /// Identifies the read-ahead plan — whether playback is intended, the current track and the
     /// queue ahead, and the conditions that shape what is fetched — for noticing when the cache's target changes on an edit, a reorder, an
     /// advance or a play/pause.
@@ -1110,11 +1230,30 @@ final class PlayerController {
         pruneHeldStreams()
     }
 
-    /// Drops held streams for rows no longer in the queue.
+    /// Drops held streams for rows no longer near the playhead (O(1) bounded window instead of
+    /// scanning a 500+ song queue on the main thread during track transitions).
     private func pruneHeldStreams() {
         guard !heldStreams.isEmpty else { return }
-        let queued = Set(queue.state.songs.map { sources.engineItemID(for: $0) })
-        heldStreams = heldStreams.filter { queued.contains($0.key) }
+        let state = queue.state
+        let songs = state.songs
+        guard !songs.isEmpty else {
+            heldStreams.removeAll()
+            heldStreamOrder.removeAll()
+            return
+        }
+        let lower = max(0, state.currentIndex - 2)
+        let upper = min(songs.count - 1, state.currentIndex + Self.heldStreamLimit + 2)
+        var keep = Set<String>()
+        keep.reserveCapacity(upper - lower + 2)
+        if let current = currentSong {
+            keep.insert(sources.engineItemID(for: current))
+        }
+        if lower <= upper {
+            for idx in lower...upper {
+                keep.insert(sources.engineItemID(for: songs[idx]))
+            }
+        }
+        heldStreams = heldStreams.filter { keep.contains($0.key) }
         heldStreamOrder = heldStreamOrder.filter { heldStreams[$0] != nil }
     }
 

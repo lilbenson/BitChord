@@ -4,6 +4,7 @@ import Observation
 import SwiftUI
 import Theming
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 // The pieces of ui/screens/DetailScreen.kt both page kinds share: the artwork backdrop and the
 // glass across its foot, the circular action buttons and the white Play pill, the About block,
@@ -51,7 +52,7 @@ struct CollectionsListBottomInset: ViewModifier {
             .softBottomScrollEdge()
             .trackBottomChromeScroll()
             .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { reported = $0 }
-            .contentMargins(.bottom, detailBottomInset(bottomInset: reported, isPlaying: player.currentSong != nil),
+            .contentMargins(.bottom, detailBottomInset(bottomInset: reported, isPlaying: player.hasCurrentSong),
                             for: .scrollContent)
     }
 }
@@ -225,24 +226,27 @@ struct CircleIconButton: View {
     }
 }
 
-/// The Play control (DetailScreen.kt's PlayPill): a fixed white surface with black content so the
-/// primary action survives every palette. Releases use the icon-only circle; the artist keeps the
-/// labelled pill.
+/// The Play/Pause control (DetailScreen.kt's PlayPill): a fixed white surface with black content so
+/// the primary action survives every palette. Releases use the icon-only circle; the artist keeps
+/// the labelled pill.
 struct PlayPill: View {
     var iconOnly = false
     var size: CGFloat = 50
+    var isPlaying = false
     let action: () -> Void
 
     var body: some View {
         Button {
-            Haptics.shared.play(.resume)
+            Haptics.shared.play(isPlaying ? .pause : .resume)
             action()
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: AppSymbol.play)
+                Image(systemName: isPlaying ? AppSymbol.pause : AppSymbol.play)
                     .font(.system(size: iconOnly ? size * 0.4 : 17, weight: .bold))
+                    .contentTransition(.identity)
+                    .transaction { $0.animation = nil }
                 if !iconOnly {
-                    Text(L10n.play).font(CollectionsType.title)
+                    Text(isPlaying ? L10n.pause : L10n.play).font(CollectionsType.title)
                 }
             }
             .foregroundStyle(.black)
@@ -252,8 +256,49 @@ struct PlayPill: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(L10n.play)
+        .transaction { $0.animation = nil }
+        .accessibilityLabel(isPlaying ? L10n.pause : L10n.play)
         .accessibilityIdentifier("detail.play")
+    }
+}
+
+/// Isolated Play/Pause circular white button for album & playlist headers (portrait and landscape).
+/// Observes `player.currentSong` and `player.playWhenReady` locally so playback changes never
+/// invalidate the parent `AlbumPlaylistScreen` or its 500+ song track list.
+struct PlaylistPlayPauseButton: View {
+    let browseId: String
+    let pageTitle: String
+    var size: CGFloat = 50
+    let onPlayFromStart: () -> Void
+
+    @Environment(PlayerController.self) private var player
+
+    var body: some View {
+        let isThisCollection = Self.isPlayingCollection(player.currentSong, browseId: browseId, pageTitle: pageTitle)
+        let isPlayingThis = isThisCollection && player.playWhenReady
+
+        PlayPill(iconOnly: true, size: size, isPlaying: isPlayingThis) {
+            if isThisCollection {
+                if player.playWhenReady {
+                    player.pause()
+                } else {
+                    player.play()
+                }
+            } else {
+                onPlayFromStart()
+            }
+        }
+    }
+
+    static func isPlayingCollection(_ song: Song?, browseId: String, pageTitle: String) -> Bool {
+        guard let song else { return false }
+        if let sourceId = song.playbackSourceId, !sourceId.isEmpty {
+            return sourceId == browseId
+        }
+        if !pageTitle.isEmpty, let sourceTitle = song.playbackSource, sourceTitle == pageTitle {
+            return true
+        }
+        return false
     }
 }
 
@@ -369,8 +414,6 @@ struct CollectionsSongRow: View {
     var downloadedTint: Color? = .accentColor
     var activeTint: Color = .accentColor
     var swipeToQueue = true
-    /// Trailing padding clear of any right-edge fast-scroll thumb so the `•••` button never
-    /// overlaps the scrollbar's touch zone.
     var trailingPadding: CGFloat = CollectionsMetrics.gutter
     let onTap: () -> Void
     let onMore: () -> Void
@@ -378,8 +421,62 @@ struct CollectionsSongRow: View {
     @Environment(PlayerController.self) private var player
 
     var body: some View {
-        let isCurrent = player.currentSong?.isSameTrackAs(song) == true
-        let isPlaying = isCurrent && player.isPlaying
+        // Subscribe ONLY to this song's isolated per-track state so track switches / quality
+        // upgrades update at most 2 rows instead of redrawing the entire 500+ song playlist.
+        let rowState = player.rowPlaybackState(for: song)
+        let swipePlayNext = player.settings.swipeToPlayNext
+        CollectionsSongRowBody(
+            song: song,
+            trackNumber: trackNumber,
+            subtitleColor: subtitleColor,
+            titleColor: titleColor,
+            downloadedTint: downloadedTint,
+            activeTint: activeTint,
+            swipeToQueue: swipeToQueue,
+            swipePlayNext: swipePlayNext,
+            trailingPadding: trailingPadding,
+            isCurrent: rowState.isCurrent,
+            isPlaying: rowState.isPlaying,
+            onTap: onTap,
+            onMore: onMore,
+            onSwipeQueue: { player.queueFromSwipe(song) }
+        )
+        .equatable()
+    }
+}
+
+/// Equatable inner row so SwiftUI skips diffing/re-layout whenever a row's own props are unchanged.
+private struct CollectionsSongRowBody: View, Equatable {
+    let song: Song
+    let trackNumber: Int?
+    let subtitleColor: Color
+    let titleColor: Color
+    let downloadedTint: Color?
+    let activeTint: Color
+    let swipeToQueue: Bool
+    let swipePlayNext: Bool
+    let trailingPadding: CGFloat
+    let isCurrent: Bool
+    let isPlaying: Bool
+    let onTap: () -> Void
+    let onMore: () -> Void
+    let onSwipeQueue: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.song == rhs.song
+            && lhs.trackNumber == rhs.trackNumber
+            && lhs.isCurrent == rhs.isCurrent
+            && lhs.isPlaying == rhs.isPlaying
+            && lhs.trailingPadding == rhs.trailingPadding
+            && lhs.swipeToQueue == rhs.swipeToQueue
+            && lhs.swipePlayNext == rhs.swipePlayNext
+            && lhs.subtitleColor == rhs.subtitleColor
+            && lhs.titleColor == rhs.titleColor
+            && lhs.downloadedTint == rhs.downloadedTint
+            && lhs.activeTint == rhs.activeTint
+    }
+
+    var body: some View {
         HStack(spacing: 0) {
             leading(isCurrent: isCurrent, isPlaying: isPlaying)
             VStack(alignment: .leading, spacing: 2) {
@@ -428,14 +525,10 @@ struct CollectionsSongRow: View {
             Haptics.shared.play(.tap)
             onMore()
         }
-        .modifier(SwipeToQueue(enabled: swipeToQueue, playNext: player.settings.swipeToPlayNext) {
-            player.queueFromSwipe(song)
-        })
-        .animation(.easeInOut(duration: 0.2), value: isCurrent)
+        .modifier(SwipeToQueue(enabled: swipeToQueue, playNext: swipePlayNext, onTrigger: onSwipeQueue))
+        .animation(.easeInOut(duration: 0.18), value: isCurrent)
         .modifier(SongRowAccessibility(song: song, isCurrent: isCurrent, onTap: onTap, onMore: onMore))
-        .accessibilityAction(named: Text(player.settings.swipeToPlayNext ? L10n.playNext : L10n.addToQueue)) {
-            player.queueFromSwipe(song)
-        }
+        .accessibilityAction(named: Text(swipePlayNext ? L10n.playNext : L10n.addToQueue), onSwipeQueue)
     }
 
     @ViewBuilder
@@ -640,9 +733,11 @@ extension View {
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
-    /// Attaches the UIKit-backed Plan A fast scrubber (hairline frosted-white 3pt indicator with
-    /// a 36pt transparent drag zone, smooth expansion to 6.5pt + light haptic on grab, and zero
-    /// SwiftUI `@State` writes during scroll or scrub).
+    /// Attaches the UIKit-backed Spotify-style two-stage fast scrubber:
+    /// - 3 pt frosted-white hairline while scrolling (auto-fades after 1.3 s idle, hidden over cover).
+    /// - Localized 26 pt × (thumb + 24 pt) hot zone that lets short taps pass straight through to
+    ///   row `•••` buttons underneath while press-and-hold or vertical drag smoothly expands into a
+    ///   7.5 pt frosted gray-white capsule with light haptic and zero SwiftUI `@State` writes.
     func playlistFastScrubber(
         _ bridge: PlaylistScrubberBridge,
         topInset: CGFloat = 8,
@@ -658,28 +753,33 @@ extension View {
                     trackStartOffset: trackStartOffset
                 )
                 .frame(width: PlaylistTrackScrubberMetrics.hitZoneWidth)
+                .allowsHitTesting(false)
             }
     }
 }
 
-/// Shared layout & visual metrics for the Plan A playlist fast scrubber.
+/// Shared layout & visual metrics for the Spotify-style two-stage playlist fast scrubber.
 enum PlaylistTrackScrubberMetrics {
-    /// Transparent right-edge drag hot zone (32–40 pt range).
-    static let hitZoneWidth: CGFloat = 36
-    /// Trailing padding on song rows so the `•••` button's 36×44 pt touch target stays cleanly
-    /// separated from the 36 pt right-edge scrubber hot zone.
-    static let rowTrailingClearance: CGFloat = 38
-    /// Hairline frosted-white width at rest.
+    /// Localized right-edge hot zone width around the active thumb (24–28 pt range).
+    static let hitZoneWidth: CGFloat = 26
+    /// Vertical hot-zone expansion above and below the current thumb pill ONLY (never full height).
+    static let hitZoneVerticalPadding: CGFloat = 12
+    /// Hairline frosted-white width while scrolling normally.
     static let restWidth: CGFloat = 3.0
-    /// Expanded width while actively dragging.
-    static let activeWidth: CGFloat = 6.5
-    /// Distance from the trailing safe edge to the indicator pill.
-    static let trailingEdgeInset: CGFloat = 3.0
-    static let minThumbHeight: CGFloat = 44.0
-    static let maxThumbHeight: CGFloat = 96.0
+    /// Expanded frosted gray-white capsule width while actively dragging (7–8 pt range).
+    static let activeWidth: CGFloat = 7.5
+    /// Distance from the trailing safe edge to the indicator pill (2–3 pt range).
+    static let trailingEdgeInset: CGFloat = 2.5
+    static let minThumbHeight: CGFloat = 40.0
+    static let maxThumbHeight: CGFloat = 92.0
     static let restOpacity: Float = 0.62
-    static let idleOpacity: Float = 0.44
     static let activeOpacity: Float = 0.92
+    /// Idle delay before fading out cleanly (1.0–1.5 s range).
+    static let idleFadeDelayMs: Int = 1_300
+    /// Hold duration before a stationary press on the thumb expands & grabs (short taps pass through).
+    static let holdDuration: TimeInterval = 0.14
+    /// Minimum vertical movement on the thumb to start dragging immediately.
+    static let dragSlop: CGFloat = 5.0
 }
 
 /// Plain (non-`@Observable`) UIKit bridge connecting a SwiftUI `ScrollView`'s underlying
@@ -787,49 +887,130 @@ private struct PlaylistTrackScrubberRepresentable: UIViewRepresentable {
     }
 }
 
-/// Pure-UIKit Plan A fast scrubber:
-/// - Draws an Apple Music-style 3 pt hairline frosted-white pill via `CALayer`.
-/// - Stays completely hidden & non-interactive while over the header/cover or non-scrollable.
-/// - Exposes a 36 pt transparent touch zone along the song rows (respecting safe areas).
-/// - Expands smoothly to 6.5 pt with a single light haptic on touch and writes directly to
-///   `UIScrollView.contentOffset.y` at 60/120 Hz without mutating any SwiftUI `@State`.
+/// Custom UIKit gesture recognizer installed on `UIScrollView` that:
+/// - Fails IMMEDIATELY in `touchesBegan` for any touch outside the visible thumb's localized
+///   `26 pt × (thumb + 24 pt)` box (zero latency to normal list scrolling or tapping).
+/// - Fails cleanly in `touchesEnded` for quick taps inside that box, letting short taps pass
+///   straight through to `•••` buttons underneath.
+/// - Begins immediately on vertical drag (>= 5 pt) or a brief hold (0.14 s), cancelling the
+///   underlying button press and scroll pan to drive smooth 120 Hz UIKit scrubbing.
 @MainActor
-final class PlaylistTrackScrubberUIView: UIView {
+private final class PlaylistScrubGestureRecognizer: UIGestureRecognizer {
+    var shouldAcceptTouch: ((UITouch) -> Bool)?
+    private var initialPoint: CGPoint = .zero
+    private var holdTask: Task<Void, Never>?
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        delaysTouchesBegan = false
+        cancelsTouchesInView = true
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        guard touches.count == 1, let touch = touches.first, shouldAcceptTouch?(touch) == true else {
+            state = .failed
+            return
+        }
+        initialPoint = touch.location(in: view)
+        holdTask?.cancel()
+        let delayMs = Int(PlaylistTrackScrubberMetrics.holdDuration * 1_000)
+        holdTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled, let self, self.state == .possible else { return }
+            self.state = .began
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        guard let touch = touches.first else { return }
+        if state == .possible {
+            let current = touch.location(in: view)
+            let dx = abs(current.x - initialPoint.x)
+            let dy = abs(current.y - initialPoint.y)
+            if dx > 14 && dx > dy * 1.5 {
+                holdTask?.cancel()
+                state = .failed
+            } else if dy >= PlaylistTrackScrubberMetrics.dragSlop {
+                holdTask?.cancel()
+                state = .began
+            }
+        } else if state == .began || state == .changed {
+            state = .changed
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        holdTask?.cancel()
+        holdTask = nil
+        if state == .began || state == .changed {
+            state = .ended
+        } else {
+            // Short tap inside the thumb box: fail so the tap passes through to `•••` underneath.
+            state = .failed
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        holdTask?.cancel()
+        holdTask = nil
+        if state == .began || state == .changed {
+            state = .cancelled
+        } else {
+            state = .failed
+        }
+    }
+
+    override func reset() {
+        super.reset()
+        holdTask?.cancel()
+        holdTask = nil
+        initialPoint = .zero
+    }
+}
+
+/// Pure-UIKit Spotify-style two-stage fast scrubber:
+/// - Visual overlay is `isUserInteractionEnabled = false` so taps naturally reach row `•••` buttons.
+/// - Attaches ``PlaylistScrubGestureRecognizer`` to the `UIScrollView` to intercept only holds or
+///   vertical drags inside the visible thumb's `26 pt × (thumb + 24 pt)` zone.
+/// - Expands smoothly `3 pt → 7.5 pt` frosted gray-white capsule + light haptic on grab, drives
+///   `UIScrollView.contentOffset.y` and `CALayer` directly with zero SwiftUI `@State` writes.
+@MainActor
+final class PlaylistTrackScrubberUIView: UIView, UIGestureRecognizerDelegate {
     private weak var scrollView: UIScrollView?
     private var offsetObservation: NSKeyValueObservation?
     private var contentSizeObservation: NSKeyValueObservation?
     private var boundsObservation: NSKeyValueObservation?
+    private var scrubGesture: PlaylistScrubGestureRecognizer?
 
     private let thumbLayer = CALayer()
     private let impactGenerator = UIImpactFeedbackGenerator(style: .light)
-    private lazy var scrubGesture: UILongPressGestureRecognizer = {
-        let gesture = UILongPressGestureRecognizer(target: self, action: #selector(handleScrub(_:)))
-        gesture.minimumPressDuration = 0.01
-        gesture.allowableMovement = .greatestFiniteMagnitude
-        gesture.cancelsTouchesInView = true
-        gesture.delaysTouchesBegan = false
-        return gesture
-    }()
 
     private var configuredTopInset: CGFloat = 8
     private var configuredBottomInset: CGFloat = 0
     private var trackStartOffset: CGFloat = 0
 
-    private var canInteract = false
+    private var isThumbVisible = false
     private var isDragging = false
     private var currentThumbTop: CGFloat = 0
     private var currentThumbHeight: CGFloat = PlaylistTrackScrubberMetrics.minThumbHeight
     private var grabOffsetY: CGFloat = 0
-    private var idleDimTask: Task<Void, Never>?
+    private var idleFadeTask: Task<Void, Never>?
+
+    private static let restFillColor = UIColor.white.cgColor
+    private static let activeFillColor = UIColor(white: 0.92, alpha: 1.0).cgColor
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
         clipsToBounds = false
-        isExclusiveTouch = true
+        isUserInteractionEnabled = false
 
-        thumbLayer.backgroundColor = UIColor.white.cgColor
+        thumbLayer.backgroundColor = Self.restFillColor
         thumbLayer.cornerRadius = PlaylistTrackScrubberMetrics.restWidth / 2
         thumbLayer.cornerCurve = .continuous
         thumbLayer.shadowColor = UIColor.black.cgColor
@@ -843,10 +1024,9 @@ final class PlaylistTrackScrubberUIView: UIView {
             "frame": NSNull(),
             "cornerRadius": NSNull(),
             "opacity": NSNull(),
+            "backgroundColor": NSNull(),
         ]
         layer.addSublayer(thumbLayer)
-
-        addGestureRecognizer(scrubGesture)
         impactGenerator.prepare()
     }
 
@@ -872,6 +1052,15 @@ final class PlaylistTrackScrubberUIView: UIView {
         }
         detach()
         self.scrollView = scrollView
+
+        let gesture = PlaylistScrubGestureRecognizer(target: self, action: #selector(handleScrub(_:)))
+        gesture.delegate = self
+        gesture.shouldAcceptTouch = { [weak self] touch in
+            self?.isTouchInThumbHotZone(touch) ?? false
+        }
+        scrollView.addGestureRecognizer(gesture)
+        self.scrubGesture = gesture
+
         offsetObservation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
             Self.runOnMain { self?.syncFromScrollView(isScrollMotion: true) }
         }
@@ -885,8 +1074,12 @@ final class PlaylistTrackScrubberUIView: UIView {
     }
 
     func detach() {
-        idleDimTask?.cancel()
-        idleDimTask = nil
+        idleFadeTask?.cancel()
+        idleFadeTask = nil
+        if let scrubGesture, let scrollView {
+            scrollView.removeGestureRecognizer(scrubGesture)
+        }
+        scrubGesture = nil
         offsetObservation?.invalidate()
         contentSizeObservation?.invalidate()
         boundsObservation?.invalidate()
@@ -894,7 +1087,7 @@ final class PlaylistTrackScrubberUIView: UIView {
         contentSizeObservation = nil
         boundsObservation = nil
         scrollView = nil
-        canInteract = false
+        isThumbVisible = false
         isDragging = false
     }
 
@@ -908,14 +1101,28 @@ final class PlaylistTrackScrubberUIView: UIView {
         syncFromScrollView(isScrollMotion: false)
     }
 
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        guard canInteract else { return false }
+    // MARK: - Localized thumb hot-zone & UIGestureRecognizerDelegate
+
+    private func isTouchInThumbHotZone(_ touch: UITouch) -> Bool {
+        guard isThumbVisible, window != nil else { return false }
+        let pt = touch.location(in: self)
         let rightSafe = max(safeAreaInsets.right, 0)
         let maxX = bounds.width - rightSafe
         let minX = max(0, maxX - PlaylistTrackScrubberMetrics.hitZoneWidth)
-        let (top, bottom) = trackBounds()
-        guard bottom > top else { return false }
-        return point.x >= minX && point.x <= maxX && point.y >= top && point.y <= bottom
+        let padY = PlaylistTrackScrubberMetrics.hitZoneVerticalPadding
+        let minY = currentThumbTop - padY
+        let maxY = currentThumbTop + currentThumbHeight + padY
+        return pt.x >= minX && pt.x <= maxX && pt.y >= minY && pt.y <= maxY
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        // Only the owning scroll view's pan waits on the scrub recognizer — and for any touch
+        // outside the 26 pt thumb box, `PlaylistScrubGestureRecognizer` fails immediately on
+        // `touchesBegan` so normal scrolling has zero delay.
+        gestureRecognizer === scrubGesture && otherGestureRecognizer === scrollView?.panGestureRecognizer
     }
 
     // MARK: - Track geometry & UIKit sync
@@ -966,9 +1173,6 @@ final class PlaylistTrackScrubberUIView: UIView {
             return
         }
 
-        let wasInteractive = canInteract
-        canInteract = true
-
         let visibleRatio = min(max(scrollView.bounds.height / max(scrollView.contentSize.height, 1), 0.06), 1.0)
         let thumbHeight = min(
             max(trackHeight * visibleRatio, PlaylistTrackScrubberMetrics.minThumbHeight),
@@ -982,39 +1186,43 @@ final class PlaylistTrackScrubberUIView: UIView {
         currentThumbTop = thumbY
 
         if !isDragging {
-            positionThumb(top: thumbY, height: thumbHeight, width: PlaylistTrackScrubberMetrics.restWidth)
-            if !wasInteractive || isScrollMotion {
-                animateThumbOpacity(to: PlaylistTrackScrubberMetrics.restOpacity, duration: wasInteractive ? 0.12 : 0.18)
-                scheduleIdleDim()
+            positionThumb(top: thumbY, height: thumbHeight, width: PlaylistTrackScrubberMetrics.restWidth, fill: Self.restFillColor)
+            if isScrollMotion {
+                let wasVisible = isThumbVisible
+                isThumbVisible = true
+                animateThumbOpacity(to: PlaylistTrackScrubberMetrics.restOpacity, duration: wasVisible ? 0.1 : 0.16)
+                scheduleIdleFadeOut()
             }
         }
     }
 
-    private func positionThumb(top: CGFloat, height: CGFloat, width: CGFloat) {
+    private func positionThumb(top: CGFloat, height: CGFloat, width: CGFloat, fill: CGColor) {
         let rightSafe = max(safeAreaInsets.right, 0)
         let x = bounds.width - rightSafe - PlaylistTrackScrubberMetrics.trailingEdgeInset - width
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         thumbLayer.frame = CGRect(x: x, y: top, width: width, height: height)
         thumbLayer.cornerRadius = width / 2
+        thumbLayer.backgroundColor = fill
         CATransaction.commit()
     }
 
     private func setHiddenState(animated: Bool) {
-        idleDimTask?.cancel()
-        idleDimTask = nil
-        canInteract = false
+        idleFadeTask?.cancel()
+        idleFadeTask = nil
+        isThumbVisible = false
         if thumbLayer.opacity > 0.001 {
-            animateThumbOpacity(to: 0, duration: animated ? 0.16 : 0)
+            animateThumbOpacity(to: 0, duration: animated ? 0.18 : 0)
         }
     }
 
-    private func scheduleIdleDim() {
-        idleDimTask?.cancel()
-        idleDimTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(1_600))
-            guard !Task.isCancelled, let self, self.canInteract, !self.isDragging else { return }
-            self.animateThumbOpacity(to: PlaylistTrackScrubberMetrics.idleOpacity, duration: 0.32)
+    private func scheduleIdleFadeOut() {
+        idleFadeTask?.cancel()
+        idleFadeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(PlaylistTrackScrubberMetrics.idleFadeDelayMs))
+            guard !Task.isCancelled, let self, !self.isDragging else { return }
+            self.isThumbVisible = false
+            self.animateThumbOpacity(to: 0, duration: 0.28)
         }
     }
 
@@ -1047,7 +1255,7 @@ final class PlaylistTrackScrubberUIView: UIView {
         thumbLayer.add(anim, forKey: "scrubberOpacity")
     }
 
-    private func animateThumbWidth(to targetWidth: CGFloat, targetOpacity: Float, duration: CFTimeInterval) {
+    private func animateThumbMorph(toWidth targetWidth: CGFloat, targetOpacity: Float, fill: CGColor, duration: CFTimeInterval) {
         let rightSafe = max(safeAreaInsets.right, 0)
         let targetX = bounds.width - rightSafe - PlaylistTrackScrubberMetrics.trailingEdgeInset - targetWidth
         let targetFrame = CGRect(x: targetX, y: currentThumbTop, width: targetWidth, height: currentThumbHeight)
@@ -1089,41 +1297,36 @@ final class PlaylistTrackScrubberUIView: UIView {
         thumbLayer.frame = targetFrame
         thumbLayer.cornerRadius = targetRadius
         thumbLayer.opacity = targetOpacity
+        thumbLayer.backgroundColor = fill
         CATransaction.commit()
-        thumbLayer.add(group, forKey: "scrubberExpand")
+        thumbLayer.add(group, forKey: "scrubberMorph")
     }
 
     // MARK: - Direct UIKit drag scrubbing
 
-    @objc private func handleScrub(_ gesture: UILongPressGestureRecognizer) {
+    @objc private func handleScrub(_ gesture: PlaylistScrubGestureRecognizer) {
         guard let scrollView else { return }
         let location = gesture.location(in: self)
 
         switch gesture.state {
         case .began:
             let metrics = scrollMetrics(for: scrollView)
-            guard canInteract, metrics.scrollable > 24 else { return }
+            guard isThumbVisible, metrics.scrollable > 24 else { return }
             isDragging = true
-            idleDimTask?.cancel()
-            idleDimTask = nil
+            idleFadeTask?.cancel()
+            idleFadeTask = nil
 
-            // Halt any running scroll deceleration before taking manual control.
             scrollView.setContentOffset(scrollView.contentOffset, animated: false)
 
             impactGenerator.impactOccurred(intensity: 0.65)
             impactGenerator.prepare()
 
-            let nearThumb = location.y >= currentThumbTop - 28 && location.y <= currentThumbTop + currentThumbHeight + 28
-            if nearThumb {
-                grabOffsetY = min(max(location.y - currentThumbTop, 0), currentThumbHeight)
-            } else {
-                grabOffsetY = currentThumbHeight / 2
-                applyScrub(atY: location.y, scrollView: scrollView)
-            }
+            grabOffsetY = min(max(location.y - currentThumbTop, 0), currentThumbHeight)
 
-            animateThumbWidth(
-                to: PlaylistTrackScrubberMetrics.activeWidth,
+            animateThumbMorph(
+                toWidth: PlaylistTrackScrubberMetrics.activeWidth,
                 targetOpacity: PlaylistTrackScrubberMetrics.activeOpacity,
+                fill: Self.activeFillColor,
                 duration: 0.16
             )
 
@@ -1138,17 +1341,19 @@ final class PlaylistTrackScrubberUIView: UIView {
             let scrolled = scrollView.contentOffset.y - metrics.minY
             let stillInTrackRegion = metrics.scrollable > 24 && scrolled >= activationThreshold()
             if stillInTrackRegion {
-                animateThumbWidth(
-                    to: PlaylistTrackScrubberMetrics.restWidth,
+                animateThumbMorph(
+                    toWidth: PlaylistTrackScrubberMetrics.restWidth,
                     targetOpacity: PlaylistTrackScrubberMetrics.restOpacity,
+                    fill: Self.restFillColor,
                     duration: 0.22
                 )
-                scheduleIdleDim()
+                scheduleIdleFadeOut()
             } else {
-                canInteract = false
-                animateThumbWidth(
-                    to: PlaylistTrackScrubberMetrics.restWidth,
+                isThumbVisible = false
+                animateThumbMorph(
+                    toWidth: PlaylistTrackScrubberMetrics.restWidth,
                     targetOpacity: 0,
+                    fill: Self.restFillColor,
                     duration: 0.22
                 )
             }
@@ -1169,7 +1374,7 @@ final class PlaylistTrackScrubberUIView: UIView {
 
         currentThumbTop = clampedTop
         scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: targetY)
-        positionThumb(top: clampedTop, height: currentThumbHeight, width: PlaylistTrackScrubberMetrics.activeWidth)
+        positionThumb(top: clampedTop, height: currentThumbHeight, width: PlaylistTrackScrubberMetrics.activeWidth, fill: Self.activeFillColor)
     }
 
     private nonisolated static func runOnMain(_ work: @escaping @MainActor @Sendable () -> Void) {

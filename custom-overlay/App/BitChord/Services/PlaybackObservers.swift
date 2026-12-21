@@ -293,10 +293,14 @@ final class DiscordPresenceObserver: PlaybackEventObserver {
 }
 
 /// The device's own listening record behind Replay.
+/// Dispatches `recorder.onSample` and `recorder.onStopped` (which serialize and flush monthly JSON
+/// files under a lock) onto a dedicated serial background queue so track changes and progress ticks
+/// never stall main-thread scrolling.
 @MainActor
 final class ReplayObserver: PlaybackEventObserver {
     private let recorder: ReplayListeningRecorder
     private let enrichment: ReplayEnrichment
+    private let recordQueue = DispatchQueue(label: "com.music.bitchord.replay.observer", qos: .utility)
 
     init(recorder: ReplayListeningRecorder, enrichment: ReplayEnrichment) {
         self.recorder = recorder
@@ -306,13 +310,24 @@ final class ReplayObserver: PlaybackEventObserver {
     /// One tick, with whatever the lookups have found about the track, and the artists it
     /// queued looked up in the background.
     private func sample(_ song: Song, durationMs: Int64) {
-        recorder.onSample(enrichment.enriched(song), durationMs: durationMs)
+        let enrichedSong = enrichment.enriched(song)
+        let recorder = self.recorder
+        recordQueue.async {
+            recorder.onSample(enrichedSong, durationMs: durationMs)
+        }
         enrichment.drainArtistsIfNeeded()
+    }
+
+    private func stopRecording() {
+        let recorder = self.recorder
+        recordQueue.async {
+            recorder.onStopped()
+        }
     }
 
     func playback(didStart song: Song, durationMs: Int64, isPlaying: Bool, previous: Song?, previousListened: Bool, previousPositionMs: Int64) {
         // Anchors the new track; the next sample starts counting it.
-        if isPlaying { sample(song, durationMs: durationMs) } else { recorder.onStopped() }
+        if isPlaying { sample(song, durationMs: durationMs) } else { stopRecording() }
     }
 
     func playback(progress song: Song, positionMs: Int64, durationMs: Int64, isPlaying: Bool) {
@@ -320,10 +335,10 @@ final class ReplayObserver: PlaybackEventObserver {
     }
 
     func playback(didChangePlaying isPlaying: Bool, song: Song, positionMs: Int64, durationMs: Int64) {
-        if isPlaying { sample(song, durationMs: durationMs) } else { recorder.onStopped() }
+        if isPlaying { sample(song, durationMs: durationMs) } else { stopRecording() }
     }
 
-    func playbackDidStop() { recorder.onStopped() }
+    func playbackDidStop() { stopRecording() }
 }
 
 /// Registers plays with YouTube Music so they show up in the account's history (Android's
@@ -393,19 +408,28 @@ enum YouTubeVideoIdShape {
     }
 }
 
+/// Sendable wrapper for handing `UserDefaults?` to the serial background writer queue.
+private struct SendableDefaultsBox: @unchecked Sendable {
+    let defaults: UserDefaults?
+}
+
 /// Writes ``NowPlayingSnapshot`` for the widget and asks WidgetKit to redraw.
+/// All UserDefaults serialization, JPEG compression, atomic file writes, and WidgetKit timeline
+/// reloads run off the main thread so track changes never drop frames while scrolling playlists.
 @MainActor
 final class WidgetSnapshotObserver: PlaybackEventObserver {
     private weak var player: PlayerController?
-    private let defaults: UserDefaults?
+    private let defaultsBox: SendableDefaultsBox
     private let reloadsWidgets: Bool
     private var lastArtworkURL: String?
     private(set) var lastWritten: NowPlayingSnapshot?
     private var queueShapeTracker: ChangeTracker?
+    private var artworkSaveTask: Task<Void, Never>?
+    private let ioQueue = DispatchQueue(label: "com.music.bitchord.widget.snapshot", qos: .utility)
 
     init(player: PlayerController, defaults: UserDefaults? = NowPlayingSnapshot.sharedDefaults, reloadsWidgets: Bool = true) {
         self.player = player
-        self.defaults = defaults
+        self.defaultsBox = SendableDefaultsBox(defaults: defaults)
         self.reloadsWidgets = reloadsWidgets
         // Shuffle, repeat and the ends of the queue change the widget's face (the 4x1's Shuffle,
         // which buttons are dimmed) but aren't playback events, so they are watched here.
@@ -461,10 +485,16 @@ final class WidgetSnapshotObserver: PlaybackEventObserver {
 
     func write(playing: Bool? = nil) {
         guard let player else { return }
+        let defaultsBox = self.defaultsBox
+        let shouldReloadWidgets = self.reloadsWidgets
         guard var snapshot = Self.snapshot(of: player, playing: playing) else {
-            NowPlayingSnapshot.clear(from: defaults)
             lastWritten = nil
-            reload()
+            lastArtworkURL = nil
+            artworkSaveTask?.cancel()
+            ioQueue.async {
+                NowPlayingSnapshot.clear(from: defaultsBox.defaults)
+                if shouldReloadWidgets { WidgetCenter.shared.reloadAllTimelines() }
+            }
             return
         }
         if snapshot.artworkURL == lastArtworkURL, let previous = lastWritten?.artworkFileName {
@@ -472,33 +502,42 @@ final class WidgetSnapshotObserver: PlaybackEventObserver {
         } else {
             saveArtwork(snapshot.artworkURL)
         }
-        snapshot.save(to: defaults)
         let changedVisibly = lastWritten.map { !$0.sameFace(as: snapshot) } ?? true
         lastWritten = snapshot
-        if changedVisibly { reload() }
+        let toSave = snapshot
+        ioQueue.async {
+            toSave.save(to: defaultsBox.defaults)
+            if changedVisibly && shouldReloadWidgets {
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+        }
     }
 
-    private func reload() {
-        guard reloadsWidgets else { return }
-        WidgetCenter.shared.reloadAllTimelines()
-    }
-
-    /// Copies the cover into the App Group, then writes the snapshot again pointing at it.
+    /// Encodes and copies the cover into the App Group completely off the main thread, then writes
+    /// the updated snapshot pointing at it.
     private func saveArtwork(_ raw: String?) {
         lastArtworkURL = raw
+        artworkSaveTask?.cancel()
         guard let raw, let url = URL(string: raw), let container = NowPlayingSnapshot.containerURL else { return }
-        Task { [weak self] in
-            guard let image = await ArtworkImageCache.shared.image(for: url),
-                  let data = image.jpegData(compressionQuality: 0.85) else { return }
-            // Checked before the file is touched: after a quick skip an older cover can arrive
-            // after the newer one, and must not overwrite the single shared file under it.
-            guard let self, self.lastArtworkURL == raw, var snapshot = self.lastWritten else { return }
-            let file = container.appending(path: NowPlayingSnapshot.artworkFileName)
-            guard (try? data.write(to: file, options: .atomic)) != nil else { return }
+        let file = container.appending(path: NowPlayingSnapshot.artworkFileName)
+        let writeJob = Task.detached(priority: .utility) { () -> Bool in
+            guard let image = await ArtworkImageCache.shared.image(for: url, pixels: ArtworkSize.card),
+                  let data = image.jpegData(compressionQuality: 0.85) else { return false }
+            guard !Task.isCancelled else { return false }
+            return (try? data.write(to: file, options: .atomic)) != nil
+        }
+        artworkSaveTask = Task { @MainActor [weak self] in
+            let wrote = await writeJob.value
+            guard wrote, !Task.isCancelled, let self, self.lastArtworkURL == raw, var snapshot = self.lastWritten else { return }
             snapshot.artworkFileName = NowPlayingSnapshot.artworkFileName
-            snapshot.save(to: self.defaults)
             self.lastWritten = snapshot
-            self.reload()
+            let defaultsBox = self.defaultsBox
+            let shouldReloadWidgets = self.reloadsWidgets
+            let toSave = snapshot
+            self.ioQueue.async {
+                toSave.save(to: defaultsBox.defaults)
+                if shouldReloadWidgets { WidgetCenter.shared.reloadAllTimelines() }
+            }
         }
     }
 
@@ -511,11 +550,15 @@ final class WidgetSnapshotObserver: PlaybackEventObserver {
     }
 
     func playback(progress song: Song, positionMs: Int64, durationMs: Int64, isPlaying: Bool) {
-        // Position only: saved for extrapolation, but not worth a widget reload.
+        // Position only: saved off-main-thread for extrapolation, without reloading timelines.
         guard let player, var snapshot = Self.snapshot(of: player, playing: isPlaying) else { return }
         snapshot.artworkFileName = lastWritten?.artworkFileName
-        snapshot.save(to: defaults)
         lastWritten = snapshot
+        let defaultsBox = self.defaultsBox
+        let toSave = snapshot
+        ioQueue.async {
+            toSave.save(to: defaultsBox.defaults)
+        }
     }
 
     func playback(didChangeLike status: LikeStatus, song: Song) {

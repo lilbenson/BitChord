@@ -1,6 +1,9 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+- 歌單右側滾輪改為 Spotify 兩段式互動風格並還原歌曲列正常 16pt 右邊距：移除先前為閃避滾輪而在時長與「•••」右側預留的 38pt 大邊距、還原歌名完整顯示寬度；滾輪平常為貼齊右緣 2.5pt 的 3pt 極細霧白線（最小高度 40pt、靜止 1.3 秒自動淡出、封面區隱藏），觸控熱區僅局部包覆滾輪所在區間（寬 26pt、上下各延伸 12pt），短按自動穿透放行給下方「•••」按鈕，按住或垂直拖曳立即平滑放大為 7.5pt 霧灰白圓角膠囊並觸發輕量震動，全程純 UIKit 驅動 `UIScrollView.contentOffset.y` 與 `CALayer` 零 SwiftUI 重繪
+- 歌單／專輯封面下方圓形白底主播放大按鈕（直向與橫向一致）同步顯示播放／暫停並可原地切換：正在播此歌單時顯示暫停（`pause.fill`）且點擊直接暫停；暫停於此歌單時顯示播放（`play.fill`）且點擊直接續播不重頭播放；未播此歌單時維持從第 1 首開播，且按鈕獨立隔離觀測不牽動整頁重繪
+- 徹底解決 500+ 首大歌單滑動時遇切歌、開播或音質升級瞬間卡頓：導入單曲級隔離狀態 `TrackPlaybackRegistry`＋`Equatable` 歌曲列與獨立布林 `hasCurrentSong`（切歌／音質升級最多只更新 1–2 列、絕不重繪整頁歌單並以 `ViewMemo` 快取列陣列），並將鎖屏高解析封面下載解碼（`NowPlayingArtworkLoader`，附 LRU 快取）、Widget 快照序列化／JPEG 壓縮／時間軸重載（`WidgetSnapshotObserver`）、Replay 聆聽統計寫盤（`ReplayObserver`）與列表封面預載（`prefetchingCovers`）全數移至背景執行緒，同時將 `pruneHeldStreams` 優化為 O(1) 視窗掃描
 
 ## [1.3.46] - 2026-12-21
 - 歌單／專輯與播放紀錄頁滾輪升級為純 UIKit 層「方案 A」快速捲動條：保留貼齊最右緣 3pt 極細霧白質感（僅滑入歌曲列表區顯示、封面區與不可捲動狀態完全隱藏並停用觸控），右側覆蓋 36pt 透明大感應熱區（避開橫向安全區／動態島與圓角）並將歌曲列右側「•••」與「＋」按鈕左移錯開（右側保留 38pt 淨空）防搶觸控；觸碰即無延遲平滑加粗至 6.5pt 並觸發輕量 Haptic 回饋，拖曳直接驅動 `UIScrollView.contentOffset.y` 與 `CALayer`，全程零 SwiftUI `@State` 重繪、橫向順暢零卡頓

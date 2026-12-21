@@ -30,6 +30,7 @@ struct AlbumPlaylistScreen: View {
     /// and read here it would rebuild the whole track list each time it did.
     @State private var bar = DetailBarState()
     @State private var trackList = ViewMemo<DetailTrackList.Input, DetailTrackList>()
+    @State private var stableRowsMemo = ViewMemo<[Song], [StableTrackRow]>()
     /// The album's looping clip over the sleeve, when its label published one.
     @State private var canvas: CanvasArtwork?
     @State private var highlightedRowId: String?
@@ -216,7 +217,7 @@ struct AlbumPlaylistScreen: View {
         let artHeight = detailArtHeight(size: size, isArtist: false)
         let listBottomInset = isLandscape
             ? max(20, bottomInset + 12)
-            : detailBottomInset(bottomInset: bottomInset, isPlaying: player.currentSong != nil)
+            : detailBottomInset(bottomInset: bottomInset, isPlaying: player.hasCurrentSong)
 
         return ScrollViewReader { reader in
             ScrollView {
@@ -255,11 +256,7 @@ struct AlbumPlaylistScreen: View {
                         if !suggested.isEmpty {
                             DetailSectionHeading(title: L10n.suggested, palette: palette)
                             ForEach(Array(suggested.enumerated()), id: \.element.videoId) { index, song in
-                                SuggestedSongRow(
-                                    song: song,
-                                    palette: palette,
-                                    trailingPadding: PlaylistTrackScrubberMetrics.rowTrailingClearance
-                                ) {
+                                SuggestedSongRow(song: song, palette: palette) {
                                     player.play(suggested, startAt: index, source: source(page))
                                 } onMore: {
                                     openSongMenu(song, page: page)
@@ -517,7 +514,7 @@ struct AlbumPlaylistScreen: View {
             CircleIconButton(symbol: AppSymbol.shuffle, label: L10n.shuffle, size: size, haptic: .resume, identifier: "detail.shuffle") {
                 player.shufflePlay(songs, source: source(page))
             }
-            PlayPill(iconOnly: true, size: size) {
+            PlaylistPlayPauseButton(browseId: browseId, pageTitle: page.title, size: size) {
                 player.play(songs, startAt: 0, source: source(page))
             }
             CircleIconButton(symbol: searching ? AppSymbol.close : AppSymbol.search,
@@ -541,11 +538,14 @@ struct AlbumPlaylistScreen: View {
         let song: Song
     }
 
-    private func stableRows(from queue: [Song]) -> [StableTrackRow] {
+    private static func buildStableRows(from queue: [Song]) -> [StableTrackRow] {
         var counts: [String: Int] = [:]
         counts.reserveCapacity(queue.count)
         return queue.enumerated().map { position, song in
-            let scrollId = rowScrollId(for: song)
+            let scrollId: String = {
+                if let setId = song.setVideoId, !setId.isEmpty { return "row:set:\(setId)" }
+                return "row:vid:\(song.videoId)"
+            }()
             let occurrence = counts[scrollId, default: 0]
             counts[scrollId] = occurrence + 1
             let uniqueId = occurrence == 0 ? scrollId : "\(scrollId)#\(occurrence)"
@@ -565,7 +565,7 @@ struct AlbumPlaylistScreen: View {
             // Every row on an album carries the same sleeve, so an album numbers its rows instead.
             let numbered = page.type == .album
             let isFilteredSearch: Bool = searching && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let rows = stableRows(from: queue)
+            let rows = stableRowsMemo.value(for: queue, Self.buildStableRows)
             if rows.isEmpty && !all.isEmpty {
                 MessageState(message: L10n.nothingMatches(query), textColor: palette.onBackgroundVariantColor)
             }
@@ -581,8 +581,7 @@ struct AlbumPlaylistScreen: View {
                     subtitleColor: palette.onBackgroundVariantColor,
                     titleColor: palette.onBackgroundColor,
                     downloadedTint: downloadedTint,
-                    activeTint: palette.accentColor,
-                    trailingPadding: PlaylistTrackScrubberMetrics.rowTrailingClearance
+                    activeTint: palette.accentColor
                 ) {
                     if isFilteredSearch {
                         let fullIndex: Int = fullPlaylistIndex(of: song, in: allSorted) ?? position
