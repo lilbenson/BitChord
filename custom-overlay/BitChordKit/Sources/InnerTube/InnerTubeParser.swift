@@ -334,6 +334,16 @@ public enum InnerTubeParser {
                 || lower.contains("急上昇")
         }
 
+        func isVideoSectionTitle(_ title: String) -> Bool {
+            let lower = title.lowercased()
+            return lower.contains("music video")
+                || lower.contains("video chart")
+                || lower.contains("top videos")
+                || lower.contains("影片")
+                || lower.contains("ミュージックビデオ")
+                || lower.contains("뮤직비디오")
+        }
+
         func extractRank(from renderer: InnerTubeJSON, fallback: Int) -> Int {
             let raw = renderer.o("customIndexColumn")
                 .o("musicCustomIndexColumnRenderer")
@@ -353,7 +363,9 @@ public enum InnerTubeParser {
                     ?? header.o("moreContentButton").o("musicMoreContentButtonRenderer").o("navigationEndpoint").o("browseEndpoint").s("browseId")
                     ?? header.o("title").a("runs")?.lazy.compactMap { $0.o("navigationEndpoint").o("browseEndpoint").s("browseId") }.first
                 let trendingSection = isTrendingTitle(sectionTitle)
+                let videoSection = isVideoSectionTitle(sectionTitle)
                 var songPosition = 0
+                var sectionAddedSongs = false
 
                 for item in carousel.a("contents") ?? [] {
                     if let twoRow = item.o("musicTwoRowItemRenderer") {
@@ -379,8 +391,10 @@ public enum InnerTubeParser {
                         let ranked = RankedChartTrack(rank: rank, song: song)
                         if trendingSection {
                             trendingSongs.append(ranked)
-                        } else {
+                            sectionAddedSongs = true
+                        } else if !videoSection {
                             topSongs.append(ranked)
+                            sectionAddedSongs = true
                         }
                     }
                 }
@@ -388,14 +402,17 @@ public enum InnerTubeParser {
                 if let moreBrowseId, !moreBrowseId.isEmpty {
                     if trendingSection && trendingBrowseId == nil {
                         trendingBrowseId = moreBrowseId
-                    } else if !trendingSection && topSongsBrowseId == nil && !topSongs.isEmpty {
+                    } else if !trendingSection && !videoSection && topSongsBrowseId == nil && sectionAddedSongs {
                         topSongsBrowseId = moreBrowseId
                     }
                 }
             } else if let shelf = section.o("musicShelfRenderer") {
                 let sectionTitle = shelf.o("title").runs()
                 let trendingSection = isTrendingTitle(sectionTitle)
+                let videoSection = isVideoSectionTitle(sectionTitle)
+                let shelfMoreBrowseId = shelf.o("bottomEndpoint").o("browseEndpoint").s("browseId")
                 var songPosition = 0
+                var sectionAddedSongs = false
                 for item in shelf.a("contents") ?? [] {
                     guard let row = item.o("musicResponsiveListItemRenderer"),
                           let song = parseResponsiveListItem(row) else { continue }
@@ -404,8 +421,17 @@ public enum InnerTubeParser {
                     let ranked = RankedChartTrack(rank: rank, song: song)
                     if trendingSection {
                         trendingSongs.append(ranked)
-                    } else {
+                        sectionAddedSongs = true
+                    } else if !videoSection {
                         topSongs.append(ranked)
+                        sectionAddedSongs = true
+                    }
+                }
+                if let shelfMoreBrowseId, !shelfMoreBrowseId.isEmpty {
+                    if trendingSection && trendingBrowseId == nil {
+                        trendingBrowseId = shelfMoreBrowseId
+                    } else if !trendingSection && !videoSection && topSongsBrowseId == nil && sectionAddedSongs {
+                        topSongsBrowseId = shelfMoreBrowseId
                     }
                 }
             }

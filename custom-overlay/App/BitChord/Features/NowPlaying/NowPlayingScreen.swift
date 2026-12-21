@@ -490,7 +490,8 @@ private struct PortraitPlayer: View {
                 for: artworkImage,
                 maxWidth: geo.size.width,
                 maxHeight: min(artCap, availableForArt),
-                minSide: NowPlayingLayout.thumbSize
+                minSide: NowPlayingLayout.thumbSize,
+                forceSquare: settings.preferMusicOnly
             )
             // When the cover is shorter than a square (e.g. 16:9 MV thumbnail), distribute a
             // balanced share of the spare vertical room above the artwork so it floats naturally
@@ -849,6 +850,7 @@ private struct PortraitArtworkOverlay: View {
                     if !(main && hero) {
                         PlayerSleeve(
                             image: image,
+                            imageURL: model.artwork.url,
                             canvas: main ? model.canvas.canvas : nil,
                             isPlaying: player.isPlaying,
                             pausedForTransition: router.nowPlaying.isMoving || model.isPaneTransitioning,

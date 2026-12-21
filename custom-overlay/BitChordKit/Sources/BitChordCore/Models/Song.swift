@@ -200,6 +200,31 @@ public struct Song: Codable, Hashable, Sendable, Identifiable {
         Artwork.uncropped(thumbnailUrl, maxPixels: px).flatMap(URL.init(string:))
     }
 
+    /// True when this YouTube row is a music video (or a playlist/chart entry disguised as a song
+    /// with an explicit MV/video title or `i.ytimg.com` video thumbnail and no linked album) that
+    /// should be resolved to its official Official Audio / ATV album counterpart when
+    /// `preferMusicOnly` is enabled.
+    public var needsOfficialAudioLookup: Bool {
+        if localUri != nil || videoId.hasPrefix("src:") { return false }
+        if isVideo { return true }
+        // Official album-linked YouTube Music ATV tracks already carry an albumId and 1:1 art.
+        guard albumId == nil else { return false }
+        let lowerTitle = title.lowercased()
+        let mvMarkers = [
+            "official music video", "official mv", "music video", "official video",
+            "[mv]", "(mv)", "【mv】", "（mv）", "[m/v]", "(m/v)", "【m/v】", "（m/v）",
+            "音樂錄影帶", "官方mv", "官方完整版mv", "完整版mv", "official lyric video",
+            "lyric video", "official visualizer"
+        ]
+        if mvMarkers.contains(where: { lowerTitle.contains($0) }) {
+            return true
+        }
+        if let thumb = thumbnailUrl?.lowercased(), thumb.contains("i.ytimg.com/vi/") {
+            return true
+        }
+        return false
+    }
+
     /// The first credited artist. See ``ArtistCredit/primary(of:)``.
     public var primaryArtist: String { ArtistCredit.primary(of: artist) }
 
@@ -349,6 +374,58 @@ public enum Artwork {
             }
         }
         return resized(url, to: px)
+    }
+
+    /// `url` rewritten to a clean 1:1 square-ready source for "Prefer Music Only" mode:
+    /// - Google / YouTube Music (`googleusercontent.com`, `ggpht.com`): requests server-cropped
+    ///   `w<px>-h<px>` square artwork.
+    /// - YouTube video thumbnails (`i.ytimg.com/vi/`): upgrades 4:3 black-barred `hqdefault` /
+    ///   `sddefault` / `default` to pure 16:9 `mqdefault.jpg` (small rows) or `maxresdefault.jpg`
+    ///   (large covers) so `.aspectRatio(1, contentMode: .fill)` crops edge-to-edge with zero bars.
+    public static func squareFill(_ url: String?, to px: Int) -> String? {
+        guard let url, !url.isEmpty else { return nil }
+        let lower = url.lowercased()
+        if lower.contains("googleusercontent.com") || lower.contains("ggpht.com") {
+            let quality = px >= 500 ? 95 : 90
+            if let eqIndex = url.lastIndex(of: "=") {
+                let prefix = String(url[..<eqIndex])
+                return "\(prefix)=w\(px)-h\(px)-l\(quality)-rj"
+            }
+            return "\(url)=w\(px)-h\(px)-l\(quality)-rj"
+        }
+        if lower.contains("i.ytimg.com/vi/") {
+            if px <= 360 {
+                for barred in ["/hqdefault.jpg", "/sddefault.jpg", "/default.jpg"] {
+                    if let range = url.range(of: barred, options: .caseInsensitive) {
+                        return url.replacingCharacters(in: range, with: "/mqdefault.jpg")
+                    }
+                }
+                return url
+            } else {
+                for lowRes in ["/hqdefault.jpg", "/mqdefault.jpg", "/sddefault.jpg", "/default.jpg"] {
+                    if let range = url.range(of: lowRes, options: .caseInsensitive) {
+                        return url.replacingCharacters(in: range, with: "/maxresdefault.jpg")
+                    }
+                }
+                return url
+            }
+        }
+        return resized(url, to: px)
+    }
+
+    /// Extra center zoom factor to crop baked-in top/bottom black letterbox bars off fallback 4:3
+    /// YouTube video thumbnails (`hqdefault.jpg` 480×360, `sddefault.jpg` 640×480) inside a 1:1
+    /// square `.fill` frame. Returns `1.0` for all square album covers and pure 16:9 thumbnails.
+    public static func letterboxCropScale(width: Double, height: Double, urlString: String?) -> Double {
+        guard width > 0, height > 0 else { return 1.0 }
+        let ratio = width / height
+        guard ratio >= 1.22 && ratio <= 1.45 else { return 1.0 }
+        guard let lower = urlString?.lowercased(), lower.contains("i.ytimg.com/vi/") else {
+            return 1.0
+        }
+        // YouTube 4:3 letterboxed frames place 16:9 content across 75% of the height (12.5% black
+        // bars top and bottom): 1.36x fills the 1:1 square completely with zero black bars.
+        return 1.36
     }
 
     /// Built once: every cover a list row draws comes through here on the main thread, and a regex

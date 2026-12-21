@@ -40,7 +40,10 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.52+ (即將打包)**
+- **v1.3.53+ (即將打包)**
+  - **無損來源第一順位深挖重試＋次要來源 2.8s 短超時與 15 分鐘熔斷**：`SourceResolver` 優先深挖第 1 順位來源（原標題→乾淨去後綴標題→冷啟動暫時性錯誤 `0.7s` 延遲重試一次），確認查無此曲後才以 `2.8s` 短超時並行詢問第 2+ 次要來源；`SourceWarmupManager` 新增次要來源連續 2 次失敗／超時／空結果觸發 15 分鐘熔斷冷卻（`SESSION EXPIRED` 立即略過）。
+  - **強化「優先播放純音樂版本（`preferMusicOnly`）」全局生效**：`InnerTubeParser` 與 `ChartsStore` 開啟後優先抓純歌曲榜（Top Songs）避開 `TOP 100 VIDEOS` 並背景批次將殘留 MV 換為官方 ATV；`Song.needsOfficialAudioLookup`＋`YTMusicRepository.resolveAudio(..., force: true)`＋`PlayerController.swapCurrent` 強制將歌單／節慶／排行榜／搜尋 MV 替換為官方純音軌並立即接力觸發無損升級；`ArtworkImage`、`PlayerSleeve` 與 `PlayerArtworkLoader.fittedSize` 於開啟時全局強制 1:1 正方形滿版裁切並自動裁除 YouTube 4:3 縮圖上下黑邊（關閉則維持原行為）。
+- **v1.3.52 (Build 72, `dc433f5` → `db384e7`)**
   - **修復無損升級變慢／無果退化**：`QualityUpgradeController` 升級與預熱任務改為 `.userInitiated`、冷卻由 `2.5s` 收斂為 `0.8s`、修復短暫緩衝誤判 `.unavailable`、`swapTimeout` 恢復至 `18s`、`AddonClient.callTimeout` 收斂為 `10s`。
   - **非阻塞來源啟動預熱＋樂觀快取＋Single-Flight 秒播無縫接力（`SourceWarmupManager`）**：冷啟動／長背景喚醒／偵測版本更新後（清舊 session 與負向快取、保留歌單／設定／歌詞）僅針對「已啟用」來源背景並行預熱；持久化樂觀快取零等待開播，冷窗期秒播後於第一個來源喚醒瞬間自動接力升級；「設定 → 來源」頁即時顯示快取狀態並改為並行檢查所有來源。
   - **無損並行競速＋歌名正規化二次重試＋健康降權**：`SourceResolver` 改為 `TaskGroup` 並行競速（尊重排序 `1.2s` 寬限，勝出即取消慢速請求）、`TrackMatcher.cleanedRetryTarget` 自動去後綴重試、超時／429 暫降權 120s、`SESSION EXPIRED`／401/403 本次啟動自動略過並詳記耗時 log。

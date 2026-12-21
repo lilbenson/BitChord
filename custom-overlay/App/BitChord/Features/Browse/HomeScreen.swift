@@ -130,6 +130,9 @@ struct HomeScreen: View {
         .onChange(of: collectionsStore.history.value?.count) { _, _ in
             refreshPersonalization()
         }
+        .onChange(of: model.settings.preferMusicOnly) { _, preferAudio in
+            Task { await seasonalStore.loadIfNeeded(repository: model.repository, preferMusicOnly: preferAudio, force: true) }
+        }
         .onChange(of: feed.state.value?.count) { _, _ in
             refreshPersonalization()
         }

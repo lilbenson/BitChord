@@ -335,14 +335,16 @@ extension View {
 /// drops, the list rows and the mini player, where a widescreen video thumbnail is centre-cropped
 /// into its fixed square box.
 struct ArtworkImage: View {
-    let url: URL?
+    private let rawString: String?
+    private let directURL: URL?
     /// The box's long edge in pixels, which the cover is decoded to; nil decodes it whole.
     var pixels: Int?
     var cornerRadius: CGFloat = AppTheme.artCorner
     var placeholderSymbol: String = AppSymbol.musicNote
     var contentMode: ContentMode = .fill
     /// When true, fetches the uncropped cover (`Artwork.uncropped`) and renders it with `.fit`
-    /// inside the caller's bounding box so portrait album sleeves and 16:9 MV frames never crop.
+    /// inside the caller's bounding box so portrait album sleeves and 16:9 MV frames never crop
+    /// (overridden to strict 1:1 `.fill` square crop whenever `AppSettings.shared.preferMusicOnly` is on).
     var preserveAspectRatio: Bool = false
 
     @State private var image: UIImage?
@@ -351,14 +353,12 @@ struct ArtworkImage: View {
     /// A raw artwork string, resized to `pixels` on its long edge.
     init(_ raw: String?, pixels: Int, cornerRadius: CGFloat = AppTheme.artCorner, placeholderSymbol: String = AppSymbol.musicNote,
          contentMode: ContentMode = .fill, preserveAspectRatio: Bool = false) {
-        let resolved = preserveAspectRatio
-            ? Artwork.uncropped(raw, maxPixels: pixels)
-            : Artwork.resized(raw, to: pixels)
-        self.url = resolved.flatMap(URL.init(string:))
+        self.rawString = raw
+        self.directURL = nil
         self.pixels = pixels
         self.cornerRadius = cornerRadius
         self.placeholderSymbol = placeholderSymbol
-        self.contentMode = preserveAspectRatio ? .fit : contentMode
+        self.contentMode = contentMode
         self.preserveAspectRatio = preserveAspectRatio
     }
 
@@ -371,11 +371,12 @@ struct ArtworkImage: View {
 
     init(url: URL?, pixels: Int? = nil, cornerRadius: CGFloat = AppTheme.artCorner, placeholderSymbol: String = AppSymbol.musicNote,
          contentMode: ContentMode = .fill, preserveAspectRatio: Bool = false) {
-        self.url = url
+        self.rawString = nil
+        self.directURL = url
         self.pixels = pixels
         self.cornerRadius = cornerRadius
         self.placeholderSymbol = placeholderSymbol
-        self.contentMode = preserveAspectRatio ? .fit : contentMode
+        self.contentMode = contentMode
         self.preserveAspectRatio = preserveAspectRatio
     }
 
@@ -383,10 +384,11 @@ struct ArtworkImage: View {
     /// render can be inspected synchronously.
     init(image: UIImage, cornerRadius: CGFloat = AppTheme.artCorner, contentMode: ContentMode = .fill,
          preserveAspectRatio: Bool = false) {
-        self.url = nil
+        self.rawString = nil
+        self.directURL = nil
         self.cornerRadius = cornerRadius
         self.placeholderSymbol = AppSymbol.musicNote
-        self.contentMode = preserveAspectRatio ? .fit : contentMode
+        self.contentMode = contentMode
         self.preserveAspectRatio = preserveAspectRatio
         _image = State(initialValue: image)
         _loadedURL = State(initialValue: nil)
@@ -395,15 +397,34 @@ struct ArtworkImage: View {
 
     @State private var keepsImage = false
 
+    private func resolvedURL(forceSquare: Bool, effectivePreserve: Bool) -> URL? {
+        if let raw = rawString, let pixels {
+            let resolved: String?
+            if effectivePreserve {
+                resolved = Artwork.uncropped(raw, maxPixels: pixels)
+            } else if forceSquare {
+                resolved = Artwork.squareFill(raw, to: pixels)
+            } else {
+                resolved = Artwork.resized(raw, to: pixels)
+            }
+            return resolved.flatMap(URL.init(string:))
+        }
+        return directURL
+    }
+
     var body: some View {
+        let forceSquare = AppSettings.shared.preferMusicOnly
+        let effectivePreserve = preserveAspectRatio && !forceSquare
+        let activeURL = resolvedURL(forceSquare: forceSquare, effectivePreserve: effectivePreserve)
+        let effectiveContentMode: ContentMode = forceSquare ? .fill : (effectivePreserve ? .fit : contentMode)
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         Group {
-            if preserveAspectRatio {
+            if effectivePreserve {
                 // Keep the caller's exact bounding box for row alignment while rendering the
                 // cover at its true natural aspect ratio with rounded corners and no pillarbox bars.
                 Color.clear
                     .overlay {
-                        if let shown = currentImage {
+                        if let shown = currentImage(for: activeURL) {
                             Image(uiImage: shown)
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)
@@ -423,13 +444,23 @@ struct ArtworkImage: View {
                     }
             } else {
                 // The plate sets the size; everything else is an overlay proposed that same size.
+                // When `preferMusicOnly` is active, 16:9 / 4:3 YouTube thumbnails are center-filled
+                // into a crisp 1:1 square with baked-in letterbox bars cleanly zoomed off.
                 Rectangle()
                     .fill(Color(.secondarySystemFill))
                     .overlay {
-                        if let shown = currentImage {
+                        if let shown = currentImage(for: activeURL) {
+                            let cropScale = forceSquare
+                                ? CGFloat(Artwork.letterboxCropScale(
+                                    width: Double(shown.size.width),
+                                    height: Double(shown.size.height),
+                                    urlString: activeURL?.absoluteString ?? rawString
+                                ))
+                                : 1.0
                             Image(uiImage: shown)
                                 .resizable()
-                                .aspectRatio(contentMode: contentMode)
+                                .aspectRatio(contentMode: effectiveContentMode)
+                                .scaleEffect(cropScale)
                                 .transition(.opacity)
                         } else {
                             Image(systemName: placeholderSymbol)
@@ -437,19 +468,20 @@ struct ArtworkImage: View {
                                 .foregroundStyle(.tertiary)
                         }
                     }
+                    .clipped()
                     .clipShape(shape)
                     .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
             }
         }
-        .task(id: url) {
-            guard let url else {
+        .task(id: activeURL) {
+            guard let activeURL else {
                 if !keepsImage { image = nil }
                 return
             }
-            if loadedURL == url, image != nil { return }
-            var fetched = await ArtworkImageCache.shared.image(for: url, pixels: pixels)
+            if loadedURL == activeURL, image != nil { return }
+            var fetched = await ArtworkImageCache.shared.image(for: activeURL, pixels: pixels)
             if fetched == nil, !Task.isCancelled {
-                for fallback in Self.fallbackURLs(for: url) {
+                for fallback in Self.fallbackURLs(for: activeURL) {
                     if let hit = await ArtworkImageCache.shared.image(for: fallback, pixels: pixels) {
                         fetched = hit
                         break
@@ -459,7 +491,7 @@ struct ArtworkImage: View {
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.2)) {
                 image = fetched
-                loadedURL = url
+                loadedURL = activeURL
             }
         }
     }
@@ -468,7 +500,7 @@ struct ArtworkImage: View {
         let s = url.absoluteString
         guard s.lowercased().contains("i.ytimg.com/vi/") else { return [] }
         if let range = s.range(of: "/maxresdefault.jpg", options: .caseInsensitive) {
-            return ["/sddefault.jpg", "/mqdefault.jpg", "/hqdefault.jpg"].compactMap {
+            return ["/mqdefault.jpg", "/sddefault.jpg", "/hqdefault.jpg"].compactMap {
                 URL(string: s.replacingCharacters(in: range, with: $0))
             }
         }
@@ -481,8 +513,8 @@ struct ArtworkImage: View {
     }
 
     /// The loaded image, or one already in memory so a reused row never flashes its placeholder.
-    private var currentImage: UIImage? {
-        if let image, loadedURL == url { return image }
-        return url.flatMap { ArtworkImageCache.shared.memoryImage(for: $0, pixels: pixels) }
+    private func currentImage(for activeURL: URL?) -> UIImage? {
+        if let image, loadedURL == activeURL { return image }
+        return activeURL.flatMap { ArtworkImageCache.shared.memoryImage(for: $0, pixels: pixels) }
     }
 }

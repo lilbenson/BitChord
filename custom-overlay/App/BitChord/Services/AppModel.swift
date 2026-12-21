@@ -715,10 +715,11 @@ final class AppModel {
     // MARK: - Versions
 
     /// The music video for a song, or the song for a music video (InnerTube's resolveAudio /
-    /// resolveVideo with Sources' track matcher).
+    /// resolveVideo with Sources' track matcher). When `preferMusicOnly` is enabled, also resolves
+    /// playlist/chart tracks disguised as songs whose title/thumbnail indicates an MV upload.
     private func otherVersion(of song: Song) async -> Song? {
-        if song.isVideo {
-            let audio = await repository.resolveAudio(for: song, using: TrackMatcherVersions())
+        if song.isVideo || (settings.preferMusicOnly && song.needsOfficialAudioLookup) {
+            let audio = await repository.resolveAudio(for: song, using: TrackMatcherVersions(), force: true)
             return audio.videoId == song.videoId ? nil : audio
         }
         return await repository.resolveVideo(for: song, using: TrackMatcherVersions())
@@ -778,7 +779,14 @@ struct NetworkShareAudioSource: AudioRangeDataSource {
 /// Sources' track matcher as InnerTube's version matcher (song ↔ music video).
 struct TrackMatcherVersions: SongVersionMatching {
     func searchQueries(for song: Song) -> [String] {
-        TrackMatcher.queries(TrackMatcher.targetOf(song))
+        let target = TrackMatcher.targetOf(song)
+        var queries = TrackMatcher.queries(target)
+        if let cleaned = TrackMatcher.cleanedRetryTarget(target) {
+            for q in TrackMatcher.queries(cleaned) where !queries.contains(where: { $0.caseInsensitiveCompare(q) == .orderedSame }) {
+                queries.append(q)
+            }
+        }
+        return queries
     }
 
     func bestMatch(among candidates: [Song], for song: Song) -> Song? {

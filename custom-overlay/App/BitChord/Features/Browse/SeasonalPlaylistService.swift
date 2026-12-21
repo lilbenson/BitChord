@@ -245,6 +245,7 @@ final class SeasonalPlaylistStore {
         let dayKey: String
         let theme: SeasonalTheme
         let languageTag: String
+        let preferMusicOnly: Bool
         let items: [ShelfItem]
         let fetchedAt: Date
     }
@@ -255,13 +256,19 @@ final class SeasonalPlaylistStore {
 
     @ObservationIgnored private var cachedDayKey: String?
     @ObservationIgnored private var cachedLanguageTag: String?
+    @ObservationIgnored private var cachedPreferMusicOnly: Bool?
     @ObservationIgnored private var activeTask: Task<Void, Never>?
 
     private init() {
         restoreFromDisk()
     }
 
-    func loadIfNeeded(repository: YTMusicRepository, force: Bool = false) async {
+    func loadIfNeeded(
+        repository: YTMusicRepository,
+        preferMusicOnly: Bool? = nil,
+        force: Bool = false
+    ) async {
+        let preferMusicOnly = preferMusicOnly ?? AppSettings.shared.preferMusicOnly
         let now = Date()
         let currentTheme = SeasonalDateResolver.resolve(for: now)
         let todayKey = SeasonalDateResolver.dayKey(for: now)
@@ -273,12 +280,12 @@ final class SeasonalPlaylistStore {
 
         // Hit fresh daily cache in memory (or restore from disk first).
         if !force {
-            if cachedDayKey == todayKey, cachedLanguageTag == langTag, !items.isEmpty {
+            if cachedDayKey == todayKey, cachedLanguageTag == langTag, cachedPreferMusicOnly == preferMusicOnly, !items.isEmpty {
                 return
             }
             if items.isEmpty {
                 restoreFromDisk()
-                if cachedDayKey == todayKey, cachedLanguageTag == langTag, theme == currentTheme, !items.isEmpty {
+                if cachedDayKey == todayKey, cachedLanguageTag == langTag, cachedPreferMusicOnly == preferMusicOnly, theme == currentTheme, !items.isEmpty {
                     return
                 }
             }
@@ -297,17 +304,19 @@ final class SeasonalPlaylistStore {
                 self.activeTask = nil
             }
             let queries = currentTheme.searchQueries
-            let fetched = await Self.fetchItems(queries: queries, repository: repository)
+            let fetched = await Self.fetchItems(queries: queries, preferMusicOnly: preferMusicOnly, repository: repository)
             guard !Task.isCancelled else { return }
             if !fetched.isEmpty {
                 self.theme = currentTheme
                 self.items = fetched
                 self.cachedDayKey = todayKey
                 self.cachedLanguageTag = langTag
+                self.cachedPreferMusicOnly = preferMusicOnly
                 self.persistToDisk(CachePayload(
                     dayKey: todayKey,
                     theme: currentTheme,
                     languageTag: langTag,
+                    preferMusicOnly: preferMusicOnly,
                     items: fetched,
                     fetchedAt: now
                 ))
@@ -320,9 +329,23 @@ final class SeasonalPlaylistStore {
         await task.value
     }
 
-    private nonisolated static func fetchItems(queries: [String], repository: YTMusicRepository) async -> [ShelfItem] {
+    private nonisolated static func fetchItems(
+        queries: [String],
+        preferMusicOnly: Bool,
+        repository: YTMusicRepository
+    ) async -> [ShelfItem] {
         var collected: [ShelfItem] = []
         var seen: Set<String> = []
+
+        func looksLikeVideoPlaylist(_ title: String) -> Bool {
+            let low = title.lowercased()
+            return low.contains("music video")
+                || low.contains(" mv")
+                || low.contains("[mv]")
+                || low.contains("(mv)")
+                || low.contains("影片")
+                || low.contains("音樂錄影帶")
+        }
 
         func append(_ item: ShelfItem) {
             guard item.browseId != nil || item.videoId != nil else { return }
@@ -338,6 +361,7 @@ final class SeasonalPlaylistStore {
             if let results = try? await repository.search(query: query, filter: .playlists) {
                 for row in results {
                     if case .browse(let browse) = row, browse.type == .playlist || browse.browseId.hasPrefix("VL") {
+                        if preferMusicOnly && looksLikeVideoPlaylist(browse.title) { continue }
                         append(ShelfItem(
                             title: browse.title,
                             subtitle: browse.subtitle,
@@ -387,7 +411,7 @@ final class SeasonalPlaylistStore {
 
     private static var cacheFileURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("bitchord_seasonal_playlists_v1.json")
+            .appendingPathComponent("bitchord_seasonal_playlists_v2.json")
     }
 
     private func restoreFromDisk() {
@@ -405,6 +429,7 @@ final class SeasonalPlaylistStore {
         items = payload.items
         cachedDayKey = payload.dayKey
         cachedLanguageTag = payload.languageTag
+        cachedPreferMusicOnly = payload.preferMusicOnly
     }
 
     private func persistToDisk(_ payload: CachePayload) {

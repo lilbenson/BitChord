@@ -49,7 +49,8 @@ struct LandscapePlayer: View {
                         for: cover,
                         maxWidth: geo.size.width * 0.96,
                         maxHeight: geo.size.height * 0.88,
-                        minSide: NowPlayingLayout.thumbSize
+                        minSide: NowPlayingLayout.thumbSize,
+                        forceSquare: settings.preferMusicOnly
                     )
                     sleeve(size: artSize)
                         .animation(.easeInOut(duration: 0.25), value: artSize)
@@ -257,6 +258,7 @@ struct LandscapePlayer: View {
                 ZStack {
                     PlayerSleeve(
                         image: image,
+                        imageURL: model.artwork.url,
                         canvas: model.canvas.canvas,
                         isPlaying: player.isPlaying,
                         pausedForTransition: router.nowPlaying.isMoving,

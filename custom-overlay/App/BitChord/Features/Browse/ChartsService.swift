@@ -153,11 +153,13 @@ final class ChartsStore {
     private struct HubCachePayload: Codable {
         let fetchedAt: Date
         let languageTag: String
+        let preferMusicOnly: Bool
         let charts: [ChartDescriptor]
     }
 
     private struct TracksCacheEntry: Codable {
         let fetchedAt: Date
+        let preferMusicOnly: Bool
         let tracks: [InnerTubeParser.RankedChartTrack]
     }
 
@@ -169,9 +171,12 @@ final class ChartsStore {
     private(set) var loadingSlots: Set<ChartSlotID> = []
 
     @ObservationIgnored private var tracksFetchedAt: [ChartSlotID: Date] = [:]
+    @ObservationIgnored private var tracksPreferMusicOnly: [ChartSlotID: Bool] = [:]
     @ObservationIgnored private var cachedLanguageTag: String?
+    @ObservationIgnored private var cachedPreferMusicOnly: Bool?
     @ObservationIgnored private var activeHubTask: Task<Void, Never>?
     @ObservationIgnored private var activeSlotTasks: [ChartSlotID: Task<[InnerTubeParser.RankedChartTrack], Never>] = [:]
+    @ObservationIgnored private var backgroundNormalizationTasks: [ChartSlotID: Task<Void, Never>] = [:]
 
     private init() {
         restoreHubCache()
@@ -182,16 +187,38 @@ final class ChartsStore {
         charts.filter { $0.section == section }
     }
 
-    func loadHubIfNeeded(repository: YTMusicRepository, force: Bool = false) async {
+    func loadHubIfNeeded(
+        repository: YTMusicRepository,
+        preferMusicOnly: Bool? = nil,
+        force: Bool = false
+    ) async {
+        let preferMusicOnly = preferMusicOnly ?? AppSettings.shared.preferMusicOnly
         let now = Date()
         let langTag = LanguageBundle.isTraditionalChinese ? "zh-TW" : LanguageBundle.locale.identifier
+        let modeChanged = cachedPreferMusicOnly != nil && cachedPreferMusicOnly != preferMusicOnly
 
         if !force,
+           !modeChanged,
            !charts.isEmpty,
            cachedLanguageTag == langTag,
+           cachedPreferMusicOnly == preferMusicOnly,
            let lastUpdated,
            now.timeIntervalSince(lastUpdated) < Self.cacheTTL {
             return
+        }
+
+        if modeChanged {
+            // Mode toggled between pure Top Songs vs default charts: drop stale slot track caches
+            // so chart details immediately reflect the newly selected chart source.
+            activeHubTask?.cancel()
+            activeHubTask = nil
+            for task in activeSlotTasks.values { task.cancel() }
+            activeSlotTasks.removeAll()
+            for task in backgroundNormalizationTasks.values { task.cancel() }
+            backgroundNormalizationTasks.removeAll()
+            tracksBySlot.removeAll()
+            tracksFetchedAt.removeAll()
+            tracksPreferMusicOnly.removeAll()
         }
 
         if let running = activeHubTask {
@@ -201,21 +228,27 @@ final class ChartsStore {
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            self.isLoading = self.charts.isEmpty
+            self.isLoading = self.charts.isEmpty || modeChanged
             self.lastError = nil
             defer {
                 self.isLoading = false
                 self.activeHubTask = nil
             }
 
-            let resolved = await Self.fetchAllCharts(repository: repository)
+            let resolved = await Self.fetchAllCharts(repository: repository, preferMusicOnly: preferMusicOnly)
             guard !Task.isCancelled else { return }
 
             if !resolved.isEmpty {
                 self.charts = resolved
                 self.lastUpdated = now
                 self.cachedLanguageTag = langTag
-                self.persistHubCache(HubCachePayload(fetchedAt: now, languageTag: langTag, charts: resolved))
+                self.cachedPreferMusicOnly = preferMusicOnly
+                self.persistHubCache(HubCachePayload(
+                    fetchedAt: now,
+                    languageTag: langTag,
+                    preferMusicOnly: preferMusicOnly,
+                    charts: resolved
+                ))
 
                 // Seed tracks cache for any chart that already returned inline ranked tracks from FEmusic_charts.
                 var seededTracks = false
@@ -223,6 +256,7 @@ final class ChartsStore {
                     if self.tracksBySlot[chart.id]?.isEmpty ?? true {
                         self.tracksBySlot[chart.id] = Array(chart.seedTracks.prefix(chart.trackLimit))
                         self.tracksFetchedAt[chart.id] = now
+                        self.tracksPreferMusicOnly[chart.id] = preferMusicOnly
                         seededTracks = true
                     }
                 }
@@ -240,15 +274,21 @@ final class ChartsStore {
     }
 
     /// Loads (or returns cached) ranked tracks for a single chart, falling back cleanly to
-    /// inline seed tracks or stale cache if the live playlist request fails.
+    /// inline seed tracks or stale cache if the live playlist request fails. When `preferMusicOnly`
+    /// is enabled, any MV entries still present in the chart are automatically mapped to their
+    /// official Official Audio / ATV album tracks with 1:1 album covers.
     @discardableResult
     func loadTracks(
         for chart: ChartDescriptor,
         repository: YTMusicRepository,
+        preferMusicOnly: Bool? = nil,
         force: Bool = false
     ) async -> [InnerTubeParser.RankedChartTrack] {
+        let preferMusicOnly = preferMusicOnly ?? AppSettings.shared.preferMusicOnly
         let now = Date()
+        let modeMatches = tracksPreferMusicOnly[chart.id] == preferMusicOnly
         if !force,
+           modeMatches,
            let existing = tracksBySlot[chart.id],
            !existing.isEmpty,
            let fetchedAt = tracksFetchedAt[chart.id],
@@ -257,7 +297,11 @@ final class ChartsStore {
         }
 
         if let running = activeSlotTasks[chart.id] {
-            return await running.value
+            if !force && modeMatches {
+                return await running.value
+            }
+            running.cancel()
+            activeSlotTasks[chart.id] = nil
         }
 
         let task = Task<[InnerTubeParser.RankedChartTrack], Never> { @MainActor [weak self] in
@@ -293,16 +337,87 @@ final class ChartsStore {
                 return self.tracksBySlot[chart.id] ?? []
             }
 
+            // When "Prefer Music Only" is active, convert any remaining MV rows in the first
+            // 20 tracks right away so the chart opens with official ATV tracks & 1:1 album covers,
+            // then continue normalizing any deeper MV rows seamlessly in the background.
+            var hasRemainingMV = false
+            if preferMusicOnly && !ranked.isEmpty {
+                let immediateCap = min(ranked.count, 20)
+                let head = Array(ranked.prefix(immediateCap))
+                let normalizedHead = await Self.resolveOfficialAudioTracks(head, repository: repository)
+                guard !Task.isCancelled else { return self.tracksBySlot[chart.id] ?? ranked }
+                ranked.replaceSubrange(0..<immediateCap, with: normalizedHead)
+                hasRemainingMV = ranked.dropFirst(immediateCap).contains { $0.song.needsOfficialAudioLookup }
+            }
+
             guard !Task.isCancelled else { return self.tracksBySlot[chart.id] ?? ranked }
             if !ranked.isEmpty {
                 self.tracksBySlot[chart.id] = ranked
                 self.tracksFetchedAt[chart.id] = now
+                self.tracksPreferMusicOnly[chart.id] = preferMusicOnly
                 self.persistTracksCache()
+
+                if preferMusicOnly && hasRemainingMV {
+                    let slot = chart.id
+                    let snapshot = ranked
+                    self.backgroundNormalizationTasks[slot]?.cancel()
+                    self.backgroundNormalizationTasks[slot] = Task { @MainActor [weak self] in
+                        let normalizedTail = await Self.resolveOfficialAudioTracks(
+                            Array(snapshot.dropFirst(20)),
+                            repository: repository
+                        )
+                        guard !Task.isCancelled, let self,
+                              self.tracksPreferMusicOnly[slot] == true,
+                              var current = self.tracksBySlot[slot],
+                              current.count >= 20 + normalizedTail.count else { return }
+                        current.replaceSubrange(20..<(20 + normalizedTail.count), with: normalizedTail)
+                        self.tracksBySlot[slot] = current
+                        self.persistTracksCache()
+                        self.backgroundNormalizationTasks[slot] = nil
+                    }
+                }
             }
             return ranked
         }
         activeSlotTasks[chart.id] = task
         return await task.value
+    }
+
+    /// Resolves any MV rows (`song.needsOfficialAudioLookup`) in `tracks` to their official
+    /// YouTube Music ATV audio tracks (with 1:1 album covers & `!isVideo`) in bounded parallel
+    /// batches off the main thread.
+    private nonisolated static func resolveOfficialAudioTracks(
+        _ tracks: [InnerTubeParser.RankedChartTrack],
+        repository: YTMusicRepository
+    ) async -> [InnerTubeParser.RankedChartTrack] {
+        let mvIndices = tracks.indices.filter { tracks[$0].song.needsOfficialAudioLookup }
+        guard !mvIndices.isEmpty else { return tracks }
+
+        var updated = tracks
+        let matcher = TrackMatcherVersions()
+        let batchSize = 6
+        var cursor = 0
+        while cursor < mvIndices.count {
+            if Task.isCancelled { break }
+            let slice = Array(mvIndices[cursor..<min(cursor + batchSize, mvIndices.count)])
+            cursor += batchSize
+
+            await withTaskGroup(of: (Int, Song).self) { group in
+                for idx in slice {
+                    let original = tracks[idx].song
+                    group.addTask(priority: .userInitiated) {
+                        let resolved = await repository.resolveAudio(for: original, using: matcher, force: true)
+                        return (idx, resolved)
+                    }
+                }
+                for await (idx, resolved) in group {
+                    if resolved.videoId != updated[idx].song.videoId, !resolved.isVideo {
+                        updated[idx] = InnerTubeParser.RankedChartTrack(rank: updated[idx].rank, song: resolved)
+                    }
+                }
+            }
+        }
+        return updated
     }
 
     // MARK: - Live fetching & regional fault tolerance
@@ -313,7 +428,10 @@ final class ChartsStore {
         case globalRisingFallback(browseId: String?, thumbnailUrl: String?, sourceTitle: String?, fallbackSongs: [Song])
     }
 
-    private nonisolated static func fetchAllCharts(repository: YTMusicRepository) async -> [ChartDescriptor] {
+    private nonisolated static func fetchAllCharts(
+        repository: YTMusicRepository,
+        preferMusicOnly: Bool
+    ) async -> [ChartDescriptor] {
         var regionPages: [String: InnerTubeParser.ChartPage] = [:]
         var mandopopData: (browseId: String?, thumbnailUrl: String?, sourceTitle: String?, songs: [Song])?
         var risingFallback: (browseId: String?, thumbnailUrl: String?, sourceTitle: String?, songs: [Song])?
@@ -328,6 +446,7 @@ final class ChartsStore {
             group.addTask {
                 let found = await searchChartPlaylist(
                     queries: ["華語熱門金曲 排行榜", "Mandopop Top Hits", "華語流行 熱門歌單"],
+                    preferMusicOnly: preferMusicOnly,
                     repository: repository
                 )
                 return .mandopop(
@@ -340,6 +459,7 @@ final class ChartsStore {
             group.addTask {
                 let found = await searchChartPlaylist(
                     queries: ["Global Trending Songs", "Viral 50 Global", "Top Trending Music Worldwide"],
+                    preferMusicOnly: preferMusicOnly,
                     repository: repository
                 )
                 return .globalRisingFallback(
@@ -365,18 +485,18 @@ final class ChartsStore {
         var descriptors: [ChartDescriptor] = []
 
         // 1. 精選排行榜: 台灣週榜, 全球週榜
-        if let tw = regionPages["TW"], let card = buildDescriptor(slot: .twWeekly, from: tw, preference: .weekly) {
+        if let tw = regionPages["TW"], let card = await buildDescriptorOrSongFallback(slot: .twWeekly, from: tw, preference: .weekly, preferMusicOnly: preferMusicOnly, repository: repository) {
             descriptors.append(card)
         }
-        if let zz = regionPages["ZZ"], let card = buildDescriptor(slot: .globalWeekly, from: zz, preference: .weekly) {
+        if let zz = regionPages["ZZ"], let card = await buildDescriptorOrSongFallback(slot: .globalWeekly, from: zz, preference: .weekly, preferMusicOnly: preferMusicOnly, repository: repository) {
             descriptors.append(card)
         }
 
         // 2. 每日與每週歌曲榜: 台灣 Top 50, 全球 Top 50, 華語熱門金曲
-        if let tw = regionPages["TW"], let card = buildDescriptor(slot: .twTop50, from: tw, preference: .daily) {
+        if let tw = regionPages["TW"], let card = await buildDescriptorOrSongFallback(slot: .twTop50, from: tw, preference: .daily, preferMusicOnly: preferMusicOnly, repository: repository) {
             descriptors.append(card)
         }
-        if let zz = regionPages["ZZ"], let card = buildDescriptor(slot: .globalTop50, from: zz, preference: .daily) {
+        if let zz = regionPages["ZZ"], let card = await buildDescriptorOrSongFallback(slot: .globalTop50, from: zz, preference: .daily, preferMusicOnly: preferMusicOnly, repository: repository) {
             descriptors.append(card)
         }
         if let mando = mandopopData, mando.browseId != nil || !mando.songs.isEmpty {
@@ -391,13 +511,13 @@ final class ChartsStore {
         }
 
         // 3. 日韓與飆升榜: 日本榜, 韓國榜, 全球飆升榜
-        if let jp = regionPages["JP"], let card = buildDescriptor(slot: .japanChart, from: jp, preference: .weekly) {
+        if let jp = regionPages["JP"], let card = await buildDescriptorOrSongFallback(slot: .japanChart, from: jp, preference: .weekly, preferMusicOnly: preferMusicOnly, repository: repository) {
             descriptors.append(card)
         }
-        if let kr = regionPages["KR"], let card = buildDescriptor(slot: .koreaChart, from: kr, preference: .weekly) {
+        if let kr = regionPages["KR"], let card = await buildDescriptorOrSongFallback(slot: .koreaChart, from: kr, preference: .weekly, preferMusicOnly: preferMusicOnly, repository: repository) {
             descriptors.append(card)
         }
-        if let zz = regionPages["ZZ"], let trendingCard = buildDescriptor(slot: .globalRising, from: zz, preference: .trendingStrict) {
+        if let zz = regionPages["ZZ"], let trendingCard = buildDescriptor(slot: .globalRising, from: zz, preference: .trendingStrict, preferMusicOnly: preferMusicOnly) {
             descriptors.append(trendingCard)
         } else if let fallback = risingFallback, fallback.browseId != nil || !fallback.songs.isEmpty {
             let seeds = fallback.songs.prefix(50).enumerated().map { InnerTubeParser.RankedChartTrack(rank: $0 + 1, song: $1) }
@@ -408,7 +528,7 @@ final class ChartsStore {
                 sourceTitle: fallback.sourceTitle,
                 seedTracks: seeds
             ))
-        } else if let tw = regionPages["TW"], let trendingCard = buildDescriptor(slot: .globalRising, from: tw, preference: .trendingStrict) {
+        } else if let tw = regionPages["TW"], let trendingCard = buildDescriptor(slot: .globalRising, from: tw, preference: .trendingStrict, preferMusicOnly: preferMusicOnly) {
             descriptors.append(trendingCard)
         }
 
@@ -421,14 +541,85 @@ final class ChartsStore {
         case trendingStrict
     }
 
+    private nonisolated static func buildDescriptorOrSongFallback(
+        slot: ChartSlotID,
+        from page: InnerTubeParser.ChartPage,
+        preference: PlaylistPreference,
+        preferMusicOnly: Bool,
+        repository: YTMusicRepository
+    ) async -> ChartDescriptor? {
+        if let built = buildDescriptor(slot: slot, from: page, preference: preference, preferMusicOnly: preferMusicOnly) {
+            return built
+        }
+        guard preferMusicOnly else { return nil }
+        // Region page only exposed `TOP 100 VIDEOS` with no pure song chart: search a clean
+        // official Top Songs playlist instead of falling back to MV charts.
+        let queries: [String]
+        switch slot {
+        case .twWeekly, .twTop50:
+            queries = ["Top 100 Songs Taiwan", "台灣熱門歌曲 Top 50", "Taiwan Top Songs"]
+        case .globalWeekly, .globalTop50:
+            queries = ["Top 100 Songs Global", "Global Top 50 Songs", "Top Songs Global"]
+        case .japanChart:
+            queries = ["Top 100 Songs Japan", "Japan Top 50 Songs", "日本熱門歌曲排行"]
+        case .koreaChart:
+            queries = ["Top 100 Songs South Korea", "Korea Top 50 Songs", "韓國熱門歌曲排行"]
+        case .mandopopHits:
+            queries = ["華語熱門金曲", "Mandopop Top Hits"]
+        case .globalRising:
+            queries = ["Global Trending Songs", "Top Trending Songs"]
+        }
+        let found = await searchChartPlaylist(queries: queries, preferMusicOnly: true, repository: repository)
+        if found.browseId != nil || !found.fallbackSongs.isEmpty {
+            let seeds = found.fallbackSongs.prefix(slot.trackLimit).enumerated().map {
+                InnerTubeParser.RankedChartTrack(rank: $0 + 1, song: $1)
+            }
+            return ChartDescriptor(
+                id: slot,
+                browseId: found.browseId,
+                thumbnailUrl: found.thumbnailUrl ?? seeds.first?.song.thumbnailUrl,
+                sourceTitle: found.title,
+                seedTracks: seeds
+            )
+        }
+        // Final fallback if pure song playlist search returned nothing (still converted track-by-track in loadTracks).
+        return buildDescriptor(slot: slot, from: page, preference: preference, preferMusicOnly: false)
+    }
+
     private nonisolated static func buildDescriptor(
         slot: ChartSlotID,
         from page: InnerTubeParser.ChartPage,
-        preference: PlaylistPreference
+        preference: PlaylistPreference,
+        preferMusicOnly: Bool
     ) -> ChartDescriptor? {
         func isLive(_ entry: InnerTubeParser.ChartPlaylistEntry) -> Bool {
             let low = entry.title.lowercased()
             return low.contains("live performance") || low.contains("現場表演") || low.contains("ライブ")
+        }
+        func isVideoChart(_ entry: InnerTubeParser.ChartPlaylistEntry) -> Bool {
+            let combined = (entry.title + " " + entry.sectionTitle).lowercased()
+            return combined.contains("music video")
+                || combined.contains("top 100 videos")
+                || combined.contains("video chart")
+                || combined.contains("top videos")
+                || combined.contains("videos")
+                || combined.contains("影片")
+                || combined.contains("音樂錄影帶")
+                || combined.contains("ビデオ")
+                || combined.contains("뮤직비디오")
+        }
+        func isSongChart(_ entry: InnerTubeParser.ChartPlaylistEntry) -> Bool {
+            guard !isVideoChart(entry) else { return false }
+            let combined = (entry.title + " " + entry.sectionTitle).lowercased()
+            return combined.contains("top songs")
+                || combined.contains("top 100 songs")
+                || combined.contains("daily top songs")
+                || combined.contains("熱門歌曲")
+                || combined.contains("熱門單曲")
+                || combined.contains("歌曲榜")
+                || combined.contains("歌曲排行")
+                || combined.contains("ソング")
+                || combined.contains("인기곡")
         }
         func isDaily(_ entry: InnerTubeParser.ChartPlaylistEntry) -> Bool {
             let low = entry.title.lowercased()
@@ -445,6 +636,85 @@ final class ChartsStore {
 
         let nonLive = page.playlists.filter { !isLive($0) }
         let pool = nonLive.isEmpty ? page.playlists : nonLive
+
+        if preferMusicOnly {
+            let songOnlyPool = pool.filter { !isVideoChart($0) }
+            let pureTopSongs = page.topSongs.filter { !$0.song.isVideo }
+            let pureTrendingSongs = page.trendingSongs.filter { !$0.song.isVideo }
+
+            switch preference {
+            case .weekly:
+                // 1) Explicit pure Top Songs playlist card (never TOP 100 VIDEOS)
+                if let songCard = songOnlyPool.first(where: { isSongChart($0) && !isDaily($0) && !isTrending($0) })
+                    ?? songOnlyPool.first(where: { !isDaily($0) && !isTrending($0) }) {
+                    return ChartDescriptor(
+                        id: slot,
+                        browseId: songCard.browseId,
+                        thumbnailUrl: songCard.thumbnailUrl ?? pureTopSongs.first?.song.thumbnailUrl,
+                        sourceTitle: songCard.title,
+                        seedTracks: Array((pureTopSongs.isEmpty ? page.topSongs : pureTopSongs).prefix(slot.trackLimit))
+                    )
+                }
+                // 2) Direct Top Songs shelf (`topSongsBrowseId` / `topSongs`) from `FEmusic_charts`
+                if page.topSongsBrowseId != nil || !pureTopSongs.isEmpty {
+                    let seeds = pureTopSongs.isEmpty ? page.topSongs : pureTopSongs
+                    return ChartDescriptor(
+                        id: slot,
+                        browseId: page.topSongsBrowseId,
+                        thumbnailUrl: seeds.first?.song.thumbnailUrl,
+                        sourceTitle: "Top Songs",
+                        seedTracks: Array(seeds.prefix(slot.trackLimit))
+                    )
+                }
+                return nil
+
+            case .daily:
+                if let dailySongCard = songOnlyPool.first(where: { isSongChart($0) && isDaily($0) })
+                    ?? songOnlyPool.first(where: isDaily)
+                    ?? songOnlyPool.first(where: { isSongChart($0) && !isTrending($0) }) {
+                    return ChartDescriptor(
+                        id: slot,
+                        browseId: dailySongCard.browseId,
+                        thumbnailUrl: dailySongCard.thumbnailUrl ?? pureTopSongs.first?.song.thumbnailUrl,
+                        sourceTitle: dailySongCard.title,
+                        seedTracks: Array((pureTopSongs.isEmpty ? page.topSongs : pureTopSongs).prefix(slot.trackLimit))
+                    )
+                }
+                if page.topSongsBrowseId != nil || !pureTopSongs.isEmpty {
+                    let seeds = pureTopSongs.isEmpty ? page.topSongs : pureTopSongs
+                    return ChartDescriptor(
+                        id: slot,
+                        browseId: page.topSongsBrowseId,
+                        thumbnailUrl: seeds.first?.song.thumbnailUrl,
+                        sourceTitle: "Top Songs",
+                        seedTracks: Array(seeds.prefix(slot.trackLimit))
+                    )
+                }
+                return nil
+
+            case .trendingStrict:
+                if let trendSongCard = songOnlyPool.first(where: isTrending) {
+                    return ChartDescriptor(
+                        id: slot,
+                        browseId: trendSongCard.browseId,
+                        thumbnailUrl: trendSongCard.thumbnailUrl ?? pureTrendingSongs.first?.song.thumbnailUrl,
+                        sourceTitle: trendSongCard.title,
+                        seedTracks: Array((pureTrendingSongs.isEmpty ? page.trendingSongs : pureTrendingSongs).prefix(slot.trackLimit))
+                    )
+                }
+                if page.trendingBrowseId != nil || !pureTrendingSongs.isEmpty {
+                    let seeds = pureTrendingSongs.isEmpty ? page.trendingSongs : pureTrendingSongs
+                    return ChartDescriptor(
+                        id: slot,
+                        browseId: page.trendingBrowseId,
+                        thumbnailUrl: seeds.first?.song.thumbnailUrl,
+                        sourceTitle: "Trending Songs",
+                        seedTracks: Array(seeds.prefix(slot.trackLimit))
+                    )
+                }
+                return nil
+            }
+        }
 
         let picked: InnerTubeParser.ChartPlaylistEntry?
         let seedTracks: [InnerTubeParser.RankedChartTrack]
@@ -486,13 +756,27 @@ final class ChartsStore {
 
     private nonisolated static func searchChartPlaylist(
         queries: [String],
+        preferMusicOnly: Bool,
         repository: YTMusicRepository
     ) async -> (browseId: String?, thumbnailUrl: String?, title: String?, fallbackSongs: [Song]) {
+        func looksLikeVideoPlaylist(_ title: String) -> Bool {
+            let low = title.lowercased()
+            return low.contains("music video")
+                || low.contains("top 100 videos")
+                || low.contains("videos")
+                || low.contains(" mv")
+                || low.contains("[mv]")
+                || low.contains("(mv)")
+                || low.contains("影片")
+                || low.contains("音樂錄影帶")
+        }
+
         for query in queries {
             if let results = try? await repository.search(query: query, filter: .playlists) {
                 for row in results {
                     if case .browse(let item) = row,
                        item.type == .playlist || item.browseId.hasPrefix("VL") {
+                        if preferMusicOnly && looksLikeVideoPlaylist(item.title) { continue }
                         return (item.browseId, item.thumbnailUrl, item.title, [])
                     }
                 }
@@ -529,12 +813,12 @@ final class ChartsStore {
 
     private static var hubCacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("bitchord_charts_hub_v1.json")
+            .appendingPathComponent("bitchord_charts_hub_v2.json")
     }
 
     private static var tracksCacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("bitchord_chart_tracks_v1.json")
+            .appendingPathComponent("bitchord_chart_tracks_v2.json")
     }
 
     private func restoreHubCache() {
@@ -547,6 +831,7 @@ final class ChartsStore {
         charts = payload.charts
         lastUpdated = payload.fetchedAt
         cachedLanguageTag = payload.languageTag
+        cachedPreferMusicOnly = payload.preferMusicOnly
     }
 
     private func persistHubCache(_ payload: HubCachePayload) {
@@ -567,6 +852,7 @@ final class ChartsStore {
             guard let slot = ChartSlotID(rawValue: key), !entry.tracks.isEmpty else { continue }
             tracksBySlot[slot] = entry.tracks
             tracksFetchedAt[slot] = entry.fetchedAt
+            tracksPreferMusicOnly[slot] = entry.preferMusicOnly
         }
     }
 
@@ -576,6 +862,7 @@ final class ChartsStore {
         for (slot, tracks) in tracksBySlot where !tracks.isEmpty {
             dict[slot.rawValue] = TracksCacheEntry(
                 fetchedAt: tracksFetchedAt[slot] ?? Date(),
+                preferMusicOnly: tracksPreferMusicOnly[slot] ?? AppSettings.shared.preferMusicOnly,
                 tracks: tracks
             )
         }

@@ -43,15 +43,20 @@ final class PlayerArtworkLoader {
         if key == cachedStandInKey, let cachedStandInImage {
             return cachedStandInImage
         }
-        guard let raw = key,
-              let thumbURL = Artwork.resized(raw, to: ArtworkSize.row).flatMap(URL.init(string:)) else {
-            return nil
-        }
+        guard let raw = key else { return nil }
+        let candidates: [URL] = [
+            AppSettings.shared.preferMusicOnly
+                ? Artwork.squareFill(raw, to: ArtworkSize.row).flatMap(URL.init(string:))
+                : nil,
+            Artwork.resized(raw, to: ArtworkSize.row).flatMap(URL.init(string:)),
+        ].compactMap { $0 }
         // Memory-only lookup during render passes so Cover ↔ Lyrics animations never hit disk I/O.
-        if let mem = ArtworkImageCache.shared.memoryImage(for: thumbURL, pixels: ArtworkSize.row) {
-            cachedStandInKey = key
-            cachedStandInImage = mem
-            return mem
+        for thumbURL in candidates {
+            if let mem = ArtworkImageCache.shared.memoryImage(for: thumbURL, pixels: ArtworkSize.row) {
+                cachedStandInKey = key
+                cachedStandInImage = mem
+                return mem
+            }
         }
         return nil
     }
@@ -109,11 +114,21 @@ final class PlayerArtworkLoader {
     }
 
     /// Fits an artwork image's natural aspect ratio inside `(maxWidth, maxHeight)` without cropping.
-    /// Clamps extreme aspect outliers to `0.62...1.85` so tall portrait sleeves (e.g. 2:3 / 3:4)
-    /// and wide 16:9 MV frames both display completely uncropped and balanced.
-    static func fittedSize(for image: UIImage?, maxWidth: CGFloat, maxHeight: CGFloat, minSide: CGFloat) -> CGSize {
+    /// When `forceSquare` is true ("Prefer Music Only"), always returns a crisp 1:1 square slot so
+    /// even fallback 16:9 MV thumbnails present uniformly as square album covers.
+    static func fittedSize(
+        for image: UIImage?,
+        maxWidth: CGFloat,
+        maxHeight: CGFloat,
+        minSide: CGFloat,
+        forceSquare: Bool = false
+    ) -> CGSize {
         let w = max(maxWidth, minSide)
         let h = max(maxHeight, minSide)
+        if forceSquare {
+            let side = max(min(w, h), minSide)
+            return CGSize(width: side, height: side)
+        }
         let ratio: CGFloat
         if let image, image.size.width > 0, image.size.height > 0 {
             ratio = min(max(image.size.width / image.size.height, 0.62), 1.85)
@@ -239,26 +254,40 @@ final class PlayerArtworkWarmer {
 /// on the flat placeholder tile a shadow reads as a second, darker square.
 struct PlayerSleeve: View {
     let image: UIImage?
+    /// Optional source URL used to detect 4:3 letterboxed YouTube thumbnails (`i.ytimg.com/vi/`)
+    /// when `preferMusicOnly` enforces a 1:1 edge-to-edge album cover crop.
+    var imageURL: URL? = nil
     /// The clip, when it plays inside the sleeve rather than as the banner.
     var canvas: CanvasArtwork?
     var isPlaying = false
     var pausedForTransition = false
     /// True on the full player surface so portrait/landscape rectangular covers render completely
-    /// uncropped inside their aspect-matched slot; false on small square thumbnails.
+    /// uncropped inside their aspect-matched slot; overridden to strict 1:1 `.fill` when
+    /// `AppSettings.shared.preferMusicOnly` is enabled.
     var preserveAspectRatio = false
     var onCanvasRendered: (Bool) -> Void = { _ in }
     var onCanvasFrame: ((ArtworkPixels) -> Void)?
 
     var body: some View {
+        let forceSquare = AppSettings.shared.preferMusicOnly
+        let useFit = preserveAspectRatio && !forceSquare && canvas == nil
         // Overlays of a flexible base, so a filled picture can't size the sleeve.
         Color.black.opacity(0.18)
             .overlay {
                 if let image {
+                    let cropScale: CGFloat = (!useFit && canvas == nil && forceSquare)
+                        ? CGFloat(Artwork.letterboxCropScale(
+                            width: Double(image.size.width),
+                            height: Double(image.size.height),
+                            urlString: imageURL?.absoluteString
+                        ))
+                        : 1.0
                     // Keep a single Image identity across Cover ↔ Lyrics transitions so switching
                     // `preserveAspectRatio` never tears down and fades the cover mid-flight.
                     Image(uiImage: image)
                         .resizable()
-                        .aspectRatio(contentMode: (preserveAspectRatio && canvas == nil) ? .fit : .fill)
+                        .aspectRatio(contentMode: useFit ? .fit : .fill)
+                        .scaleEffect(cropScale)
                         .transition(.opacity)
                 } else {
                     Image(systemName: AppSymbol.musicNote)
@@ -277,6 +306,7 @@ struct PlayerSleeve: View {
                     )
                 }
             }
+            .clipped()
             .animation(.easeOut(duration: 0.25), value: image == nil)
     }
 }

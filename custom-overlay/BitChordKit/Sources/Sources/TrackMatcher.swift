@@ -206,12 +206,13 @@ public enum TrackMatcher {
         "合作演出", "合唱", "feat.", "feat ", "ft.", "ft ", "featuring", "with ",
         "from ", "電影", "电影", "主題曲", "主题曲", "插曲", "片尾曲", "片頭曲",
         "remaster", "deluxe", "explicit", "clean", "official", "audio", "video",
-        "mv", "lyric", "version", "ver.", "bonus", "edition", "anniversary",
+        "mv", "m/v", "音樂錄影帶", "完整版", "高音質", "動態歌詞", "純享", "官方",
+        "lyric", "visualizer", "version", "ver.", "bonus", "edition", "anniversary",
         "single", "album", "ost", "soundtrack", "original motion picture"
     ]
 
     /// Strips bracketed noise clauses `(...)` / `（...）` / `[...]` / `【...】` and trailing
-    /// unbracketed `feat.` / `- Remastered` tails using pure character scanning (zero regex).
+    /// unbracketed `feat.` / `Official MV` / `- Remastered` tails using pure character scanning (zero regex).
     private static func stripRetryNoise(from raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
@@ -253,9 +254,11 @@ public enum TrackMatcher {
             i = trimmed.index(after: i)
         }
 
-        // Strip unbracketed trailing collaboration / remaster tails.
+        // Strip unbracketed trailing collaboration / MV / remaster tails.
         let cutMarkers = [
             " feat.", " feat ", " ft.", " ft ", " featuring ", " 合作演出",
+            " official music video", " official mv", " official video", " official audio",
+            " official lyric video", " music video", " m/v", " | ",
             " - remaster", " - 20", " - 19", " - single", " - explicit", " - clean",
             " — remaster", " – remaster"
         ]

@@ -44,6 +44,9 @@ public final class SourceWarmupManager: @unchecked Sendable {
         case healthy(detail: String?, latencyMs: Int, updatedAt: Date)
         /// Temporarily degraded (timeout / HTTP 5xx / 429); penalized for a short window.
         case degraded(reason: String, penalizedUntil: Date)
+        /// Secondary source tripped the circuit breaker (2+ consecutive failures/timeouts/empty
+        /// results); automatically skipped for 15 minutes during this launch session.
+        case circuitOpen(reason: String, cooldownUntil: Date)
         /// Explicitly rejected or `SESSION EXPIRED` / HTTP 401 / 403; skipped for this launch
         /// unless manually refreshed in Settings or all other sources are unavailable.
         case expiredOrRejected(reason: String, at: Date)
@@ -53,14 +56,19 @@ public final class SourceWarmupManager: @unchecked Sendable {
     private static let lastAppVersionKey = "BitChord.SourceWarmup.LastAppVersion.v1"
     /// Per-source deadline during background pre-warming so one stalled server never holds warmup.
     private static let prewarmProbeTimeout: TimeInterval = 6.5
-    /// Temporary penalty duration for timeouts / HTTP 5xx / 429 rate limits.
+    /// Temporary penalty duration for primary transient timeouts / HTTP 5xx / 429 rate limits.
     private static let degradedPenaltyDuration: TimeInterval = 120
+    /// Cooldown duration (15 minutes) when a secondary source trips the circuit breaker.
+    public static let secondaryCircuitBreakerDuration: TimeInterval = 15 * 60
+    /// Consecutive failures/timeouts/empty misses before tripping a secondary source's circuit breaker.
+    public static let secondaryCircuitBreakerThreshold = 2
     /// Optimistic cache validity horizon (7 days; refreshed silently in background on every launch).
     private static let optimisticCacheTTL: TimeInterval = 7 * 24 * 60 * 60
 
     private let lock = NSLock()
     private var optimisticCache: [String: CachedSourceCapability] = [:]
     private var runtimeHealth: [String: RuntimeHealth] = [:]
+    private var consecutiveSecondaryFailures: [String: Int] = [:]
     private var activePrewarmTask: Task<Bool, Never>?
     private var isWarming = false
     private var firstHealthyReadyThisCycle = false
@@ -101,6 +109,7 @@ public final class SourceWarmupManager: @unchecked Sendable {
         lock.withLock {
             optimisticCache.removeAll()
             runtimeHealth.removeAll()
+            consecutiveSecondaryFailures.removeAll()
         }
         UserDefaults.standard.removeObject(forKey: Self.optimisticCacheKey)
         LosslessResolutionCache.shared.clearAll()
@@ -341,8 +350,71 @@ public final class SourceWarmupManager: @unchecked Sendable {
         lock.withLock {
             runtimeHealth[configId] = .healthy(detail: detail, latencyMs: max(latencyMs, 1), updatedAt: now)
             optimisticCache[configId] = entry
+            consecutiveSecondaryFailures[configId] = 0
         }
         persistOptimisticCacheAsync()
+    }
+
+    /// Records a failure, timeout, or empty result on a secondary (rank #2+) source.
+    /// - `SESSION EXPIRED` / auth rejection immediately trips the session-long skip.
+    /// - 2 consecutive failures/timeouts/empty answers trip a 15-minute circuit breaker cooldown
+    ///   so unreliable secondary sources stop slowing down every subsequent track upgrade.
+    public func recordSecondaryMissOrFailure(
+        configId: String,
+        displayName: String,
+        reason: String,
+        isSessionExpiredOrAuth: Bool
+    ) {
+        let now = Date()
+        let isExpired = isSessionExpiredOrAuth || Self.isSessionExpiredMessage(reason)
+        var trippedCount: Int?
+        var currentCount = 0
+        lock.withLock {
+            if isExpired {
+                runtimeHealth[configId] = .expiredOrRejected(reason: reason, at: now)
+                optimisticCache.removeValue(forKey: configId)
+                consecutiveSecondaryFailures[configId] = Self.secondaryCircuitBreakerThreshold
+            } else {
+                let count = consecutiveSecondaryFailures[configId, default: 0] + 1
+                consecutiveSecondaryFailures[configId] = count
+                currentCount = count
+                if count >= Self.secondaryCircuitBreakerThreshold {
+                    let until = now.addingTimeInterval(Self.secondaryCircuitBreakerDuration)
+                    runtimeHealth[configId] = .circuitOpen(reason: reason, cooldownUntil: until)
+                    trippedCount = count
+                } else {
+                    runtimeHealth[configId] = .degraded(reason: reason, penalizedUntil: now.addingTimeInterval(Self.degradedPenaltyDuration))
+                }
+            }
+        }
+        if isExpired {
+            SourcesLog.w("circuit-breaker: secondary \(displayName) marked SESSION-EXPIRED/REJECTED for this launch (\(reason))")
+            persistOptimisticCacheAsync()
+        } else if let trippedCount {
+            SourcesLog.w("circuit-breaker: secondary \(displayName) OPEN for 15m after \(trippedCount) consecutive failures/empty misses (\(reason))")
+        } else {
+            SourcesLog.d("circuit-breaker: secondary \(displayName) failure #\(currentCount)/\(Self.secondaryCircuitBreakerThreshold) (\(reason))")
+        }
+    }
+
+    /// Returns true if a secondary source is currently in a 15-minute circuit-breaker cooldown or
+    /// marked `SESSION EXPIRED` / rejected for this launch.
+    public func isCircuitOpenOrExpired(_ configId: String) -> Bool {
+        let now = Date()
+        return lock.withLock {
+            switch runtimeHealth[configId] {
+            case .expiredOrRejected?:
+                return true
+            case .circuitOpen(_, let until)?:
+                if until > now { return true }
+                // Cooldown elapsed: reset failure counter and allow a fresh probe.
+                runtimeHealth.removeValue(forKey: configId)
+                consecutiveSecondaryFailures[configId] = 0
+                return false
+            default:
+                return false
+            }
+        }
     }
 
     public func recordFailure(
@@ -375,11 +447,13 @@ public final class SourceWarmupManager: @unchecked Sendable {
                 if case .healthy = value { return true }
                 return false
             }
+            consecutiveSecondaryFailures.removeAll()
         }
     }
 
     public func clearPenalty(for configId: String) {
         lock.withLock {
+            consecutiveSecondaryFailures[configId] = 0
             if case .healthy? = runtimeHealth[configId] { return }
             runtimeHealth.removeValue(forKey: configId)
         }
@@ -400,6 +474,8 @@ public final class SourceWarmupManager: @unchecked Sendable {
                     map[id] = .ok(detail: detail)
                 case .degraded(let reason, let until):
                     if until > now { map[id] = .unreachable(reason) }
+                case .circuitOpen(let reason, let until):
+                    if until > now { map[id] = .unreachable(reason) }
                 case .expiredOrRejected(let reason, _):
                     map[id] = .rejected(reason)
                 }
@@ -413,13 +489,13 @@ public final class SourceWarmupManager: @unchecked Sendable {
     /// - `primary`: healthy or not-yet-penalized sources in user preference order (never slowed down
     ///   by expired/timed-out sources).
     /// - `degraded`: temporarily timed-out/5xx sources kept as fallback only if `primary` misses.
-    /// - `expiredOrRejected` sources are skipped for this session unless no other source exists.
+    /// - `circuitOpen` (15m cooldown) and `expiredOrRejected` sources are skipped automatically.
     public func partitionForRacing(_ sources: [MusicSource]) -> (primary: [MusicSource], degraded: [MusicSource]) {
         let now = Date()
         return lock.withLock {
             var healthy: [MusicSource] = []
             var degraded: [MusicSource] = []
-            var expired: [MusicSource] = []
+            var skipped: [MusicSource] = []
             for source in sources {
                 switch runtimeHealth[source.configId] {
                 case .healthy?, nil:
@@ -430,13 +506,21 @@ public final class SourceWarmupManager: @unchecked Sendable {
                     } else {
                         healthy.append(source)
                     }
+                case .circuitOpen(_, let until)?:
+                    if until > now {
+                        skipped.append(source)
+                    } else {
+                        runtimeHealth.removeValue(forKey: source.configId)
+                        consecutiveSecondaryFailures[source.configId] = 0
+                        healthy.append(source)
+                    }
                 case .expiredOrRejected?:
-                    expired.append(source)
+                    skipped.append(source)
                 }
             }
             if healthy.isEmpty && degraded.isEmpty {
-                // Every single enabled source failed earlier: still allow a last-chance attempt.
-                return (expired, [])
+                // Only fall back to skipped sources if every single configured source failed.
+                return (skipped, [])
             }
             return (healthy, degraded)
         }

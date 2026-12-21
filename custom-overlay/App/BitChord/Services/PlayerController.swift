@@ -394,11 +394,20 @@ final class PlayerController {
     @discardableResult
     func play(_ songs: [Song], startAt index: Int = 0, source: QueueSource? = nil) -> QueueEditResult {
         qualityUpgrades?.refreshNetworkNow(reason: "play-list")
+        let effectiveSongs: [Song]
+        if settings.preferMusicOnly, !isInParty, !resolvedAudioCache.isEmpty {
+            effectiveSongs = songs.map { song in
+                guard song.needsOfficialAudioLookup, let cached = resolvedAudioCache[song.videoId] else { return song }
+                return cached
+            }
+        } else {
+            effectiveSongs = songs
+        }
         let result: QueueEditResult
         if let source {
-            result = queue.playFrom(songs, index: index, source: source)
+            result = queue.playFrom(effectiveSongs, index: index, source: source)
         } else {
-            result = queue.play(songs, index: index)
+            result = queue.play(effectiveSongs, index: index)
         }
         announce(result)
         return result
@@ -409,7 +418,14 @@ final class PlayerController {
     @discardableResult
     func playSong(_ song: Song, source: QueueSource) -> QueueEditResult {
         qualityUpgrades?.refreshNetworkNow(reason: "play-song")
-        let result = queue.playSong(song, source: source)
+        let effectiveSong: Song
+        if settings.preferMusicOnly, !isInParty, song.needsOfficialAudioLookup,
+           let cached = resolvedAudioCache[song.videoId] {
+            effectiveSong = cached
+        } else {
+            effectiveSong = song
+        }
+        let result = queue.playSong(effectiveSong, source: source)
         announce(result)
         return result
     }
@@ -727,29 +743,39 @@ final class PlayerController {
     /// videos' audio versions up while the current track plays, so their switch needs no search.
     @ObservationIgnored private var versionLookups: [String: Task<Song?, Never>] = [:]
     @ObservationIgnored private var versionLookupOrder: [String] = []
-    /// How many videos ahead the music-only preference converts: a quick skip through two or three
-    /// still lands on songs the engine could preload.
-    private static let musicOnlyLookahead = 3
+    /// Synchronous fast-path cache of MV `videoId` -> resolved official ATV `Song` for immediate
+    /// substitution on subsequent plays from playlists, charts, and festive shelves.
+    @ObservationIgnored private var resolvedAudioCache: [String: Song] = [:]
+    /// How many videos ahead the music-only preference converts: a quick skip through several
+    /// tracks still lands on official audio versions the engine could preload.
+    private static let musicOnlyLookahead = 5
     /// An automatic conversion this close to the start of a track starts the song from its top, so
     /// the two cuts aren't measured (seconds of fetching and decoding for nothing heard yet).
     private static let musicOnlyFromTheTopSeconds: TimeInterval = 3
 
     private func otherVersion(of song: Song) async -> Song? {
         guard let versionFinder else { return nil }
+        if song.needsOfficialAudioLookup, let cached = resolvedAudioCache[song.videoId] {
+            return cached
+        }
         if let running = versionLookups[song.videoId] { return await running.value }
         let task = Task { await versionFinder(song) }
         versionLookups[song.videoId] = task
         versionLookupOrder.append(song.videoId)
-        if versionLookupOrder.count > 32 { versionLookups[versionLookupOrder.removeFirst()] = nil }
+        if versionLookupOrder.count > 64 { versionLookups[versionLookupOrder.removeFirst()] = nil }
         let found = await task.value
         // A miss may be a network blip: asked again next time, not remembered.
-        if found == nil { versionLookups[song.videoId] = nil }
+        if let found, !found.isVideo, found.videoId != song.videoId {
+            resolvedAudioCache[song.videoId] = found
+        } else if found == nil {
+            versionLookups[song.videoId] = nil
+        }
         return found
     }
 
-    /// Music-only, ahead of time: the next queued videos are swapped for their audio versions while
-    /// this track plays, so the engine preloads the songs themselves and an advance (or a quick
-    /// skip) starts as fast as any other track — not the video, a pause, a search and a switch.
+    /// Music-only, ahead of time: the next queued videos (and playlist tracks disguised as songs
+    /// with MV titles/thumbnails) are swapped for their official ATV audio versions while this
+    /// track plays, so the engine preloads official audio & 1:1 album covers ahead of time.
     private func convertUpcomingToMusicOnly() {
         guard settings.preferMusicOnly, !isInParty else { return }
         let state = queue.state
@@ -757,7 +783,7 @@ final class PlayerController {
         let ahead = (state.currentIndex + 1)..<min(state.currentIndex + 1 + Self.musicOnlyLookahead, state.songs.count)
         for index in ahead {
             let video = state.songs[index]
-            guard video.isVideo else { continue }
+            guard video.needsOfficialAudioLookup else { continue }
             Task { [weak self] in
                 guard let self, let audio = await self.otherVersion(of: video), audio.videoId != video.videoId, !audio.isVideo else { return }
                 let now = self.queue.state
@@ -785,7 +811,7 @@ final class PlayerController {
         // A video the listener switched back to stays theirs until the song changes
         // (MainActivity's `if (keepVideoId != player.song?.videoId) keepVideoId = null`).
         if let kept = keepVideoId, kept != currentSong?.videoId { keepVideoId = nil }
-        guard settings.preferMusicOnly, let song = currentSong, song.isVideo, song.videoId != keepVideoId else { return }
+        guard settings.preferMusicOnly, let song = currentSong, song.needsOfficialAudioLookup, song.videoId != keepVideoId else { return }
         Task { await switchVersion(automatic: true) }
     }
 
@@ -885,18 +911,30 @@ final class PlayerController {
         return min(aligned, targetDurationMs - 1_000)
     }
 
-    /// Replaces the playing entry with `replacement` (same queue slot) and continues from `atMs`.
+    /// Replaces the playing entry with `replacement` (same queue slot), continues from `atMs`, and
+    /// re-arms lossless quality upgrade on the newly resolved official audio track.
     func swapCurrent(to replacement: Song, atMs positionMs: Int64) {
         guard let current = currentSong else { return }
+        OriginalVersion.shared.unpin(replacement.videoId)
+        sources.streamChoice.forget(replacement.videoId)
+        playbackGeneration &+= 1
+        let gen = playbackGeneration
+        sources.setActivePlaybackGeneration(gen)
+        qualityUpgrades?.cancelActiveUpgrade()
         let swapped = Self.inQueueSlot(of: current, replacement)
         let index = queue.state.currentIndex
         qualityUpgrades?.forget(current)
         sources.clearRendition(for: current)
+        sources.clearRendition(for: swapped)
         // Same entry id: the queue keeps it playing and reports no change, so the engine is loaded
-        // here, at the aligned position.
+        // here, at the aligned position, and lossless upgrade is explicitly armed for the new cut.
         queue.replaceItems(in: index..<(index + 1), with: [swapped])
         currentStream = nil
-        engine.load(sources.item(for: swapped), startingAt: TimeInterval(positionMs) / 1_000, playWhenReady: nil)
+        engine.load(sources.item(for: swapped, generation: gen), startingAt: TimeInterval(max(positionMs, 0)) / 1_000, playWhenReady: nil)
+        qualityUpgrades?.trackStarted(swapped, previous: current)
+        if !swapped.isVideo {
+            qualityUpgrades?.recheckNetworkAndUpgradeIfEligible(reason: "music-only-swap", isReplay: false)
+        }
     }
 
     /// Seamlessly replaces the currently playing track with a user-selected edition (Official Studio

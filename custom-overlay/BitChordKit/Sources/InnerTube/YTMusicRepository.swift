@@ -297,8 +297,8 @@ public final class YTMusicRepository: Sendable {
     /// unrelated devotional track from exactly this path). The answer is remembered either way, so
     /// the prefetcher and the eventual player switch agree on the same rendition. Search already
     /// drops video rows outside the Videos filter, so every candidate is audio-only.
-    public func resolveAudio(for song: Song, using matcher: some SongVersionMatching) async -> Song {
-        guard song.isVideo else { return song }
+    public func resolveAudio(for song: Song, using matcher: some SongVersionMatching, force: Bool = false) async -> Song {
+        guard song.isVideo || force else { return song }
         if let cached = await caches.audioVersion(song.videoId) { return cached }
         for query in matcher.searchQueries(for: song) {
             var rawCandidates = ((try? await search(query: query, filter: .songs)) ?? []).compactMap { result -> Song? in

@@ -124,6 +124,7 @@ private struct ChartsEntryButtonStyle: ButtonStyle {
 struct ChartsScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(PlayerController.self) private var player
+    @Environment(AppSettings.self) private var settings
     @State private var selectedPreviewSlot: ChartSlotID = .twWeekly
 
     private var store: ChartsStore { ChartsStore.shared }
@@ -156,22 +157,22 @@ struct ChartsScreen: View {
         .softTopScrollEdge()
         .tabScrollBottomClearance()
         .refreshable {
-            await store.loadHubIfNeeded(repository: model.repository, force: true)
+            await store.loadHubIfNeeded(repository: model.repository, preferMusicOnly: settings.preferMusicOnly, force: true)
             if let preview = activePreviewChart {
-                await store.loadTracks(for: preview, repository: model.repository, force: true)
+                await store.loadTracks(for: preview, repository: model.repository, preferMusicOnly: settings.preferMusicOnly, force: true)
             }
         }
         .navigationTitle(zh ? "熱門排行榜" : "Top Charts")
         .navigationBarTitleDisplayMode(.large)
-        .task {
-            await store.loadHubIfNeeded(repository: model.repository)
+        .task(id: settings.preferMusicOnly) {
+            await store.loadHubIfNeeded(repository: model.repository, preferMusicOnly: settings.preferMusicOnly)
             if let preview = activePreviewChart {
-                await store.loadTracks(for: preview, repository: model.repository)
+                await store.loadTracks(for: preview, repository: model.repository, preferMusicOnly: settings.preferMusicOnly)
             }
         }
         .onChange(of: selectedPreviewSlot) { _, _ in
             guard let preview = activePreviewChart else { return }
-            Task { await store.loadTracks(for: preview, repository: model.repository) }
+            Task { await store.loadTracks(for: preview, repository: model.repository, preferMusicOnly: settings.preferMusicOnly) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.charts")
@@ -498,11 +499,16 @@ struct ChartDetailScreen: View {
 
     @Environment(AppModel.self) private var model
     @Environment(PlayerController.self) private var player
+    @Environment(AppSettings.self) private var settings
 
     private var store: ChartsStore { ChartsStore.shared }
 
+    private var effectiveChart: ChartDescriptor {
+        store.charts.first(where: { $0.id == chart.id }) ?? chart
+    }
+
     private var tracks: [InnerTubeParser.RankedChartTrack] {
-        store.tracksBySlot[chart.id] ?? chart.seedTracks
+        store.tracksBySlot[chart.id] ?? effectiveChart.seedTracks
     }
 
     private var songs: [Song] {
@@ -570,12 +576,13 @@ struct ChartDetailScreen: View {
         .softTopScrollEdge()
         .tabScrollBottomClearance()
         .refreshable {
-            await store.loadTracks(for: chart, repository: model.repository, force: true)
+            await store.loadTracks(for: effectiveChart, repository: model.repository, preferMusicOnly: settings.preferMusicOnly, force: true)
         }
         .navigationTitle(chart.title)
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            await store.loadTracks(for: chart, repository: model.repository)
+        .task(id: settings.preferMusicOnly) {
+            await store.loadHubIfNeeded(repository: model.repository, preferMusicOnly: settings.preferMusicOnly)
+            await store.loadTracks(for: effectiveChart, repository: model.repository, preferMusicOnly: settings.preferMusicOnly)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.chartDetail")
