@@ -525,7 +525,7 @@ private struct CollectionsSongRowBody: View, Equatable {
             Haptics.shared.play(.tap)
             onMore()
         }
-        .modifier(SwipeToQueue(enabled: swipeToQueue, playNext: swipePlayNext, onTrigger: onSwipeQueue))
+        .modifier(SwipeToQueue(enabled: swipeToQueue, playNext: swipePlayNext, action: onSwipeQueue))
         .animation(.easeInOut(duration: 0.18), value: isCurrent)
         .modifier(SongRowAccessibility(song: song, isCurrent: isCurrent, onTap: onTap, onMore: onMore))
         .accessibilityAction(named: Text(swipePlayNext ? L10n.playNext : L10n.addToQueue), onSwipeQueue)

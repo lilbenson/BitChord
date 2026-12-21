@@ -98,7 +98,7 @@ private struct SongRowBody: View, Equatable {
             Haptics.shared.play(.tap)
             onMore()
         }
-        .modifier(SwipeToQueue(enabled: swipeToQueue, playNext: swipePlayNext, onTrigger: onSwipeQueue))
+        .modifier(SwipeToQueue(enabled: swipeToQueue, playNext: swipePlayNext, action: onSwipeQueue))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("songRow")
