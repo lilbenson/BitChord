@@ -3,12 +3,12 @@ version: 2.1
 parameters:
   manual_build:
     type: boolean
-    default: false
-    description: "Set to true when manually triggering a fallback IPA build on CircleCI. Defaults to false so normal pushes consume 0 credits."
+    default: true
+    description: "Defaults to true so pushes to custom-ui-1.3.4 automatically build and publish the IPA (include [skip ci] in the commit message to skip). Kept for compatibility with manual triggers."
   xcode_version:
     type: string
     default: "26.4.0"
-    description: "CircleCI macOS Xcode image version used for the fallback build."
+    description: "CircleCI macOS Xcode image version used for the custom IPA build."
 
 jobs:
   build-custom-ipa:
