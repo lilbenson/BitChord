@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.47",
-      "versionDate": "2026-12-21T18:15:55Z",
-      "versionDescription": "- 歌單右側滾輪改為 Spotify 兩段式互動風格並還原歌曲列正常 16pt 右邊距：移除先前為閃避滾輪而在時長與「•••」右側預留的 38pt 大邊距、還原歌名完整顯示寬度；滾輪平常為貼齊右緣 2.5pt 的 3pt 極細霧白線（最小高度 40pt、靜止 1.3 秒自動淡出、封面區隱藏），觸控熱區僅局部包覆滾輪所在區間（寬 26pt、上下各延伸 12pt），短按自動穿透放行給下方「•••」按鈕，按住或垂直拖曳立即平滑放大為 7.5pt 霧灰白圓角膠囊並觸發輕量震動，全程純 UIKit 驅動 `UIScrollView.contentOffset.y` 與 `CALayer` 零 SwiftUI 重繪\n- 歌單／專輯封面下方圓形白底主播放大按鈕（直向與橫向一致）同步顯示播放／暫停並可原地切換：正在播此歌單時顯示暫停（`pause.fill`）且點擊直接暫停；暫停於此歌單時顯示播放（`play.fill`）且點擊直接續播不重頭播放；未播此歌單時維持從第 1 首開播，且按鈕獨立隔離觀測不牽動整頁重繪\n- 徹底解決 500+ 首大歌單滑動時遇切歌、開播或音質升級瞬間卡頓：導入單曲級隔離狀態 `TrackPlaybackRegistry`＋`Equatable` 歌曲列與獨立布林 `hasCurrentSong`（切歌／音質升級最多只更新 1–2 列、絕不重繪整頁歌單並以 `ViewMemo` 快取列陣列），並將鎖屏高解析封面下載解碼（`NowPlayingArtworkLoader`，附 LRU 快取）、Widget 快照序列化／JPEG 壓縮／時間軸重載（`WidgetSnapshotObserver`）、Replay 聆聽統計寫盤（`ReplayObserver`）與列表封面預載（`prefetchingCovers`）全數移至背景執行緒，同時將 `pruneHeldStreams` 優化為 O(1) 視窗掃描",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.47-67.ipa",
-      "size": 35536602,
+      "version": "1.3.48",
+      "versionDate": "2026-12-21T18:37:07Z",
+      "versionDescription": "- 升級歌詞翻譯引擎為「本地快取 → 網易雲音樂人工翻譯（`tlyric`）優先 → 整首帶上下文機翻備援」三層背景架構：查詢網易雲前自動清理標題後綴（`(Live)`、`現場`、`Tour`、`(feat. ...)`、`Remix`、`Remastered` 等）並萃取主唱，設定 2.2 秒嚴格超時保護（未命中或超時即無感退回機翻），抓到人工譯文後支援多時間軸 LRC 解析、中位數時間偏移補償與原文文字雙重對齊並以 iOS 內建 `Hans-Hant` 轉為繁體中文；冷門或新歌退回整首換行／編號保留上下文語境的機翻備援（中文歌自動略過），所有網路、解析、對齊與簡轉繁全數於背景執行緒完成並寫入翻譯來源 debug log，保留右側 `A文` 按鈕與雙語同步跟唱排版",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.48-68.ipa",
+      "size": 35595810,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.48",
+          "buildVersion": "68",
+          "date": "2026-12-21T18:37:07Z",
+          "localizedDescription": "- 升級歌詞翻譯引擎為「本地快取 → 網易雲音樂人工翻譯（`tlyric`）優先 → 整首帶上下文機翻備援」三層背景架構：查詢網易雲前自動清理標題後綴（`(Live)`、`現場`、`Tour`、`(feat. ...)`、`Remix`、`Remastered` 等）並萃取主唱，設定 2.2 秒嚴格超時保護（未命中或超時即無感退回機翻），抓到人工譯文後支援多時間軸 LRC 解析、中位數時間偏移補償與原文文字雙重對齊並以 iOS 內建 `Hans-Hant` 轉為繁體中文；冷門或新歌退回整首換行／編號保留上下文語境的機翻備援（中文歌自動略過），所有網路、解析、對齊與簡轉繁全數於背景執行緒完成並寫入翻譯來源 debug log，保留右側 `A文` 按鈕與雙語同步跟唱排版",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.48-68.ipa",
+          "size": 35595810,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.47",
           "buildVersion": "67",
