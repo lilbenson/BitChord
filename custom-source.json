@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.49",
-      "versionDate": "2026-12-21T19:39:08Z",
-      "versionDescription": "- 專輯詳情頁底部新增「更多來自 [歌手名]」橫向其他專輯區塊並收斂多餘底部空白：背景非同步抓取並快取該歌手的其他專輯／EP（自動排除目前瀏覽的專輯、無其他專輯時自動隱藏不留空框），以與首頁「專輯和單曲」一致的方形圓角封面（148pt）、兩行專輯名與發行年份卡片呈現，點擊直接進入對應專輯詳情頁，同時收斂專輯頁底部多餘空白並保留浮動 MiniPlayer／TabBar 安全間距\n- 播放頁收放動效全面滑順化並新增「點擊進度條上方單行歌詞放大過渡」：統一封面↔歌詞切換與播放頁展開／下拉收回彈簧曲線（`spring(response: 0.42, dampingFraction: 0.88)`），修正封面模式切換歌詞模式時大封面重建閃爍、文字重疊打架、歌名跳動以及單行歌詞預覽與進度條微幅重疊問題（單一封面實體平滑縮放移位、歌名座標對齊並搭配錯開淡入淡出層級）；點擊進度條上方單行即時歌詞預覽觸發專屬放大上移過渡切入全螢幕歌詞頁，並於首幀無動畫直接定位且置中於目前演唱句，完全消除從第 1 句往下滾或先閃別處再跳的現象\n- 徹底修復歌詞翻譯有時會突然消失的 Bug：將 `LyricsTranslationController` 從會隨視圖切換重建銷毀的區域 `@State` 提升至 App 層級持久化的 `CurrentTrackLyrics` 並注入環境（覆蓋直向／橫向、封面↔歌詞切換、關閉重開播放頁與鎖屏返回），內建單曲記憶體快取；加入 `trackId` 校驗與任務取消防護，確保音質升級或同曲刷新不清空既有譯文與開關狀態；將原文與譯文比對由嚴格時間相等放寬為穩定行索引＋±150ms 時間容錯並在譯文產出時重綁精確時間戳；新增一致性自癒機制確保按鈕亮起時絕不空白掉譯文",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.49-69.ipa",
-      "size": 35672217,
+      "version": "1.3.50",
+      "versionDate": "2026-12-21T20:13:00Z",
+      "versionDescription": "- 縮減歌詞頁滑到底部的過大空白：移除原本高達視窗 68% 加上 116pt 雙重疊加的底部留白（原本約 400–540pt，導致最後兩句被推到螢幕上方 1/3），收斂為開啟底部控制列時總計 `152pt`（28pt 尾距＋124pt 捲動邊界）、隱藏控制列時 `76pt`，無論開啟或關閉繁中雙語翻譯，最後一句原文與譯文皆自然停留在畫面下半部並完整避開漸層遮罩與地球／`A文` 按鈕\n- 優化播放頁點擊小封面放大／切回歌詞時的動畫流暢度與 GPU 資源隔離：建立 `PlayerArtworkLoader.sharedImage(for:)` 讓歌詞模式左上角小封面與主播放頁大封面共用同一個已在記憶體解碼的圖片實例（杜絕過渡期間同步讀盤解碼）；將動態漸層與封面模糊背景隔離至 `PortraitBackdropView` 並套用 `.drawingGroup()`（橫向同步隔離）、將封面浮層獨立為 `PortraitArtworkOverlay` 減少整頁重算；封面↔歌詞切換期間（360ms）暫緩非焦點歌詞大量即時 `.blur()` 濾鏡與歌名跑馬燈重測，並移除 `mainBlock` 延遲淡入造成的歌名短暫消失閃爍，搭配統一柔和彈簧 `.spring(response: 0.38, dampingFraction: 0.88)`\n- 歌單／專輯與排行榜歌曲列升級為「Spotify 風格兩段式回彈」左右滑動手勢（BitChord 主題配色，完全不用綠色）：右拉（左→右）設為「下一首播放」（`text.line.first.and.arrowtriangle.forward`）、左拉（右→左）加入「待播佇列」（`text.badge.plus`）；未達 68pt 門檻前為深灰半透明玻璃底配白色圖示，跨過門檻平滑轉為 BitChord 主強調緋紅色（右拉）與深靛藍紫羅蘭色（左拉）並搭配圖示彈跳放大與 `UIImpactFeedbackGenerator(.medium)` 觸覺回饋，回拉自動取消、放手柔和彈回原位並彈出輕量提示；內建水平鎖定（`abs(dx) > abs(dy) * 1.3` 且 `>= 12pt`）與右側 28pt 滾輪防衝突邊界，拖曳狀態僅侷限於單一歌曲列不觸發整頁重繪",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.50-70.ipa",
+      "size": 35698243,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.50",
+          "buildVersion": "70",
+          "date": "2026-12-21T20:13:00Z",
+          "localizedDescription": "- 縮減歌詞頁滑到底部的過大空白：移除原本高達視窗 68% 加上 116pt 雙重疊加的底部留白（原本約 400–540pt，導致最後兩句被推到螢幕上方 1/3），收斂為開啟底部控制列時總計 `152pt`（28pt 尾距＋124pt 捲動邊界）、隱藏控制列時 `76pt`，無論開啟或關閉繁中雙語翻譯，最後一句原文與譯文皆自然停留在畫面下半部並完整避開漸層遮罩與地球／`A文` 按鈕\n- 優化播放頁點擊小封面放大／切回歌詞時的動畫流暢度與 GPU 資源隔離：建立 `PlayerArtworkLoader.sharedImage(for:)` 讓歌詞模式左上角小封面與主播放頁大封面共用同一個已在記憶體解碼的圖片實例（杜絕過渡期間同步讀盤解碼）；將動態漸層與封面模糊背景隔離至 `PortraitBackdropView` 並套用 `.drawingGroup()`（橫向同步隔離）、將封面浮層獨立為 `PortraitArtworkOverlay` 減少整頁重算；封面↔歌詞切換期間（360ms）暫緩非焦點歌詞大量即時 `.blur()` 濾鏡與歌名跑馬燈重測，並移除 `mainBlock` 延遲淡入造成的歌名短暫消失閃爍，搭配統一柔和彈簧 `.spring(response: 0.38, dampingFraction: 0.88)`\n- 歌單／專輯與排行榜歌曲列升級為「Spotify 風格兩段式回彈」左右滑動手勢（BitChord 主題配色，完全不用綠色）：右拉（左→右）設為「下一首播放」（`text.line.first.and.arrowtriangle.forward`）、左拉（右→左）加入「待播佇列」（`text.badge.plus`）；未達 68pt 門檻前為深灰半透明玻璃底配白色圖示，跨過門檻平滑轉為 BitChord 主強調緋紅色（右拉）與深靛藍紫羅蘭色（左拉）並搭配圖示彈跳放大與 `UIImpactFeedbackGenerator(.medium)` 觸覺回饋，回拉自動取消、放手柔和彈回原位並彈出輕量提示；內建水平鎖定（`abs(dx) > abs(dy) * 1.3` 且 `>= 12pt`）與右側 28pt 滾輪防衝突邊界，拖曳狀態僅侷限於單一歌曲列不觸發整頁重繪",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.50-70.ipa",
+          "size": 35698243,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.49",
           "buildVersion": "69",
