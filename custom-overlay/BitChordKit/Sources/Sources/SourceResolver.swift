@@ -388,10 +388,11 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
             let inFlightKey = "\(LosslessResolutionCache.normalizedKey(title: target.title, artist: target.artist, durationSec: target.durationSec))|\(fingerprint)"
             let answer = try await LosslessResolutionCache.shared.coalesce(key: inFlightKey) {
                 let enriched = await self.enrichedTarget(target)
-                guard let (source, stream) = try await self.sequentialLosslessAcross(
+                guard let (source, stream) = try await self.concurrentLosslessAcross(
                     askedSources, enriched, request.tier,
                     provesFirstBytes: true,
-                    firstBytesTimeout: Self.firstBytesTimeout
+                    firstBytesTimeout: Self.firstBytesTimeout,
+                    perSourceTimeout: Self.perSourceStartRaceTimeout
                 ) else {
                     if Self.shouldNegativeCacheMiss(videoId: target.videoId, askedSources: askedSources) {
                         LosslessResolutionCache.shared.storeNoMatch(
@@ -500,10 +501,11 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
             let inFlightKey = "\(LosslessResolutionCache.normalizedKey(title: target.title, artist: target.artist, durationSec: target.durationSec))|\(fingerprint)"
             let answer = try await LosslessResolutionCache.shared.coalesce(key: inFlightKey) {
                 let enriched = await self.enrichedTarget(target)
-                guard let (source, chosen) = try await self.sequentialLosslessAcross(
+                guard let (source, chosen) = try await self.concurrentLosslessAcross(
                     candidates, enriched, request.tier,
                     waitForAll: true, strictLength: true, requireSharedArtist: true, provesFirstBytes: true,
                     firstBytesTimeout: Self.upgradeFirstBytesTimeout,
+                    perSourceTimeout: Self.perSourceUpgradeRaceTimeout,
                     accept: { candidate, stream in
                         let worth = Self.worthSwapping(stream.format, playing: playing)
                         if !worth {
@@ -558,11 +560,17 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         return chosen
     }
 
-    /// Tries enabled lossless-capable sources sequentially in user list order so backup sources'
-    /// quotas are never spent unless higher-ranked sources fail, rate-limit, time out, or miss.
-    /// Falls through automatically to any remaining non-lossless ranked sources (e.g. JioSaavn)
-    /// when every lossless source fails, and returns nil to fall back smoothly to YouTube AAC.
-    private func sequentialLosslessAcross(
+    /// Races all enabled healthy lossless-capable sources concurrently via `TaskGroup` (respecting
+    /// user preference order via a short preference grace window) so a stalled or expired #1 addon
+    /// never blocks healthy backup sources from upgrading the track.
+    ///
+    /// - If the app just updated and sources are still cold-warming, joins the single-flight pre-warm
+    ///   waiter until the first enabled source is ready instead of failing fast.
+    /// - Skips `SESSION EXPIRED` / auth-rejected sources for this launch session and demotes timed-out
+    ///   sources behind healthy ones.
+    /// - Falls through to degraded lossless sources and then any remaining non-lossless ranked sources
+    ///   (e.g. JioSaavn) only if every healthy lossless source misses.
+    private func concurrentLosslessAcross(
         _ sources: [MusicSource],
         _ target: TrackMatcher.Target,
         _ tier: StreamRequest.Tier,
@@ -571,6 +579,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         requireSharedArtist: Bool = false,
         provesFirstBytes: Bool = false,
         firstBytesTimeout: TimeInterval = SourceResolver.firstBytesTimeout,
+        perSourceTimeout: TimeInterval = SourceResolver.perSourceUpgradeRaceTimeout,
         accept: @escaping @Sendable (MusicSource, ResolvedStream) -> Bool = { _, _ in true }
     ) async throws -> (MusicSource, ResolvedStream)? {
         guard !sources.isEmpty else { return nil }
@@ -578,35 +587,47 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         let losslessOrdered = sources.filter { $0.kind.canServeLossless }
         let otherSources = sources.filter { !$0.kind.canServeLossless }
 
-        for source in losslessOrdered {
+        if !losslessOrdered.isEmpty {
+            let enabledIds = losslessOrdered.map(\.configId)
+            _ = await SourceWarmupManager.shared.awaitFirstReadyIfCold(enabledConfigIds: enabledIds, timeout: 4.0)
             try Task.checkCancellation()
-            let asked = ContinuousClock.now
-            do {
-                guard let found = try await matchAndStream(
-                    source, target, tier,
-                    waitForAll: waitForAll, strictLength: strictLength,
-                    requireSharedArtist: requireSharedArtist, atmosWanted: atmos
-                ) else {
-                    SourcesLog.d("fallback cascade: \(source.displayName) missed '\(target.title)' in \(TrackLog.ms(since: asked))ms; trying next source")
-                    continue
+
+            let partitioned = SourceWarmupManager.shared.partitionForRacing(losslessOrdered)
+            if !partitioned.primary.isEmpty {
+                if let winner = try await raceLosslessGroup(
+                    partitioned.primary,
+                    target: target,
+                    tier: tier,
+                    waitForAll: waitForAll,
+                    strictLength: strictLength,
+                    requireSharedArtist: requireSharedArtist,
+                    provesFirstBytes: provesFirstBytes,
+                    firstBytesTimeout: firstBytesTimeout,
+                    perSourceTimeout: perSourceTimeout,
+                    atmos: atmos,
+                    accept: accept
+                ) {
+                    return winner
                 }
-                guard accept(source, found) else { continue }
-                if provesFirstBytes {
-                    let verdict = await firstBytesVerdict(found, timeout: firstBytesTimeout)
-                    if let verdict {
-                        LosslessUpgradeDiagnostics.shared.record(videoId: target.videoId, plugin: source.displayName, verdict)
-                        SourcesLog.w("fallback cascade: \(source.displayName) stream failed reachability (\(verdict)) for '\(target.title)'; trying next source")
-                        continue
-                    }
+            }
+
+            if !partitioned.degraded.isEmpty {
+                SourcesLog.d("lossless race '\(target.title)': primary sources missed; trying \(partitioned.degraded.count) degraded fallback source(s)")
+                if let winner = try await raceLosslessGroup(
+                    partitioned.degraded,
+                    target: target,
+                    tier: tier,
+                    waitForAll: waitForAll,
+                    strictLength: strictLength,
+                    requireSharedArtist: requireSharedArtist,
+                    provesFirstBytes: provesFirstBytes,
+                    firstBytesTimeout: firstBytesTimeout,
+                    perSourceTimeout: min(perSourceTimeout, 7.0),
+                    atmos: atmos,
+                    accept: accept
+                ) {
+                    return winner
                 }
-                LosslessUpgradeDiagnostics.shared.recordSuccess(videoId: target.videoId, plugin: source.displayName)
-                SourcesLog.d("fallback cascade: \(source.displayName) served '\(target.title)' (\(found.format.summary)) in \(TrackLog.ms(since: asked))ms")
-                return (source, found)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                SourcesLog.w("fallback cascade: \(source.displayName) failed for '\(target.title)': \(error.localizedDescription); trying next source")
-                continue
             }
         }
 
@@ -619,6 +640,216 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
             )
         }
         return nil
+    }
+
+    private func raceLosslessGroup(
+        _ sources: [MusicSource],
+        target: TrackMatcher.Target,
+        tier: StreamRequest.Tier,
+        waitForAll: Bool,
+        strictLength: Bool,
+        requireSharedArtist: Bool,
+        provesFirstBytes: Bool,
+        firstBytesTimeout: TimeInterval,
+        perSourceTimeout: TimeInterval,
+        atmos: Bool,
+        accept: @escaping @Sendable (MusicSource, ResolvedStream) -> Bool
+    ) async throws -> (MusicSource, ResolvedStream)? {
+        guard !sources.isEmpty else { return nil }
+        enum RaceEvent: Sendable {
+            case finished(rank: Int, stream: ResolvedStream?, elapsedMs: Int)
+            case graceElapsed
+        }
+        let raceStarted = ContinuousClock.now
+        let probeCap = min(firstBytesTimeout, 8.0)
+
+        return try await withThrowingTaskGroup(of: RaceEvent.self) { group in
+            for (rank, source) in sources.enumerated() {
+                group.addTask(priority: .userInitiated) {
+                    let asked = ContinuousClock.now
+                    do {
+                        let fetched: ResolvedStream?? = try await self.withTimeout(perSourceTimeout) {
+                            try await self.matchAndStream(
+                                source, target, tier,
+                                waitForAll: waitForAll,
+                                strictLength: strictLength,
+                                requireSharedArtist: requireSharedArtist,
+                                atmosWanted: atmos
+                            )
+                        }
+                        let elapsedMs = Int(TrackLog.ms(since: asked))
+                        guard let unwrapped = fetched else {
+                            let msg = "timed out after \(Int(perSourceTimeout))s"
+                            SourceWarmupManager.shared.recordFailure(
+                                configId: source.configId,
+                                displayName: source.displayName,
+                                reason: msg,
+                                isSessionExpiredOrAuth: false
+                            )
+                            LosslessUpgradeDiagnostics.shared.record(videoId: target.videoId, plugin: source.displayName, .timeout)
+                            SourcesLog.w("lossless race '\(target.title)': \(source.displayName) \(msg)")
+                            return .finished(rank: rank, stream: nil, elapsedMs: elapsedMs)
+                        }
+                        guard let found = unwrapped else {
+                            // Check if diagnostics captured a session expiry / HTTP auth / 5xx error.
+                            if let lastReason = LosslessUpgradeDiagnostics.shared.attempt(for: target.videoId)?
+                                .outcomes.last(where: { $0.plugin == source.displayName })?.reason {
+                                Self.recordDiagnosticHealth(source: source, reason: lastReason)
+                            }
+                            SourcesLog.d("lossless race '\(target.title)': \(source.displayName) missed in \(elapsedMs)ms")
+                            return .finished(rank: rank, stream: nil, elapsedMs: elapsedMs)
+                        }
+                        guard accept(source, found) else {
+                            return .finished(rank: rank, stream: nil, elapsedMs: elapsedMs)
+                        }
+                        if provesFirstBytes {
+                            let verdict = await self.firstBytesVerdict(found, timeout: probeCap)
+                            try Task.checkCancellation()
+                            if let verdict {
+                                LosslessUpgradeDiagnostics.shared.record(videoId: target.videoId, plugin: source.displayName, verdict)
+                                Self.recordDiagnosticHealth(source: source, reason: verdict)
+                                SourcesLog.w("lossless race '\(target.title)': \(source.displayName) failed reachability (\(verdict)) in \(TrackLog.ms(since: asked))ms")
+                                return .finished(rank: rank, stream: nil, elapsedMs: Int(TrackLog.ms(since: asked)))
+                            }
+                        }
+                        let totalSourceMs = Int(TrackLog.ms(since: asked))
+                        SourceWarmupManager.shared.recordSuccess(
+                            configId: source.configId,
+                            displayName: source.displayName,
+                            baseUrl: source.config?.baseUrl ?? "",
+                            detail: nil,
+                            latencyMs: totalSourceMs,
+                            supportsLossless: found.format.isLossless == true || found.format.isDolbyAtmos,
+                            supportsHiRes: found.format.isHiRes
+                        )
+                        LosslessUpgradeDiagnostics.shared.recordSuccess(videoId: target.videoId, plugin: source.displayName)
+                        SourcesLog.i("lossless race '\(target.title)': \(source.displayName) (#\(rank + 1)) ready with \(found.format.summary) in \(totalSourceMs)ms")
+                        return .finished(rank: rank, stream: found, elapsedMs: totalSourceMs)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        let elapsedMs = Int(TrackLog.ms(since: asked))
+                        let desc = error.localizedDescription
+                        let isAuthOrExpired = SourceWarmupManager.isSessionExpiredMessage(desc)
+                            || { if case AddonError.rejected = error { return true }; return false }()
+                        SourceWarmupManager.shared.recordFailure(
+                            configId: source.configId,
+                            displayName: source.displayName,
+                            reason: desc,
+                            isSessionExpiredOrAuth: isAuthOrExpired
+                        )
+                        SourcesLog.w("lossless race '\(target.title)': \(source.displayName) failed in \(elapsedMs)ms — \(desc)")
+                        return .finished(rank: rank, stream: nil, elapsedMs: elapsedMs)
+                    }
+                }
+            }
+            defer { group.cancelAll() }
+
+            var pendingRanks = Set(0..<sources.count)
+            var best: (rank: Int, stream: ResolvedStream)?
+            var graceScheduled = false
+
+            while let event = try await group.next() {
+                switch event {
+                case .graceElapsed:
+                    if let winner = best {
+                        let chosen = sources[winner.rank]
+                        SourcesLog.i("lossless race '\(target.title)': adopting \(chosen.displayName) (\(winner.stream.format.summary)) after preference grace in \(TrackLog.ms(since: raceStarted))ms")
+                        return (chosen, winner.stream)
+                    }
+                case .finished(let rank, let stream, _):
+                    pendingRanks.remove(rank)
+                    if let stream {
+                        let isBetterThanCurrent: Bool
+                        if let current = best {
+                            if Self.isBetter(stream.format, than: current.stream.format) {
+                                isBetterThanCurrent = true
+                            } else if !Self.isBetter(current.stream.format, than: stream.format) && rank < current.rank {
+                                isBetterThanCurrent = true
+                            } else {
+                                isBetterThanCurrent = false
+                            }
+                        } else {
+                            isBetterThanCurrent = true
+                        }
+                        if isBetterThanCurrent {
+                            best = (rank, stream)
+                        }
+                    }
+
+                    if let winner = best {
+                        let higherStillRunning = pendingRanks.contains { $0 < winner.rank }
+                        // Top-ranked source won, OR no higher-ranked healthy source is still running:
+                        // return immediately and cancel remaining slower tasks.
+                        if !higherStillRunning {
+                            let chosen = sources[winner.rank]
+                            SourcesLog.i("lossless race '\(target.title)': WINNER \(chosen.displayName) (\(winner.stream.format.summary)) in \(TrackLog.ms(since: raceStarted))ms")
+                            return (chosen, winner.stream)
+                        }
+                        // A lower-ranked source answered first: give higher-ranked source(s) a brief
+                        // 1.2 s preference grace window before upgrading with the fast responder.
+                        if !graceScheduled {
+                            graceScheduled = true
+                            let grace = Self.preferenceGraceWindow
+                            group.addTask {
+                                try? await Task.sleep(nanoseconds: UInt64(grace * 1_000_000_000))
+                                return .graceElapsed
+                            }
+                        }
+                    }
+
+                    if pendingRanks.isEmpty {
+                        return best.map { (sources[$0.rank], $0.stream) }
+                    }
+                }
+            }
+            return best.map { (sources[$0.rank], $0.stream) }
+        }
+    }
+
+    private static func recordDiagnosticHealth(source: MusicSource, reason: LosslessUpgradeDiagnostics.Reason) {
+        switch reason {
+        case .timeout:
+            SourceWarmupManager.shared.recordFailure(
+                configId: source.configId,
+                displayName: source.displayName,
+                reason: "Request timed out",
+                isSessionExpiredOrAuth: false
+            )
+        case .http(429):
+            SourceWarmupManager.shared.recordFailure(
+                configId: source.configId,
+                displayName: source.displayName,
+                reason: "HTTP 429 rate limited",
+                isSessionExpiredOrAuth: false
+            )
+        case .http(let code) where code == 401 || code == 403:
+            SourceWarmupManager.shared.recordFailure(
+                configId: source.configId,
+                displayName: source.displayName,
+                reason: "HTTP \(code)",
+                isSessionExpiredOrAuth: true
+            )
+        case .http(let code) where code >= 500:
+            SourceWarmupManager.shared.recordFailure(
+                configId: source.configId,
+                displayName: source.displayName,
+                reason: "HTTP \(code)",
+                isSessionExpiredOrAuth: false
+            )
+        case .error(let detail):
+            let expired = SourceWarmupManager.isSessionExpiredMessage(detail)
+            if expired || detail.lowercased().contains("timed out") || detail.lowercased().contains("cannot connect") {
+                SourceWarmupManager.shared.recordFailure(
+                    configId: source.configId,
+                    displayName: source.displayName,
+                    reason: detail,
+                    isSessionExpiredOrAuth: expired
+                )
+            }
+        default:
+            break
+        }
     }
 
     /// True only when every lossless-capable source we asked answered cleanly with `.noMatch`
@@ -1256,12 +1487,22 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         }
 
         if let found = try await runQueries(for: target) { return found }
+        // Smart normalized-title retry: strip `(合作演出：...)`, `(feat. ...)`, `[From ...]`,
+        // `(Remastered ...)` suffixes and query clean "title + primary artist" when the source
+        // responded cleanly with no match.
+        if probe.failure == nil, let cleaned = TrackMatcher.cleanedRetryTarget(target) {
+            SourcesLog.d("\(source.displayName): retrying '\(target.title)' with cleaned query '\(cleaned.title)' + '\(cleaned.artist)'")
+            if let found = try await runQueries(for: cleaned) { return found }
+        }
         // If first pass missed and canonical metadata was not yet fetched (e.g. ASCII title with
         // differently formatted artist), try a one-time canonical `hl=en` fallback.
-        if target.alternateArtist == nil, target.videoId != nil, environment.canonicalMetadata != nil {
+        if probe.failure == nil, target.alternateArtist == nil, target.videoId != nil, environment.canonicalMetadata != nil {
             let fallbackTarget = await enrichedTarget(target, force: true)
             if fallbackTarget.alternateArtist != nil || fallbackTarget.alternateTitle != nil {
-                return try await runQueries(for: fallbackTarget)
+                if let found = try await runQueries(for: fallbackTarget) { return found }
+                if let cleanedFallback = TrackMatcher.cleanedRetryTarget(fallbackTarget) {
+                    if let found = try await runQueries(for: cleanedFallback) { return found }
+                }
             }
         }
         return nil
@@ -1533,6 +1774,13 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     static let downloadLookupTimeout: TimeInterval = 60
     /// Short cap on the lightweight `hl=en` canonical metadata lookup so it never stalls playback.
     static let canonicalMetadataTimeout: TimeInterval = 2.5
+    /// Per-source timeout during concurrent lossless racing on initial playback start.
+    static let perSourceStartRaceTimeout: TimeInterval = 8.0
+    /// Per-source timeout during concurrent lossless upgrade racing so a stalled addon never hangs.
+    static let perSourceUpgradeRaceTimeout: TimeInterval = 10.0
+    /// Brief preference grace window when a lower-ranked lossless source finishes before a higher-
+    /// ranked healthy source, balancing user source order with fast lossless upgrades.
+    static let preferenceGraceWindow: TimeInterval = 1.2
     /// Per-source timeout for the interactive manual lossless version picker search (fast cap so
     /// one slow or offline addon never stalls the sheet).
     static let candidateSearchTimeout: TimeInterval = 4.5

@@ -176,6 +176,117 @@ public enum TrackMatcher {
         (artistSeparators.split(artist.lowercased()).first ?? "").trimmingCharacters(in: .whitespaces)
     }
 
+    /// Produces a cleaned secondary retry target by stripping collaboration, soundtrack, remaster,
+    /// and edition suffixes (e.g. `(合作演出：...)`, `(feat. ...)`, `[From ...]`, `(Remastered ...)`)
+    /// and narrowing multi-artist strings to the primary artist. Returns `nil` when no meaningful
+    /// simplification was possible so callers avoid redundant searches.
+    public static func cleanedRetryTarget(_ target: Target) -> Target? {
+        let cleanedTitle = stripRetryNoise(from: target.title)
+        let cleanedArtist = primaryArtistPreservingCase(target.artist)
+        let titleChanged = !cleanedTitle.isEmpty
+            && cleanedTitle.caseInsensitiveCompare(target.title.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame
+        let artistChanged = !cleanedArtist.isEmpty
+            && cleanedArtist.caseInsensitiveCompare(target.artist.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame
+        guard titleChanged || artistChanged else { return nil }
+        var copy = target
+        if !cleanedTitle.isEmpty { copy.title = cleanedTitle }
+        if !cleanedArtist.isEmpty { copy.artist = cleanedArtist }
+        if let alt = target.alternateTitle {
+            let cleanedAlt = stripRetryNoise(from: alt)
+            if !cleanedAlt.isEmpty { copy.alternateTitle = cleanedAlt }
+        }
+        if let altArtist = target.alternateArtist {
+            let cleanedAltArtist = primaryArtistPreservingCase(altArtist)
+            if !cleanedAltArtist.isEmpty { copy.alternateArtist = cleanedAltArtist }
+        }
+        return copy
+    }
+
+    private static let retryNoiseMarkers: [String] = [
+        "合作演出", "合唱", "feat.", "feat ", "ft.", "ft ", "featuring", "with ",
+        "from ", "電影", "电影", "主題曲", "主题曲", "插曲", "片尾曲", "片頭曲",
+        "remaster", "deluxe", "explicit", "clean", "official", "audio", "video",
+        "mv", "lyric", "version", "ver.", "bonus", "edition", "anniversary",
+        "single", "album", "ost", "soundtrack", "original motion picture"
+    ]
+
+    /// Strips bracketed noise clauses `(...)` / `（...）` / `[...]` / `【...】` and trailing
+    /// unbracketed `feat.` / `- Remastered` tails using pure character scanning (zero regex).
+    private static func stripRetryNoise(from raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+
+        let openToClose: [Character: Character] = ["(": ")", "（": "）", "[": "]", "【": "】"]
+        var result = ""
+        var i = trimmed.startIndex
+        while i < trimmed.endIndex {
+            let ch = trimmed[i]
+            if let closer = openToClose[ch] {
+                var depth = 1
+                var j = trimmed.index(after: i)
+                var matchedEnd: String.Index?
+                while j < trimmed.endIndex {
+                    let cur = trimmed[j]
+                    if cur == ch {
+                        depth += 1
+                    } else if cur == closer {
+                        depth -= 1
+                        if depth == 0 {
+                            matchedEnd = j
+                            break
+                        }
+                    }
+                    j = trimmed.index(after: j)
+                }
+                if let endIdx = matchedEnd {
+                    let innerStart = trimmed.index(after: i)
+                    let inner = String(trimmed[innerStart..<endIdx]).lowercased()
+                    let isNoise = retryNoiseMarkers.contains { inner.contains($0) }
+                    if !isNoise {
+                        result.append(contentsOf: trimmed[i...endIdx])
+                    }
+                    i = trimmed.index(after: endIdx)
+                    continue
+                }
+            }
+            result.append(ch)
+            i = trimmed.index(after: i)
+        }
+
+        // Strip unbracketed trailing collaboration / remaster tails.
+        let cutMarkers = [
+            " feat.", " feat ", " ft.", " ft ", " featuring ", " 合作演出",
+            " - remaster", " - 20", " - 19", " - single", " - explicit", " - clean",
+            " — remaster", " – remaster"
+        ]
+        let lowerResult = result.lowercased()
+        var cutIndex = result.endIndex
+        for marker in cutMarkers {
+            if let range = lowerResult.range(of: marker), range.lowerBound < cutIndex {
+                cutIndex = range.lowerBound
+            }
+        }
+        let head = String(result[..<cutIndex])
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-–—·|/")))
+        let collapsed = head.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return collapsed.isEmpty ? trimmed : collapsed
+    }
+
+    private static func primaryArtistPreservingCase(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let delimiters = [" feat.", " feat ", " ft.", " ft ", " featuring ", " & ", "、", "，", ", ", " x ", " × ", " / ", "合作演出"]
+        let lower = trimmed.lowercased()
+        var earliest = trimmed.endIndex
+        for delim in delimiters {
+            if let range = lower.range(of: delim), range.lowerBound < earliest {
+                earliest = range.lowerBound
+            }
+        }
+        let first = String(trimmed[..<earliest]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return first.isEmpty ? trimmed : first
+    }
+
     /// Whether both credits name at least one of the same artists.
     public static func sharesArtist(_ wanted: String, _ got: String) -> Bool {
         let want = artistNames(wanted)

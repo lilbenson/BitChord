@@ -1,6 +1,9 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+- 修復無損音質升級比早期版本變慢與無果的退化：將 `QualityUpgradeController` 所有升級／預熱／驗證任務提升為 `.userInitiated` 優先級、將自動升級啟動冷卻由 `2.5s` 收斂為 `0.8s` 並修復初期短暫緩衝誤判 `.unavailable` 的缺陷，同時將交接 `swapTimeout` 恢復至 `18s`、將外掛單次逾時由 `20s` 收斂為 `10s`，避免單一失效外掛卡死整個升級流程
+- 新增「非阻塞音訊來源背景預熱＋樂觀快取＋秒播無縫接力」機制（`SourceWarmupManager`）：冷啟動、背景久置逾 10 分鐘喚醒或偵測到版本／Build 更新（自動清理失效 session 與負向快取、保留歌單／設定／歌詞快取）時，於背景僅針對「已啟用」來源並行預熱（單源 `6.5s` 上限，已停用來源僅於打開「設定 → 來源」頁時並行檢查）；持久化樂觀能力快取讓冷啟動點歌立即發起無損升級，若於剛更新完的空窗期秒播則透過 Single-Flight 等待並在第一個已啟用來源就緒瞬間自動接力觸發當前曲目無損升級
+- 升級無損查詢為 `TaskGroup` 並行競速、歌名智慧正規化二次重試與健康降權：以 `concurrentLosslessAcross`＋`raceLosslessGroup` 取代慢速循序查詢，遵守使用者來源排序（高優先來源享 `1.2s` 寬限，其餘誰先回傳有效無損即刻升級並取消慢速請求）；原標題未命中時自動濾除 `(合作演出：...)`、`(feat. ...)`、`[From ...]`、`(Remastered ...)` 等後綴以乾淨「歌名＋主唱」二次重試；對超時／429／5xx 來源暫時降權 120 秒、對 `SESSION EXPIRED`／HTTP 401/403 來源於本次啟動週期自動略過，並完整輸出預熱與各來源耗時 ms debug log
 
 ## [1.3.51] - 2026-12-21
 - 緊急修復歌單／專輯列表無法上下捲動的 Bug：移除歌曲列上會搶佔 `UIScrollView` 垂直觸控的 SwiftUI `DragGesture(minimumDistance: 10)`，改以純 UIKit 單一共享 `UIPanGestureRecognizer`＋`UIGestureRecognizerDelegate`（`RowSwipeCoordinator`）實作水平側滑偵測，於 `gestureRecognizerShouldBegin(_:)` 嚴格比對水平／垂直速度與位移（`abs(vx) > abs(vy) * 1.25`），垂直滑動立即回傳 `false` 讓底層 `UIScrollView` 零阻礙原生捲動；同時避開右側 28pt 滾輪熱區與左側 24pt 返回手勢、不阻擋點擊播放與「•••」選單，並為右側滾輪補上 `hitTest` 強制回傳 `nil` 雙重防護

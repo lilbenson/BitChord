@@ -171,6 +171,7 @@ extension SourceKind {
 enum SourcesLog {
     static let category = "Sources"
     static func d(_ message: String) { TrackLog.d(category, message) }
+    static func i(_ message: String) { TrackLog.i(category, message) }
     static func w(_ message: String, error: Error? = nil) { TrackLog.w(category, message, error: error) }
     static func e(_ message: String, error: Error? = nil) { TrackLog.e(category, message, error: error) }
 }

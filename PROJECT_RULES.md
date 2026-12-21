@@ -40,7 +40,11 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.51+ (即將打包)**
+- **v1.3.52+ (即將打包)**
+  - **修復無損升級變慢／無果退化**：`QualityUpgradeController` 升級與預熱任務改為 `.userInitiated`、冷卻由 `2.5s` 收斂為 `0.8s`、修復短暫緩衝誤判 `.unavailable`、`swapTimeout` 恢復至 `18s`、`AddonClient.callTimeout` 收斂為 `10s`。
+  - **非阻塞來源啟動預熱＋樂觀快取＋Single-Flight 秒播無縫接力（`SourceWarmupManager`）**：冷啟動／長背景喚醒／偵測版本更新後（清舊 session 與負向快取、保留歌單／設定／歌詞）僅針對「已啟用」來源背景並行預熱；持久化樂觀快取零等待開播，冷窗期秒播後於第一個來源喚醒瞬間自動接力升級；「設定 → 來源」頁即時顯示快取狀態並改為並行檢查所有來源。
+  - **無損並行競速＋歌名正規化二次重試＋健康降權**：`SourceResolver` 改為 `TaskGroup` 並行競速（尊重排序 `1.2s` 寬限，勝出即取消慢速請求）、`TrackMatcher.cleanedRetryTarget` 自動去後綴重試、超時／429 暫降權 120s、`SESSION EXPIRED`／401/403 本次啟動自動略過並詳記耗時 log。
+- **v1.3.51 (Build 71, `f402a9d` → `512ccde`)**
   - **緊急修復歌單／專輯無法上下捲動 Bug**：以純 UIKit `UIPanGestureRecognizer`＋`UIGestureRecognizerDelegate`（每 `UIScrollView` 單一共享 `RowSwipeCoordinator`，`gestureRecognizerShouldBegin` 嚴格檢查 `abs(vx) > abs(vy) * 1.25` 與右側 28pt 滾輪／左側 24pt 返回避讓）完全取代原本劫持垂直滑動的 SwiftUI `DragGesture`，並於右側滾輪補上 `hitTest` 回傳 `nil` 雙重保護。
   - **統一歌曲列側滑圖示為「•••」選單同款 SF Symbols**：右拉「下一首播放」統一使用 `text.insert`（`AppSymbol.playNext`）、左拉「加入播放佇列」統一使用 `text.append`（`AppSymbol.addToQueue`），20pt semibold 視覺置中，保留 BitChord 緋紅／深靛紫雙段變色回彈與 Medium 震動。
 - **v1.3.50 (Build 70, `38aab1c` → `392394d`)**

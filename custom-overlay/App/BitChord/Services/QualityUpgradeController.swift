@@ -242,10 +242,12 @@ final class QualityUpgradeController {
     /// How long the swapped-in copy has to report a length that agrees (Android `UPGRADE_PROVE_MS`).
     static let watchTimeout: Duration = .seconds(10)
     /// Minimum continuous playback duration before automatically launching lossless plugin lookups
-    /// and background pre-buffering, preventing wasted quota or heavy FLAC decode during rapid skips.
-    static let losslessUpgradeCooldown: TimeInterval = 2.5
-    /// How long the engine's crossover may take to land: its own 8 s deadline plus pre-buffer wait.
-    static let swapTimeout: Duration = .seconds(12)
+    /// and background pre-buffering: short enough (0.8 s) to upgrade quickly while still filtering
+    /// rapid track skips via `playbackGeneration`.
+    static let losslessUpgradeCooldown: TimeInterval = 0.8
+    /// How long the engine's crossover may take to land: generous enough (18 s) for cold Hi-Res
+    /// FLAC pre-buffering and handoff without cutting off valid upgrades.
+    static let swapTimeout: Duration = .seconds(18)
     /// The longest a swap waits on a crossfade in flight (Android `UPGRADE_CROSSFADE_WAIT_TIMEOUT_MS`):
     /// well past any transition the engine plans, so it only ever binds on something stuck.
     static let crossfadeWait: Duration = .seconds(20)
@@ -866,6 +868,43 @@ final class QualityUpgradeController {
         lookForBetterCopy()
     }
 
+    /// Called on `MainActor` the moment the first enabled server-backed source wakes up during
+    /// cold-start or post-update background pre-warming. If a track is already playing in AAC
+    /// (having started during the 1–2 s cold window), immediately hands off and triggers its
+    /// lossless upgrade without requiring the user to skip or reopen Settings.
+    func onSourceWarmedUp(sourceName: String) {
+        guard AudioRouteLosslessGate.allowsLosslessForCurrentRoute else { return }
+        guard let player,
+              let song = player.currentSong,
+              !song.isVideo,
+              song.localUri == nil,
+              PlaybackSourceFactory.localFileURL(of: song) == nil,
+              player.sources.savedFile(song) == nil,
+              player.sources.networkSource(song) == nil,
+              SourceRegistry.parseTrackKey(song.videoId) == nil,
+              !isPinned(song.videoId),
+              !PlayerQuality.isCurrentlyLossless(player: player) else { return }
+        let wantsLossless = (ceiling?.effectiveQuality == .lossless) || (singleTrackLosslessOverrideID == song.videoId)
+        guard wantsLossless else { return }
+        // Don't interrupt an upgrade already actively searching/proving/swapping this track.
+        if jobVideoId == song.videoId, job != nil { return }
+        guard roomToSwap(length: player.engine.duration) else { return }
+
+        TrackLog.i("PlaybackPolicy", "source '\(sourceName)' warmed up; handing off '\(song.title)' to lossless upgrade", about: song.videoId)
+        if status?.videoId == song.videoId, status?.phase == .unavailable {
+            status = nil
+        }
+        upgrade.onPlaybackStarted(song.videoId, rendition: nil)
+        let playingFormat = player.currentStream?.format
+        let servedBy = player.currentStream?.sourceConfigId
+        let target = QualityUpgrade.Target(song: song)
+        let adoptCached = player.currentStream == nil && player.sources.playingFromCache(for: song.videoId)
+        if !adoptCached {
+            guard upgrade.settledForLess(song.videoId, target: target, playing: playingFormat, servedBy: servedBy) else { return }
+        }
+        start(for: song, playing: playingFormat, generation: generation(for: song), adoptCached: adoptCached, afresh: true)
+    }
+
     /// Drops stale upgrade searches when enabled sources change, and cancels any running search if
     /// no higher-ranked sources remain active.
     func sourcesChanged(canSubstitute: Bool) {
@@ -904,7 +943,9 @@ final class QualityUpgradeController {
         if bypassCooldown {
             status = QualityUpgradeStatus(videoId: song.videoId, phase: .searching)
         }
-        job = Task { @MainActor [weak self] in
+        // Always run lossless upgrade orchestration at `.userInitiated` priority so iOS never
+        // starves source queries behind low-priority background work.
+        job = Task(priority: .userInitiated) { @MainActor [weak self] in
             guard let self else { return }
             defer {
                 if self.jobVideoId == song.videoId {
@@ -914,19 +955,20 @@ final class QualityUpgradeController {
                 self.settle(song)
             }
             if !bypassCooldown {
-                // Require 2.5 s of continuous playback on the same generation before hitting external
-                // lossless plugins or starting high-bitrate background decoding.
-                var continuousPlayingSeconds: TimeInterval = 0
+                // Brief 0.8 s stabilization window on the same playback generation so rapid track
+                // skips never burn quota, without stalling lossless upgrades or aborting on brief
+                // initial buffering hiccups.
+                var elapsedPlayingSeconds: TimeInterval = 0
                 let tick: TimeInterval = 0.1
-                while continuousPlayingSeconds < Self.losslessUpgradeCooldown {
+                while elapsedPlayingSeconds < Self.losslessUpgradeCooldown {
                     guard !Task.isCancelled,
                           let player = self.player,
                           player.playbackGeneration == expectedPlaybackGen,
                           player.currentSong?.videoId == song.videoId else {
                         return
                     }
-                    if player.isPlaying && !player.isBuffering {
-                        continuousPlayingSeconds += tick
+                    if player.playWhenReady && !player.isBuffering {
+                        elapsedPlayingSeconds += tick
                     }
                     do {
                         try await Task.sleep(for: .milliseconds(100))
@@ -938,7 +980,7 @@ final class QualityUpgradeController {
                       let player = self.player,
                       player.playbackGeneration == expectedPlaybackGen,
                       player.currentSong?.videoId == song.videoId,
-                      player.isPlaying else {
+                      player.playWhenReady else {
                     return
                 }
                 if !adoptCached {
@@ -1092,7 +1134,7 @@ final class QualityUpgradeController {
         let engine = player.engine
         let warming = ContinuousClock.now
         let warmed = await withDeadline(Self.proveTimeout) { @Sendable () async -> WarmedHead? in
-            let work = Task.detached(priority: .utility) { () async -> WarmedHead in
+            let work = Task.detached(priority: .userInitiated) { () async -> WarmedHead in
                 let layout = await sources.warmUpgradeHead(for: song, stream: found, tag: tag)
                 QualityUpgradeController.log("upgrade warm: header " + (layout.map { "of \($0.headerRange.upperBound) bytes" } ?? "unread (fixed opening)")
                     + " in \(TrackLog.ms(since: warming))ms", song)
@@ -1152,7 +1194,7 @@ final class QualityUpgradeController {
             let cache = player.sources.cache
             let key = AudioCacheKey(trackID: song.videoId, rendition: tag)
             let ready = await withDeadline(Self.proveTimeout) { @Sendable () async -> Bool? in
-                let work = Task.detached(priority: .utility) { () async -> Bool in
+                let work = Task.detached(priority: .userInitiated) { () async -> Bool in
                     let position = await engine.position
                     guard let window = await sources.warmUpgradeSwapPoint(for: song, stream: found, tag: tag, layout: layout,
                                                                           position: position, duration: reference),
@@ -1433,7 +1475,7 @@ final class QualityUpgradeController {
         let factory = player.sources.forcedAssetFactory(for: song, stream: stream, tag: tag, silent: true)
         let promised = stream.format
         let videoId = song.videoId
-        let opening = Task.detached { () -> TimeInterval? in
+        let opening = Task.detached(priority: .userInitiated) { () -> TimeInterval? in
             guard let asset = try? await factory() else { return nil }
             guard let duration = try? await asset.load(.duration), duration.isNumeric else { return nil }
             // What the decoder is handed, against what the source promised (Android's audition

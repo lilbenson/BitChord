@@ -25,6 +25,9 @@ final class SourcesModel {
 
     init(registry: SourceRegistry) {
         self.registry = registry
+        // Seed immediately from optimistic / background pre-warmed health so enabled sources show
+        // live connected status right away instead of flashing "Checking..." on every visit.
+        self.health = SourceWarmupManager.shared.cachedHealthSnapshot()
     }
 
     /// Addons first, in the user's drag order: they are the only rows whose order is theirs.
@@ -35,14 +38,47 @@ final class SourcesModel {
         registry.configs.filter { !$0.kind.isUserAdded }.sorted { $0.kind.rank < $1.kind.rank }
     }
 
-    /// Probes every server-backed source so an addon gets a reachability line (the only feedback
-    /// that a pasted URL was any good) and takes its manifest's own name. Also purges any broken
-    /// placeholder addon URLs previously imported from the old draft catalog if they lack a valid
-    /// `/manifest.json`.
+    /// Probes every configured server-backed source (including disabled ones) in parallel when the
+    /// user opens Settings → Sources, syncing fresh health & latency back into
+    /// ``SourceWarmupManager`` so manually repaired sources recover immediately.
     func refreshHealth() async {
         await purgeInvalidPlaceholderAddons()
-        let results = await registry.refreshHealth()
-        health.merge(results) { _, new in new }
+        let configs = registry.configs.filter { $0.kind.needsServer && $0.isComplete }
+        let registry = self.registry
+        await withTaskGroup(of: (SourceConfig, SourceHealth, Int, String?).self) { group in
+            for config in configs {
+                guard let source = registry.instance(config.id) else { continue }
+                group.addTask(priority: .userInitiated) {
+                    let started = ContinuousClock.now
+                    let probed = await source.health()
+                    let elapsedMs = Int(TrackLog.ms(since: started))
+                    let named: String? = if let addon = source as? AddonSource {
+                        await addon.manifestName()
+                    } else {
+                        nil
+                    }
+                    return (config, probed, elapsedMs, named)
+                }
+            }
+            for await (config, probed, elapsedMs, named) in group {
+                health[config.id] = probed
+                SourceWarmupManager.shared.applyProbeResult(
+                    configId: config.id,
+                    displayName: config.displayName,
+                    baseUrl: config.baseUrl,
+                    kind: config.kind,
+                    health: probed,
+                    latencyMs: elapsedMs
+                )
+                if let named,
+                   let current = registry.configs.first(where: { $0.id == config.id }),
+                   named != current.label {
+                    var renamed = current
+                    renamed.label = named
+                    registry.update(renamed)
+                }
+            }
+        }
     }
 
     /// Removes any installed addon matching known fictional/placeholder hosts (`dab.yeet.su`,

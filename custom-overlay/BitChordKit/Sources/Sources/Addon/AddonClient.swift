@@ -443,8 +443,9 @@ final class AddonClient: @unchecked Sendable {
     private static let backoffBase: TimeInterval = 0.5
     private static let backoffCap: TimeInterval = 8
     /// A ceiling on the whole call: a server dribbling a byte at a time never trips an idle timeout.
-    /// The spec asks addons to answer search in under 5 s and streams in under 3.
-    static let callTimeout: TimeInterval = 20
+    /// The spec asks addons to answer search in under 5 s and streams in under 3; 10 s keeps cold
+    /// proxies viable without letting dead servers stall upgrades for 20+ s.
+    static let callTimeout: TimeInterval = 10
     /// An ordinary word: a probe that usually comes back full proves more than one that can't.
     private static let probeQuery = "music"
 

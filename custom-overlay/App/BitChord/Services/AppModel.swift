@@ -237,6 +237,10 @@ final class AppModel {
     @ObservationIgnored private var trackers: [ChangeTracker] = []
     @ObservationIgnored private var routeChangeObserver: NSObjectProtocol?
     @ObservationIgnored private let artworkWarmer = PlayerArtworkWarmer()
+    /// Timestamp of the last `.background` transition so long background stays (>10 min) trigger
+    /// a non-blocking re-warm of enabled lossless sources upon returning to the foreground.
+    @ObservationIgnored private var lastBackgroundedAt: Date?
+    private static let longBackgroundPrewarmInterval: TimeInterval = 10 * 60
 
     init(
         settings: AppSettings,
@@ -566,6 +570,28 @@ final class AppModel {
         Task.detached(priority: .utility) { [streamResolver] in
             await streamResolver.prewarm()
         }
+        // Detect app version/build updates (clears stale source session/negative cache while
+        // preserving playlists, settings, and lyrics cache) and pre-warm ONLY enabled server-backed
+        // sources in parallel off the main thread. If playback already started during a cold window,
+        // the first healthy source immediately hands off to lossless upgrade.
+        if launch.integratesWithSystem, !launch.isUITest {
+            let updated = SourceWarmupManager.shared.handleAppUpdateIfNeeded()
+            triggerSourcePrewarm(reason: updated ? "app-updated" : "cold-launch", forceRefresh: updated)
+        }
+    }
+
+    /// Triggers a single-flight, non-blocking background pre-warm of enabled lossless sources and
+    /// wires the first-healthy signal directly into ``QualityUpgradeController``.
+    private func triggerSourcePrewarm(reason: String, forceRefresh: Bool) {
+        let registry = sourceRegistry
+        let upgrades = qualityUpgrades
+        SourceWarmupManager.shared.prewarmEnabledSources(
+            registry: registry,
+            reason: reason,
+            forceRefresh: forceRefresh
+        ) { sourceName in
+            upgrades.onSourceWarmedUp(sourceName: sourceName)
+        }
     }
 
     /// The app went to the background: write the restart snapshot now.
@@ -587,8 +613,16 @@ final class AppModel {
             let nowPlayingSet = MPNowPlayingInfoCenter.default().nowPlayingInfo != nil
             let outputs = AVAudioSession.sharedInstance().currentRoute.outputs.prefix(4).map(\.portType.rawValue)
             TrackLog.i("Activation", "bundle=\(Bundle.main.bundleIdentifier ?? "?") top=\(top) np=\(nowPlayingSet) route=\(outputs)")
+            if let backgrounded = lastBackgroundedAt {
+                lastBackgroundedAt = nil
+                if Date().timeIntervalSince(backgrounded) >= Self.longBackgroundPrewarmInterval,
+                   launch.integratesWithSystem, !launch.isUITest {
+                    triggerSourcePrewarm(reason: "long-background-resume", forceRefresh: false)
+                }
+            }
         }
         if phase == .background {
+            lastBackgroundedAt = Date()
             // Held open until the list is on disk: the process may be suspended a moment from now.
             let token = UIApplication.shared.beginBackgroundTask(withName: "offline-backup")
             Task {
