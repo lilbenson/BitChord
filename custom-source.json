@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.61",
-      "versionDate": "2026-12-22T17:08:44Z",
-      "versionDescription": "- 全介面封面比例一致化與單一來源高畫質（`SongRow`／`MiniPlayer`／歌詞縮圖／直橫向主播放頁）：\n  - 以 `Song.isWidescreenMVCover` 作為全介面統一基準，同一首歌在歌單、排行榜、推薦／季節／Mix、佇列、底部 MiniPlayer、歌詞頂部縮圖與主播放頁維持完全一致形狀（1:1 專輯全介面正方形；16:9 MV 全介面圓角 16:9，自動去 4:3 上下黑邊且不切頭）；關閉「優先播放純音樂版本」時零轉換、完整還原 YouTube 原比例\n  - 底部 `MiniPlayer` 維持既有固定高度並自適應縮圖比例（1:1 專輯正方形、MV 圓角 16:9 且合理限縮寬度不擠壓歌名），主播放頁 1:1 滿版大專輯封面原始尺寸維持不動\n- 升級「優先播放純音樂版本」嚴謹配對守門員：\n  - 標題正規化自動剝離宣傳／影劇後綴（如 `Official MV`、`HD`、`4K`、`Lyrics`、`歌詞版`、`Netflix影集《...》片尾曲`、`電視劇《...》主題曲`），並保留標記版本關鍵字（`LIVE`／現場／純享／伴奏／`Instrumental`／`Acoustic`／`Remix`）\n  - 全員歌手嚴格驗證：完整拆出合唱／合作曲所有演唱者（如 `蔡依林 X 韋禮安`）且要求候選專輯全數精準包含，杜絕合唱 LIVE 誤配單人錄音室版與 `Wham! -> DJ Wham Bam` 模糊子字串誤配；`LIVE`／現場／伴奏僅允許對應歌手陣容完全一致之官方現場／伴奏專輯版；片長雙向防呆淘汰 `< 45 秒`、`< 65%` 或 `> 125%` 且超過原長 `30 秒` 候選\n- 實作清單漸進翻牌與播放中即時熱切＋16:9 → 1:1 美感封面過渡：\n  - 開啟「優先播放純音樂版本」後，列表採每列獨立隔離觀測（零整頁重繪）與可見優先低併發（最多 3 條）背景查詢，抓到正式專輯版即就地平滑翻牌為 1:1 專輯照且不造成列表跳動\n  - 點播未解析 MV 時立即正常開播不暫停，背景驗證成功並預熱高畫質 1:1 專輯照後於目前秒數平滑熱切換至專輯音軌，主播放頁以 `.spring(response: 0.42, dampingFraction: 0.86)` 搭配交叉淡入淡出優雅由 16:9 變形為滿版 1:1 專輯照\n- 新增獨立可自動清理的持久化配對快取 `AudioVersionMatchCache`（存於 `Library/Caches/BitChord/AudioVersionMatchCache/matches.json`，完全獨立於凍結無損快取）：內建 App 版本＋`schemaVersion` 升版自動失效、成功 14 天／查無 3 天雙 TTL、1,500 筆 LRU 上限、背景定期清掃並串接設定頁清除快取",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.61-81.ipa",
-      "size": 36145443,
+      "version": "1.3.62",
+      "versionDate": "2026-12-22T17:25:18Z",
+      "versionDescription": "- 首頁「立即收聽 → 最近播放」Cover Flow 輪播大卡同步套用真實封面比例與「優先播放純音樂版本」一致規則：\n  - 移除原本寫死 `0.92` 比例強制裁切造成 16:9 MV 與直式封面切邊／切人臉的問題；固定輪播區間高度（`210–268pt`），依圖片真實自然比例自適應寬度（支援 1:1 專輯、16:9 橫式 MV 與 9:16／3:4 等直式封面並設合理最小／最大寬高保護，4:3 退回縮圖僅去上下黑邊不切頭）\n  - 開關關閉一律顯示原圖真實比例；開關開啟時以獨立每卡觀測槽就地平滑更新已嚴格配對之 1:1 官方專輯封面，無專輯版則保留原圖真實比例；歌名與歌手資訊層依卡片寬度自適應並加上漸層遮罩確保白字可讀，完整保留既有 Cover Flow 3D 傾斜與置中吸附手感；同步對齊「最近播放」清單模式縮圖\n- 補充跨語系歌手匹配規則（解決 `Mariah Carey` ↔ `瑪麗亞凱莉` 等中英譯名無法配對問題）：\n  - `Song` 與 `InnerTubeParser` 保留所有歌手 `browseId`（`artistId`／`artistIds`），`TrackMatcher` 嚴格比對全員歌手時優先以 `browseId` 身分一致直接認定同一歌手（仍保留合唱全員檢核與 `Wham! -> DJ Wham Bam` 等修飾詞攔截）\n  - 若來源缺少 `browseId` 或中文語系檢索未命中，自動以 `hl=en`/`gl=US`（`canonicalMetadata`）補查一次候選專輯並比對英文標準歌手名與時長；遞增 `AudioVersionMatchCache.schemaVersion = 2` 自動刷新舊紀錄",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.62-82.ipa",
+      "size": 36196169,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.62",
+          "buildVersion": "82",
+          "date": "2026-12-22T17:25:18Z",
+          "localizedDescription": "- 首頁「立即收聽 → 最近播放」Cover Flow 輪播大卡同步套用真實封面比例與「優先播放純音樂版本」一致規則：\n  - 移除原本寫死 `0.92` 比例強制裁切造成 16:9 MV 與直式封面切邊／切人臉的問題；固定輪播區間高度（`210–268pt`），依圖片真實自然比例自適應寬度（支援 1:1 專輯、16:9 橫式 MV 與 9:16／3:4 等直式封面並設合理最小／最大寬高保護，4:3 退回縮圖僅去上下黑邊不切頭）\n  - 開關關閉一律顯示原圖真實比例；開關開啟時以獨立每卡觀測槽就地平滑更新已嚴格配對之 1:1 官方專輯封面，無專輯版則保留原圖真實比例；歌名與歌手資訊層依卡片寬度自適應並加上漸層遮罩確保白字可讀，完整保留既有 Cover Flow 3D 傾斜與置中吸附手感；同步對齊「最近播放」清單模式縮圖\n- 補充跨語系歌手匹配規則（解決 `Mariah Carey` ↔ `瑪麗亞凱莉` 等中英譯名無法配對問題）：\n  - `Song` 與 `InnerTubeParser` 保留所有歌手 `browseId`（`artistId`／`artistIds`），`TrackMatcher` 嚴格比對全員歌手時優先以 `browseId` 身分一致直接認定同一歌手（仍保留合唱全員檢核與 `Wham! -> DJ Wham Bam` 等修飾詞攔截）\n  - 若來源缺少 `browseId` 或中文語系檢索未命中，自動以 `hl=en`/`gl=US`（`canonicalMetadata`）補查一次候選專輯並比對英文標準歌手名與時長；遞增 `AudioVersionMatchCache.schemaVersion = 2` 自動刷新舊紀錄",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.62-82.ipa",
+          "size": 36196169,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.61",
           "buildVersion": "81",
