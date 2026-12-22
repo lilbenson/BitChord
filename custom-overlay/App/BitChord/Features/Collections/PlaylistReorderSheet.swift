@@ -1098,10 +1098,10 @@ final class SongPreviewPlayer {
     private(set) var loadingVideoId: String?
     private(set) var isPlaying = false
 
-    @ObservationIgnored private var avPlayer: AVPlayer?
-    @ObservationIgnored private var resolveTask: Task<Void, Never>?
-    @ObservationIgnored private var stopTimerTask: Task<Void, Never>?
-    @ObservationIgnored private var endObserver: NSObjectProtocol?
+    @ObservationIgnored nonisolated(unsafe) private var avPlayer: AVPlayer?
+    @ObservationIgnored nonisolated(unsafe) private var resolveTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var stopTimerTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var endObserver: NSObjectProtocol?
     @ObservationIgnored private var generation: Int = 0
 
     private static let maxPreviewSeconds: Int = 30
@@ -1190,6 +1190,15 @@ final class SongPreviewPlayer {
         activeVideoId = nil
         loadingVideoId = nil
         isPlaying = false
+    }
+
+    deinit {
+        resolveTask?.cancel()
+        stopTimerTask?.cancel()
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+        avPlayer?.pause()
     }
 }
 

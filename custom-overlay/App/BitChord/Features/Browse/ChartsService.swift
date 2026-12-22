@@ -150,14 +150,14 @@ final class ChartsStore {
     /// 4-hour local cache TTL to balance live freshness with fast tab revisits and low API load.
     static let cacheTTL: TimeInterval = 4 * 60 * 60
 
-    private struct HubCachePayload: Codable {
+    private struct HubCachePayload: Codable, Sendable {
         let fetchedAt: Date
         let languageTag: String
         let preferMusicOnly: Bool
         let charts: [ChartDescriptor]
     }
 
-    private struct TracksCacheEntry: Codable {
+    private struct TracksCacheEntry: Codable, Sendable {
         let fetchedAt: Date
         let preferMusicOnly: Bool
         let tracks: [InnerTubeParser.RankedChartTrack]
@@ -177,10 +177,15 @@ final class ChartsStore {
     @ObservationIgnored private var activeHubTask: Task<Void, Never>?
     @ObservationIgnored private var activeSlotTasks: [ChartSlotID: Task<[InnerTubeParser.RankedChartTrack], Never>] = [:]
     @ObservationIgnored private var backgroundNormalizationTasks: [ChartSlotID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var restoreTask: Task<Void, Never>?
+    @ObservationIgnored private static let diskQueue = DispatchQueue(label: "com.music.bitchord.charts.disk", qos: .utility)
 
     private init() {
-        restoreHubCache()
-        restoreTracksCache()
+        restoreTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.restoreCachesOffMain()
+            self.restoreTask = nil
+        }
     }
 
     func charts(in section: ChartSectionID) -> [ChartDescriptor] {
@@ -192,6 +197,7 @@ final class ChartsStore {
         preferMusicOnly: Bool? = nil,
         force: Bool = false
     ) async {
+        await restoreTask?.value
         let preferMusicOnly = preferMusicOnly ?? AppSettings.shared.preferMusicOnly
         let now = Date()
         let langTag = LanguageBundle.isTraditionalChinese ? "zh-TW" : LanguageBundle.locale.identifier
@@ -284,6 +290,7 @@ final class ChartsStore {
         preferMusicOnly: Bool? = nil,
         force: Bool = false
     ) async -> [InnerTubeParser.RankedChartTrack] {
+        await restoreTask?.value
         let preferMusicOnly = preferMusicOnly ?? AppSettings.shared.preferMusicOnly
         let now = Date()
         let modeMatches = tracksPreferMusicOnly[chart.id] == preferMusicOnly
@@ -811,48 +818,57 @@ final class ChartsStore {
 
     // MARK: - Local disk cache (4h TTL)
 
-    private static var hubCacheURL: URL? {
+    private nonisolated static var hubCacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("bitchord_charts_hub_v2.json")
     }
 
-    private static var tracksCacheURL: URL? {
+    private nonisolated static var tracksCacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("bitchord_chart_tracks_v2.json")
     }
 
-    private func restoreHubCache() {
-        guard let url = Self.hubCacheURL,
-              let data = try? Data(contentsOf: url),
-              let payload = try? JSONDecoder().decode(HubCachePayload.self, from: data),
-              !payload.charts.isEmpty else {
-            return
+    private func restoreCachesOffMain() async {
+        let hubURL = Self.hubCacheURL
+        let tracksURL = Self.tracksCacheURL
+        let (hubPayload, tracksDict) = await Task.detached(priority: .userInitiated) { () -> (HubCachePayload?, [String: TracksCacheEntry]?) in
+            let hub: HubCachePayload? = {
+                guard let url = hubURL,
+                      let data = try? Data(contentsOf: url),
+                      let payload = try? JSONDecoder().decode(HubCachePayload.self, from: data),
+                      !payload.charts.isEmpty else { return nil }
+                return payload
+            }()
+            let tracks: [String: TracksCacheEntry]? = {
+                guard let url = tracksURL,
+                      let data = try? Data(contentsOf: url),
+                      let decoded = try? JSONDecoder().decode([String: TracksCacheEntry].self, from: data) else { return nil }
+                return decoded
+            }()
+            return (hub, tracks)
+        }.value
+
+        if charts.isEmpty, let payload = hubPayload {
+            charts = payload.charts
+            lastUpdated = payload.fetchedAt
+            cachedLanguageTag = payload.languageTag
+            cachedPreferMusicOnly = payload.preferMusicOnly
         }
-        charts = payload.charts
-        lastUpdated = payload.fetchedAt
-        cachedLanguageTag = payload.languageTag
-        cachedPreferMusicOnly = payload.preferMusicOnly
+        if let decoded = tracksDict {
+            for (key, entry) in decoded {
+                guard let slot = ChartSlotID(rawValue: key), !entry.tracks.isEmpty, tracksBySlot[slot] == nil else { continue }
+                tracksBySlot[slot] = entry.tracks
+                tracksFetchedAt[slot] = entry.fetchedAt
+                tracksPreferMusicOnly[slot] = entry.preferMusicOnly
+            }
+        }
     }
 
     private func persistHubCache(_ payload: HubCachePayload) {
-        guard let url = Self.hubCacheURL,
-              let data = try? JSONEncoder().encode(payload) else {
-            return
-        }
-        try? data.write(to: url, options: .atomic)
-    }
-
-    private func restoreTracksCache() {
-        guard let url = Self.tracksCacheURL,
-              let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode([String: TracksCacheEntry].self, from: data) else {
-            return
-        }
-        for (key, entry) in decoded {
-            guard let slot = ChartSlotID(rawValue: key), !entry.tracks.isEmpty else { continue }
-            tracksBySlot[slot] = entry.tracks
-            tracksFetchedAt[slot] = entry.fetchedAt
-            tracksPreferMusicOnly[slot] = entry.preferMusicOnly
+        guard let url = Self.hubCacheURL else { return }
+        Self.diskQueue.async {
+            guard let data = try? JSONEncoder().encode(payload) else { return }
+            try? data.write(to: url, options: .atomic)
         }
     }
 
@@ -866,7 +882,10 @@ final class ChartsStore {
                 tracks: tracks
             )
         }
-        guard let data = try? JSONEncoder().encode(dict) else { return }
-        try? data.write(to: url, options: .atomic)
+        let snapshot = dict
+        Self.diskQueue.async {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
     }
 }

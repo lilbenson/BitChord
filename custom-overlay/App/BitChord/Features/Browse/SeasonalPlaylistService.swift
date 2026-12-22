@@ -422,7 +422,7 @@ struct SeasonalPosterDescriptor: Hashable, Sendable {
 final class SeasonalPlaylistStore {
     static let shared = SeasonalPlaylistStore()
 
-    private struct CachePayload: Codable {
+    private struct CachePayload: Codable, Sendable {
         let dayKey: String
         let theme: SeasonalTheme
         let languageTag: String
@@ -439,9 +439,15 @@ final class SeasonalPlaylistStore {
     @ObservationIgnored private var cachedLanguageTag: String?
     @ObservationIgnored private var cachedPreferMusicOnly: Bool?
     @ObservationIgnored private var activeTask: Task<Void, Never>?
+    @ObservationIgnored private var restoreTask: Task<Void, Never>?
+    @ObservationIgnored private static let diskQueue = DispatchQueue(label: "com.music.bitchord.seasonal.disk", qos: .utility)
 
     private init() {
-        restoreFromDisk()
+        restoreTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.restoreFromDisk()
+            self.restoreTask = nil
+        }
     }
 
     /// Returns the editorial poster descriptor if `browseId` belongs to the currently active Home
@@ -482,11 +488,12 @@ final class SeasonalPlaylistStore {
 
         // Hit fresh daily cache in memory (or restore from disk first).
         if !force {
+            await restoreTask?.value
             if cachedDayKey == todayKey, cachedLanguageTag == langTag, cachedPreferMusicOnly == preferMusicOnly, !items.isEmpty {
                 return
             }
             if items.isEmpty {
-                restoreFromDisk()
+                await restoreFromDisk()
                 if cachedDayKey == todayKey, cachedLanguageTag == langTag, cachedPreferMusicOnly == preferMusicOnly, theme == currentTheme, !items.isEmpty {
                     return
                 }
@@ -611,17 +618,22 @@ final class SeasonalPlaylistStore {
 
     // MARK: - Disk cache
 
-    private static var cacheFileURL: URL? {
+    private nonisolated static var cacheFileURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("bitchord_seasonal_playlists_v2.json")
     }
 
-    private func restoreFromDisk() {
-        guard let url = Self.cacheFileURL,
-              let data = try? Data(contentsOf: url),
-              let payload = try? JSONDecoder().decode(CachePayload.self, from: data) else {
-            return
-        }
+    private func restoreFromDisk() async {
+        let url = Self.cacheFileURL
+        let payload = await Task.detached(priority: .userInitiated) { () -> CachePayload? in
+            guard let url,
+                  let data = try? Data(contentsOf: url),
+                  let decoded = try? JSONDecoder().decode(CachePayload.self, from: data) else {
+                return nil
+            }
+            return decoded
+        }.value
+        guard items.isEmpty, let payload else { return }
         let currentTheme = SeasonalDateResolver.resolve()
         let currentLang = LanguageBundle.isTraditionalChinese ? "zh-TW" : LanguageBundle.locale.identifier
         guard payload.theme == currentTheme, payload.languageTag == currentLang, !payload.items.isEmpty else {
@@ -635,11 +647,11 @@ final class SeasonalPlaylistStore {
     }
 
     private func persistToDisk(_ payload: CachePayload) {
-        guard let url = Self.cacheFileURL,
-              let data = try? JSONEncoder().encode(payload) else {
-            return
+        guard let url = Self.cacheFileURL else { return }
+        Self.diskQueue.async {
+            guard let data = try? JSONEncoder().encode(payload) else { return }
+            try? data.write(to: url, options: .atomic)
         }
-        try? data.write(to: url, options: .atomic)
     }
 }
 
@@ -785,13 +797,13 @@ struct SeasonalEditorialPosterView: View {
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
         }
-        .drawingGroup()
         .clipShape(shape)
         .overlay {
             if cornerRadius > 0 {
                 shape.strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
             }
         }
+        .drawingGroup()
     }
 }
 

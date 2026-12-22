@@ -307,7 +307,7 @@ final class PlayerDock {
     @ObservationIgnored private var slide: Slide?
     @ObservationIgnored private var pendingOpenVelocity: CGFloat?
     @ObservationIgnored private var layoutWait: Task<Void, Never>?
-    @ObservationIgnored private var link: CADisplayLink?
+    @ObservationIgnored nonisolated(unsafe) private var link: CADisplayLink?
     @ObservationIgnored private let reduced: @MainActor () -> Bool
     @ObservationIgnored private let drivesFrames: Bool
 
@@ -598,6 +598,10 @@ final class PlayerDock {
     private func stopLink() {
         link?.invalidate()
         link = nil
+    }
+
+    deinit {
+        link?.invalidate()
     }
 
     #if DEBUG

@@ -23,19 +23,33 @@ final class CustomPlaylistCoverStore {
         LocalBrowseID.smb,
     ]
 
-    /// Incremented per normalized playlist id whenever a cover is saved or removed so SwiftUI
-    /// views reading `image(for:)`, `hasCustomCover(for:)`, or `artworkURLString(for:)` update
-    /// instantaneously on the next frame.
+    /// Incremented per normalized playlist id whenever a cover is saved, decoded, or removed so
+    /// SwiftUI views reading `image(for:)`, `hasCustomCover(for:)`, or `artworkURLString(for:)`
+    /// refresh instantaneously on the next frame.
     private var revisions: [String: Int] = [:]
     private var existingKeys: Set<String> = []
+    private var scanRevision: Int = 0
+    @ObservationIgnored private var removedKeys: Set<String> = []
+    @ObservationIgnored private var decodingKeys: Set<String> = []
     @ObservationIgnored private let memoryCache = NSCache<NSString, UIImage>()
     @ObservationIgnored private let directory: URL
 
     init() {
         let baseDir: URL = URL.applicationSupportDirectory
-        self.directory = baseDir.appending(path: Self.folderName, directoryHint: .isDirectory)
+        let dir = baseDir.appending(path: Self.folderName, directoryHint: .isDirectory)
+        self.directory = dir
         self.memoryCache.countLimit = 48
-        scanExistingCovers()
+        Task.detached(priority: .utility) { [weak self] in
+            let found = Self.scanCoverKeysOffMain(in: dir)
+            await MainActor.run {
+                guard let self else { return }
+                let merged = found.subtracting(self.removedKeys)
+                if !merged.isSubset(of: self.existingKeys) {
+                    self.existingKeys.formUnion(merged)
+                    self.scanRevision += 1
+                }
+            }
+        }
     }
 
     nonisolated static func canCustomize(browseId: String) -> Bool {
@@ -70,14 +84,13 @@ final class CustomPlaylistCoverStore {
         directory.appending(path: "\(key).jpg", directoryHint: .notDirectory)
     }
 
-    private func scanExistingCovers() {
+    private nonisolated static func scanCoverKeysOffMain(in directory: URL) -> Set<String> {
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         ) else {
-            existingKeys = []
-            return
+            return []
         }
         var found: Set<String> = []
         for entry in entries {
@@ -86,13 +99,14 @@ final class CustomPlaylistCoverStore {
                 if !stem.isEmpty { found.insert(stem) }
             }
         }
-        existingKeys = found
+        return found
     }
 
     func hasCustomCover(for playlistId: String?) -> Bool {
         guard let playlistId else { return false }
         let key: String = Self.normalizedId(playlistId)
         guard !key.isEmpty else { return false }
+        _ = scanRevision
         _ = revisions[key]
         return existingKeys.contains(key)
     }
@@ -101,6 +115,7 @@ final class CustomPlaylistCoverStore {
         guard let playlistId else { return 0 }
         let key: String = Self.normalizedId(playlistId)
         guard !key.isEmpty else { return 0 }
+        _ = scanRevision
         return revisions[key] ?? 0
     }
 
@@ -110,28 +125,44 @@ final class CustomPlaylistCoverStore {
         guard let playlistId else { return nil }
         let key: String = Self.normalizedId(playlistId)
         guard !key.isEmpty else { return nil }
+        _ = scanRevision
         let rev: Int = revisions[key] ?? 0
         guard existingKeys.contains(key) else { return nil }
         let url: URL = fileURL(forNormalizedKey: key)
         return rev > 0 ? "\(url.absoluteString)#v=\(rev)" : url.absoluteString
     }
 
+    /// Memory-only lookup on MainActor: on a miss, kicks off off-main disk read + JPEG decode and
+    /// bumps `revisions[key]` once ready so SwiftUI refreshes without blocking scrolling.
     func image(for playlistId: String?) -> UIImage? {
         guard let playlistId else { return nil }
         let key: String = Self.normalizedId(playlistId)
         guard !key.isEmpty else { return nil }
+        _ = scanRevision
         _ = revisions[key]
         guard existingKeys.contains(key) else { return nil }
         let nsKey = key as NSString
         if let cached = memoryCache.object(forKey: nsKey) {
             return cached
         }
+        guard !decodingKeys.contains(key) else { return nil }
+        decodingKeys.insert(key)
         let url: URL = fileURL(forNormalizedKey: key)
-        guard let data = try? Data(contentsOf: url), let decoded = UIImage(data: data) else {
-            return nil
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let decoded: UIImage? = {
+                guard let data = try? Data(contentsOf: url),
+                      let image = UIImage(data: data) else { return nil }
+                return image.preparingForDisplay() ?? image
+            }()
+            await MainActor.run {
+                guard let self else { return }
+                self.decodingKeys.remove(key)
+                guard let decoded, self.existingKeys.contains(key), !self.removedKeys.contains(key) else { return }
+                self.memoryCache.setObject(decoded, forKey: key as NSString)
+                self.revisions[key] = (self.revisions[key] ?? 0) + 1
+            }
         }
-        memoryCache.setObject(decoded, forKey: nsKey)
-        return decoded
+        return nil
     }
 
     @discardableResult
@@ -151,6 +182,8 @@ final class CustomPlaylistCoverStore {
             }
         }.value
         guard let (_, rendered) = processed else { return false }
+        removedKeys.remove(key)
+        decodingKeys.remove(key)
         memoryCache.setObject(rendered, forKey: key as NSString)
         existingKeys.insert(key)
         revisions[key] = (revisions[key] ?? 0) + 1
@@ -161,10 +194,14 @@ final class CustomPlaylistCoverStore {
         let key: String = Self.normalizedId(playlistId)
         guard !key.isEmpty else { return }
         let targetURL: URL = fileURL(forNormalizedKey: key)
-        try? FileManager.default.removeItem(at: targetURL)
+        removedKeys.insert(key)
+        decodingKeys.remove(key)
         memoryCache.removeObject(forKey: key as NSString)
         existingKeys.remove(key)
         revisions[key] = (revisions[key] ?? 0) + 1
+        DispatchQueue.global(qos: .utility).async {
+            try? FileManager.default.removeItem(at: targetURL)
+        }
     }
 
     nonisolated private static func cropAndEncodeSquareJPEG(from data: Data) -> (Data, UIImage)? {

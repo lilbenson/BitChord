@@ -235,7 +235,7 @@ final class AppModel {
     @ObservationIgnored private var started = false
     @ObservationIgnored private var observers: [PlaybackEventObserver] = []
     @ObservationIgnored private var trackers: [ChangeTracker] = []
-    @ObservationIgnored private var routeChangeObserver: NSObjectProtocol?
+    @ObservationIgnored nonisolated(unsafe) private var routeChangeObserver: NSObjectProtocol?
     @ObservationIgnored private let artworkWarmer = PlayerArtworkWarmer()
     /// Timestamp of the last `.background` transition so long background stays (>10 min) trigger
     /// a non-blocking re-warm of enabled lossless sources upon returning to the foreground.
@@ -739,6 +739,12 @@ final class AppModel {
 
     /// The Dolby Atmos switch, readable from the stream factory's background closures.
     nonisolated static let atmosSetting = AtomicFlag(true)
+
+    deinit {
+        if let routeChangeObserver {
+            NotificationCenter.default.removeObserver(routeChangeObserver)
+        }
+    }
 }
 
 /// A Bool readable from any thread.

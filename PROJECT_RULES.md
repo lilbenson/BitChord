@@ -45,7 +45,10 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.58+ (即將打包)**
+- **v1.3.59+ (即將打包)**
+  - **還原播放頁直向大封面原始尺寸與邊距**：移除 `NowPlayingScreen.swift` 中重複扣除 `insets.top + insets.bottom + spread` 的 `settledMainHeight` 計算，完整恢復播放中滿版對齊與暫停微縮比例，同時保留 `v1.3.58` 的雙標題互斥淡入淡出、跑馬燈轉場暫停、單行歌詞不疊影與 `.compositingGroup()` 動畫優化。
+  - **4 項安全效能與快取清理微調**：`SettingsScreen.swift` 的「清除歌曲快取」補上 `LosslessAudioFileCache.shared.clearAll()`；`CustomPlaylistCoverStore`、`ChartsService`、`SeasonalPlaylistService` 磁碟 I/O 與圖片解碼全面移出主執行緒；`LyricFrameClock`、`PlayerDock`、`PlaylistReorderSheet`、`AppModel` 補齊 `CADisplayLink`／`NotificationCenter` `deinit` 清理；`SeasonalEditorialPosterView` 外層套用 `.drawingGroup()` 光柵化快取。
+- **v1.3.58 (Build 78, `2d90989` → `a24dc39`)**
   - **永久凍結無損升級與雙層快取規則**：於 `PROJECT_RULES.md` 新增無損音質升級、來源預熱、熔斷重試、交接與雙層持久化快取之預設凍結禁區。
   - **純 UI 層修復播放頁「封面 ↔ 歌詞」切換疊影與動畫不同步**：將直向 `PortraitPlayer` 內 `Group` 改為 `ZStack(alignment: .top)` 杜絕轉場期間垂直高度平分造成封面偏左縮放後跳回置中；移除 `credits` 互相碰撞的 `matchedGeometryEffect + .transition(.identity)` 改為互斥快速淡出（`0.08s`）＋延遲淡入（`0.20s`，延遲 `0.11s`）並補 `.clipped()`；轉場期間立即無動畫固定 `PlayerMarqueeText` 偏移於起點不裁切跳位；統一轉場彈簧為 `.spring(response: 0.34, dampingFraction: 0.88)` 讓封面、按鈕、底欄與歌詞同步進退；單行歌詞預覽與地球／`A文` 按鈕改為嚴格互斥淡出不穿插；歌詞列表改以 `.compositingGroup()` 整體淡出並保持 `blurEnabled` 穩定，消除雙語歌詞轉場逐行重算模糊掉幀。
 - **v1.3.57 (Build 77, `4006fae` → `aa72d21`)**

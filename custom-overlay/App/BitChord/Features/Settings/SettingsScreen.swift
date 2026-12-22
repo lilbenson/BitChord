@@ -325,6 +325,7 @@ struct SettingsScreen: View {
             SettingsRow(symbol: "trash", title: L10n.clearSongCache, subtitle: L10n.clearSongCacheSubtitle) {
                 Task {
                     await SettingsStorage.clearSongCache(app.audioCache)
+                    LosslessAudioFileCache.shared.clearAll()
                     player.notice = QueueNotice(message: L10n.songCacheCleared, symbol: "trash")
                 }
             }

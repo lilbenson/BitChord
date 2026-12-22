@@ -1,6 +1,11 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+- 還原播放頁直向大封面原始滿版尺寸與左右邊距（修正上一版 `settledMainHeight` 對 `proxy.size.height` 重複扣除安全區高度導致封面縮成約 70% 與下方留白過大的問題），並完整保留封面 ↔ 歌詞雙標題互斥淡入淡出、轉場期間暫停跑馬燈與單行歌詞不疊影等動畫修正
+- 設定頁「清除歌曲快取」補上同步清除第二層本機無損音檔快取（`LosslessAudioFileCache.shared.clearAll()`），不改動任何無損快取下載與命中規則
+- 移出主執行緒同步磁碟 I/O 與圖片解碼：`CustomPlaylistCoverStore` 改為背景非同步掃描、解碼與刪檔；`ChartsService` 與 `SeasonalPlaylistService` 的 JSON 快取讀寫移至背景序列佇列，減少首頁／探索切換卡頓
+- 補齊 `CADisplayLink` 與 `NotificationCenter` 的 `deinit` 兜底資源清理（`LyricFrameClock`、`PlayerDock`、`SongPreviewPlayer`、`AppModel`），防止異常釋放殘留計時器或監聽器
+- 首頁節慶與季節應景歌單卡片（`SeasonalEditorialPosterView`）外層套用 `.drawingGroup()` GPU 光柵化快取，降低滑動時即時高斯模糊重算開銷
 
 ## [1.3.58] - 2026-12-22
 - 純 UI 層修復播放頁「封面 ↔ 歌詞」切換疊影、跑馬燈裁切跳位與動畫不同步（完全不動音質升級、快取與播放核心）：

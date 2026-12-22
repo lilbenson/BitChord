@@ -485,17 +485,8 @@ private struct PortraitPlayer: View {
         let minGap = portraitArtTitleGap
         let artCap = portraitArtCap
         let minTopPad: CGFloat = 6
-        let settledDeckHeight = deckBase + spread + PlayerDeck.portraitBandGap(spread: spread)
-        let settledMainHeight = max(
-            size.height - insets.top - max(insets.bottom, 12) - 8 - Self.topStrip - settledDeckHeight,
-            NowPlayingLayout.thumbSize + minTopPad + minGap + NowPlayingLayout.headerHeight
-        )
         return GeometryReader { geo in
-            // Anchor artwork height against the settled main-pane height so returning from
-            // fullscreen lyrics never over-expands or shifts the centered sleeve mid-flight while
-            // the bottom deck slides back in.
-            let effectiveHeight = min(geo.size.height, settledMainHeight)
-            let availableForArt = max(effectiveHeight - minTopPad - minGap - NowPlayingLayout.headerHeight, NowPlayingLayout.thumbSize)
+            let availableForArt = max(geo.size.height - minTopPad - minGap - NowPlayingLayout.headerHeight, NowPlayingLayout.thumbSize)
             let artSize = PlayerArtworkLoader.fittedSize(
                 for: artworkImage,
                 maxWidth: geo.size.width,

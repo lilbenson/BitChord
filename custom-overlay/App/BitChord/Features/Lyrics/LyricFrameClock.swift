@@ -32,7 +32,7 @@ final class LyricFrameClock {
     private var reconciler: LyricClockReconciler
     private var reportedMs = 0
     private var reportedAt: CFTimeInterval = 0
-    private var displayLink: CADisplayLink?
+    nonisolated(unsafe) private var displayLink: CADisplayLink?
     private let listeners = NSHashTable<AnyObject>.weakObjects()
     /// Frames the clock must keep ticking for even while paused (the translation particles).
     private var animatingUntil: CFTimeInterval = 0
@@ -245,6 +245,10 @@ final class LyricFrameClock {
         displayLink?.invalidate()
         displayLink = nil
         lastFrameAt = nil
+    }
+
+    deinit {
+        displayLink?.invalidate()
     }
 }
 
