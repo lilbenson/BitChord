@@ -19,7 +19,9 @@ public protocol SongVersionMatching: Sendable {
 }
 
 extension SongVersionMatching {
-    public func bestOfficialAudio(forVideo song: Song, among candidates: [Song]) -> Song? { nil }
+    public func bestOfficialAudio(forVideo song: Song, among candidates: [Song]) -> Song? {
+        bestMatch(among: candidates, for: song)
+    }
 }
 
 /// The YouTube Music API as the app uses it: feeds, search, pages, library and account writes.
@@ -300,39 +302,47 @@ public final class YTMusicRepository: Sendable {
     public func resolveAudio(for song: Song, using matcher: some SongVersionMatching, force: Bool = false) async -> Song {
         guard song.isVideo || force else { return song }
         if let cached = await caches.audioVersion(song.videoId) { return cached }
+        // Gate 1: Non-studio performances (Live / Cover / Remix / Acoustic / DJ / Karaoke / TV
+        // variety channels) immediately skip conversion and keep their original audio & MV cover.
+        if Song.isNonStudioRecording(title: song.title, artist: song.artist) {
+            DebugLog.d(Self.log, "audio switch: gate-1 skipped non-studio '\(song.title)' by '\(song.artist)'")
+            await caches.storeAudioVersion(song, for: song.videoId)
+            return song
+        }
         for query in matcher.searchQueries(for: song) {
-            var rawCandidates = ((try? await search(query: query, filter: .songs)) ?? []).compactMap { result -> Song? in
+            let rawCandidates = ((try? await search(query: query, filter: .songs)) ?? []).compactMap { result -> Song? in
                 switch result {
                 case .topTrack(let found), .track(let found): return found
                 case .browse: return nil
                 }
             }
-            if rawCandidates.isEmpty {
-                rawCandidates = ((try? await search(query: query, filter: .all)) ?? []).compactMap { result -> Song? in
-                    switch result {
-                    case .topTrack(let found), .track(let found): return found
-                    case .browse: return nil
-                    }
+            // Gate 2 pre-filter: strictly official audio tracks (`!isVideo`, distinct videoId,
+            // non-studio excluded, and linked to an album or Google Music album cover — never
+            // disguised `i.ytimg.com` video uploads).
+            let officialAudio = rawCandidates.filter { candidate in
+                guard !candidate.isVideo,
+                      candidate.videoId != song.videoId,
+                      !Song.isNonStudioRecording(title: candidate.title, artist: candidate.artist) else {
+                    return false
                 }
+                if candidate.albumId != nil { return true }
+                if let thumb = candidate.thumbnailUrl?.lowercased(),
+                   thumb.contains("googleusercontent.com") || thumb.contains("ggpht.com") {
+                    return true
+                }
+                return false
             }
-            // Strictly keep 1:1 album audio tracks (`!isVideo`), preferring rows linked to an
-            // official album release first.
-            let audioOnly = rawCandidates.filter { !$0.isVideo }
-            let candidates = audioOnly.filter { $0.albumId != nil } + audioOnly.filter { $0.albumId == nil }
-            if let match = matcher.bestMatch(among: candidates, for: song) {
-                DebugLog.d(Self.log, "audio switch: '\(song.title)' -> '\(match.title)' (\(query))")
-                await caches.storeAudioVersion(match, for: song.videoId)
-                return match
-            }
-            // Music-video timing is visual timing, not the audio release's timing, so the manual
-            // switch may use the exact official song/artist match despite a long intro or outro.
+            let candidates = officialAudio.filter { $0.albumId != nil } + officialAudio.filter { $0.albumId == nil }
+            // Strictly use `bestOfficialAudio` (enforces exact primary artist, exact title, zero
+            // version mismatch, >= 45s & >= 65% runtime floor) — never bypass through loose matching.
             if let match = matcher.bestOfficialAudio(forVideo: song, among: candidates) {
-                DebugLog.d(Self.log, "audio switch: accepted video/runtime drift '\(song.title)' -> '\(match.title)' (\(query))")
+                DebugLog.d(Self.log, "audio switch: verified official audio '\(song.title)' -> '\(match.title)' by '\(match.artist)' (\(query))")
                 await caches.storeAudioVersion(match, for: song.videoId)
                 return match
             }
         }
-        DebugLog.w(Self.log, "audio switch: no official song match for '\(song.title)' by '\(song.artist)'")
+        // Gate 3: No high-confidence official studio match -> keep original track & MV cover safely.
+        DebugLog.w(Self.log, "audio switch: gate-3 kept original '\(song.title)' by '\(song.artist)'")
         await caches.storeAudioVersion(song, for: song.videoId)
         return song
     }

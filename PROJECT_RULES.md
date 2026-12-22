@@ -45,7 +45,10 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.59+ (即將打包)**
+- **v1.3.60+ (即將打包)**
+  - **強化「優先播放純音樂版本」三分流守門員**：`Song.isNonStudioRecording` 攔截 `LIVE`／現場／純享／Cover／Acoustic／Remix／DJ／伴奏／Karaoke／綜藝電視台頻道；`TrackMatcher.bestOfficialAudioForVideo` 與 `YTMusicRepository.resolveAudio` 強制主歌手正規化精準一致（修正 `Wham! -> DJ Wham Bam`）與片長防呆（嚴格淘汰 `< 45s`、`< 65%` 原長或異常過長，修正 `Laufey 2:30 -> 0:16`），未過關直接安全保留原曲與原封面。
+  - **MV 封面所見即所得高畫質升級＋固定 16:9 鎖定容器＋列表／MiniPlayer 統一 1:1 縮圖**：`Artwork.uncropped` 保留 `lh3.googleusercontent.com` 原正方形比例升級至 `=w1200-h1200`、對 `i.ytimg.com` 同 `videoId` 依序抓 `maxresdefault -> sddefault -> hqdefault -> 0.jpg`（含過濾 120×90 假佔位圖）；MV 曲目停用 Canvas 覆蓋並於首幀鎖定與控制列左右切齊之 16:9 圓角容器（不影響 1:1 官方專輯滿版大封面）；`SongRow`、`MiniPlayer` 與全部歌曲列統一固定 1:1 圓角正方形去黑邊填滿。
+- **v1.3.59 (Build 79, `0954f6e` → `cd2f450`)**
   - **還原播放頁直向大封面原始尺寸與邊距**：移除 `NowPlayingScreen.swift` 中重複扣除 `insets.top + insets.bottom + spread` 的 `settledMainHeight` 計算，完整恢復播放中滿版對齊與暫停微縮比例，同時保留 `v1.3.58` 的雙標題互斥淡入淡出、跑馬燈轉場暫停、單行歌詞不疊影與 `.compositingGroup()` 動畫優化。
   - **4 項安全效能與快取清理微調**：`SettingsScreen.swift` 的「清除歌曲快取」補上 `LosslessAudioFileCache.shared.clearAll()`；`CustomPlaylistCoverStore`、`ChartsService`、`SeasonalPlaylistService` 磁碟 I/O 與圖片解碼全面移出主執行緒；`LyricFrameClock`、`PlayerDock`、`PlaylistReorderSheet`、`AppModel` 補齊 `CADisplayLink`／`NotificationCenter` `deinit` 清理；`SeasonalEditorialPosterView` 外層套用 `.drawingGroup()` 光柵化快取。
 - **v1.3.58 (Build 78, `2d90989` → `a24dc39`)**

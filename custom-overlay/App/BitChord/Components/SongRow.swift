@@ -121,7 +121,7 @@ private struct SongRowBody: View, Equatable {
             }
             .frame(width: 28)
         } else {
-            ArtworkImage(song: song, pixels: ArtworkSize.row, preserveAspectRatio: true)
+            ArtworkImage(song: song, pixels: ArtworkSize.row)
                 .frame(width: 48, height: 48)
                 .overlay {
                     if isCurrent {

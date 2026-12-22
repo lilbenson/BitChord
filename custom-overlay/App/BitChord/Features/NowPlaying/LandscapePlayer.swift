@@ -50,7 +50,8 @@ struct LandscapePlayer: View {
                         maxWidth: geo.size.width * 0.96,
                         maxHeight: geo.size.height * 0.88,
                         minSide: NowPlayingLayout.thumbSize,
-                        urlString: model.artwork.url?.absoluteString ?? song.thumbnailUrl
+                        urlString: model.artwork.url?.absoluteString ?? song.thumbnailUrl,
+                        song: song
                     )
                     sleeve(size: artSize)
                         .animation(.easeInOut(duration: 0.25), value: artSize)
@@ -256,13 +257,19 @@ struct LandscapePlayer: View {
                     offset: CGSize(width: PlayerSkipSwipe.artworkOffset(translation: model.swipeTranslation), height: 0)
                 )
                 ZStack {
+                    let isWidescreenMV = PlayerArtworkLoader.isWidescreenMVCover(
+                        song: song,
+                        urlString: model.artwork.url?.absoluteString ?? song.thumbnailUrl,
+                        image: image
+                    )
                     PlayerSleeve(
                         image: image,
                         imageURL: model.artwork.url,
-                        canvas: model.canvas.canvas,
+                        canvas: song.isVideo ? nil : model.canvas.canvas,
                         isPlaying: player.isPlaying,
                         pausedForTransition: router.nowPlaying.isMoving,
                         preserveAspectRatio: true,
+                        isWidescreenMV: isWidescreenMV,
                         onCanvasRendered: { model.canvas.rendered = $0 }
                     )
                     .docked(open: rect, shape: ArtworkShape(corner: 12, castsShadow: image != nil), pose: pose)

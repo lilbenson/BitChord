@@ -36,25 +36,40 @@ final class PlayerArtworkLoader {
     var loaded: Bool { image != nil }
 
     /// Returns the shared pre-decoded cover image for `song`: the high-res player image once
-    /// loaded, or the cached in-memory row thumbnail stand-in without blocking the Main Thread.
+    /// loaded (strictly matching `song`'s own cover URL, never a stale prior track), or the cached
+    /// in-memory row/MiniPlayer thumbnail stand-in without blocking the Main Thread.
     func sharedImage(for song: Song?) -> UIImage? {
-        if let image { return image }
-        let key = song?.thumbnailUrl ?? song?.officialYouTubeFallbackVideoId
+        let targetURL = Self.url(for: song)
+        if let image, targetURL == self.url { return image }
+        let key = targetURL?.absoluteString ?? song?.thumbnailUrl ?? song?.officialYouTubeFallbackVideoId
         if key == cachedStandInKey, let cachedStandInImage {
             return cachedStandInImage
         }
         guard let song else { return nil }
         let fallbackId = song.officialYouTubeFallbackVideoId
-        let candidates: [URL] = [
-            Artwork.uncropped(song.thumbnailUrl, maxPixels: ArtworkSize.row, fallbackVideoId: fallbackId).flatMap(URL.init(string:)),
+        // 1. Check unsized high-res cache (primary URL + same-videoId YouTube fallbacks).
+        if let targetURL {
+            for candidate in [targetURL] + Artwork.youtubeFallbackURLs(for: targetURL) {
+                if let mem = ArtworkImageCache.shared.memoryImage(for: candidate) {
+                    cachedStandInKey = key
+                    cachedStandInImage = mem
+                    return mem
+                }
+            }
+        }
+        // 2. Memory-only lookup of the list/MiniPlayer row thumbnail (plus same-videoId fallbacks)
+        //    so frame 0 ALWAYS displays the exact same cover tapped in the list with zero disk I/O.
+        let rowURLs: [URL] = [
             Artwork.resized(song.thumbnailUrl, to: ArtworkSize.row, fallbackVideoId: fallbackId).flatMap(URL.init(string:)),
+            Artwork.uncropped(song.thumbnailUrl, maxPixels: ArtworkSize.row, fallbackVideoId: fallbackId).flatMap(URL.init(string:)),
         ].compactMap { $0 }
-        // Memory-only lookup during render passes so Cover ↔ Lyrics animations never hit disk I/O.
-        for thumbURL in candidates {
-            if let mem = ArtworkImageCache.shared.memoryImage(for: thumbURL, pixels: ArtworkSize.row) {
-                cachedStandInKey = key
-                cachedStandInImage = mem
-                return mem
+        for baseURL in rowURLs {
+            for candidate in [baseURL] + Artwork.youtubeFallbackURLs(for: baseURL) {
+                if let mem = ArtworkImageCache.shared.memoryImage(for: candidate, pixels: ArtworkSize.row) {
+                    cachedStandInKey = key
+                    cachedStandInImage = mem
+                    return mem
+                }
             }
         }
         return nil
@@ -93,38 +108,64 @@ final class PlayerArtworkLoader {
         Artwork.youtubeFallbackURLs(for: url)
     }
 
-    /// Fits an artwork image's natural aspect ratio inside `(maxWidth, maxHeight)` without cropping
-    /// official square or rectangular album artwork. For 4:3 letterboxed YouTube fallback covers
-    /// (`sddefault`/`hqdefault`/`0.jpg`), snaps the slot to 16:9 so ``PlayerSleeve`` trims ONLY the
-    /// baked-in top/bottom black bars while preserving 100% of the horizontal MV picture.
+    /// Deterministic frame-0 check for whether `song` uses a 16:9 widescreen MV cover versus a
+    /// standard 1:1 official album cover. Decided from `song`'s own metadata/URL before the high-res
+    /// bitmap even finishes downloading so the main Now Playing frame NEVER changes height or jumps
+    /// mid-playback.
+    static func isWidescreenMVCover(song: Song?, urlString: String? = nil, image: UIImage? = nil) -> Bool {
+        let rawThumb = song?.thumbnailUrl
+        // If Google explicitly served a square `w == h` cover (e.g. `=w120-h120` / `=w544-h544`),
+        // `Artwork.uncropped` upgrades it to `=w1200-h1200`, keeping a crisp 1:1 square cover.
+        if Artwork.hasSquareGoogleHint(rawThumb) {
+            return false
+        }
+        // Any YouTube `i.ytimg.com` / `img.youtube.com` video thumbnail is a 16:9 MV cover.
+        if Artwork.isYouTubeVideoThumbnail(rawThumb) || Artwork.isYouTubeVideoThumbnail(urlString) {
+            return true
+        }
+        // Explicitly widescreen Google thumbnail hint (e.g. `=w226-h127`, `=w544-h306`).
+        if Artwork.hasWidescreenGoogleHint(rawThumb) || Artwork.hasWidescreenGoogleHint(urlString) {
+            return true
+        }
+        // Video track with no thumbnail (falls back to `i.ytimg.com/vi/<id>/maxresdefault.jpg`).
+        if let song, song.isVideo {
+            return true
+        }
+        // Fallback once decoded for un-albumed widescreen images (never shrinks official 1:1 albums).
+        if song?.albumId == nil, let image, image.size.width > 0, image.size.height > 0 {
+            return (image.size.width / image.size.height) > 1.22
+        }
+        return false
+    }
+
+    /// Sizes the main Now Playing artwork container:
+    /// - **Official 1:1 album cover** (`!isWidescreenMVCover`): preserves the exact untouched full-width
+    ///   1:1 large square container (`side = min(maxWidth, maxHeight)`).
+    /// - **16:9 MV cover** (`isWidescreenMVCover`): locks immediately on frame 0 to an exact `16:9`
+    ///   container aligned with the controls width (`width = maxWidth, height = width * 9 / 16`), so
+    ///   the container never flattens into a narrow Vevo ribbon, never crops heads, and never jumps
+    ///   or morphs height when the high-res image arrives.
     static func fittedSize(
         for image: UIImage?,
         maxWidth: CGFloat,
         maxHeight: CGFloat,
         minSide: CGFloat,
-        urlString: String? = nil
+        urlString: String? = nil,
+        song: Song? = nil
     ) -> CGSize {
         let w = max(maxWidth, minSide)
         let h = max(maxHeight, minSide)
-        let ratio: CGFloat
-        if let image, image.size.width > 0, image.size.height > 0 {
-            if Artwork.isLetterboxedYouTube4x3(
-                width: Double(image.size.width),
-                height: Double(image.size.height),
-                urlString: urlString
-            ) {
-                ratio = 16.0 / 9.0
+        if isWidescreenMVCover(song: song, urlString: urlString, image: image) {
+            let ratio: CGFloat = 16.0 / 9.0
+            if ratio >= w / h {
+                return CGSize(width: w, height: max(w / ratio, minSide))
             } else {
-                ratio = min(max(image.size.width / image.size.height, 0.62), 1.85)
+                return CGSize(width: max(h * ratio, minSide), height: h)
             }
-        } else {
-            ratio = 1
         }
-        if ratio >= w / h {
-            return CGSize(width: w, height: max(w / ratio, minSide))
-        } else {
-            return CGSize(width: max(h * ratio, minSide), height: h)
-        }
+        // Official 1:1 album artwork: exact untouched full-width square.
+        let side = min(w, h)
+        return CGSize(width: side, height: side)
     }
 
     /// The mini player's cover: what the first frames of a flight show while the player's own
@@ -143,12 +184,13 @@ final class PlayerArtworkLoader {
         if url != self.url {
             self.url = url
             attempt = 0
-            // Two tracks off one album share a cover: keep it on screen rather than blanking it.
-            if url == nil {
-                image = nil
-                cachedStandInKey = nil
-                cachedStandInImage = nil
-            }
+            // Two tracks off one album share a cover URL (`url == self.url`): kept untouched.
+            // When moving to a track with a different cover URL, drop the prior track's bitmap
+            // immediately so `sharedImage(for:)` displays the new track's own cached thumbnail on
+            // frame 0 instead of flashing the previous song's cover.
+            image = nil
+            cachedStandInKey = nil
+            cachedStandInImage = nil
         }
         guard let url else { return }
         if let cached = ArtworkImageCache.shared.memoryImage(for: url) {
@@ -246,10 +288,13 @@ struct PlayerSleeve: View {
     var canvas: CanvasArtwork?
     var isPlaying = false
     var pausedForTransition = false
-    /// True on the full player surface so portrait/landscape rectangular covers render completely
-    /// uncropped inside their aspect-matched slot; overridden to strict 1:1 `.fill` when
-    /// `AppSettings.shared.preferMusicOnly` is enabled.
+    /// True on the full player surface so portrait/landscape rectangular covers render cleanly
+    /// inside their aspect-matched slot.
     var preserveAspectRatio = false
+    /// True when the sleeve is locked to a 16:9 MV container: renders with `.fill` so 1280×720
+    /// `maxresdefault.jpg` fits 100% edge-to-edge and 4:3 letterboxed `sddefault`/`hqdefault`
+    /// trims ONLY baked-in top/bottom black bars with zero head cut-off or flattened ribbons.
+    var isWidescreenMV = false
     var onCanvasRendered: (Bool) -> Void = { _ in }
     var onCanvasFrame: ((ArtworkPixels) -> Void)?
 
@@ -258,16 +303,16 @@ struct PlayerSleeve: View {
         Color.black.opacity(0.18)
             .overlay {
                 if let image {
-                    // For 4:3 letterboxed YouTube fallback thumbnails (`sddefault`/`hqdefault`/`0.jpg`),
-                    // `fittedSize` sets a 16:9 slot so `.fill` trims ONLY the top/bottom black bars
-                    // while keeping 100% of the full horizontal MV composition intact. Official square
-                    // and rectangular album covers render with `.fit` completely uncropped.
+                    // For locked 16:9 MV containers (both 16:9 `maxresdefault` and 4:3 letterboxed
+                    // `sddefault`/`hqdefault`), `.fill` fills the exact 16:9 card edge-to-edge and
+                    // slices off ONLY the baked-in top/bottom black bars. Official 1:1 album covers
+                    // fill their 1:1 container edge-to-edge without distortion.
                     let isBarred4x3 = Artwork.isLetterboxedYouTube4x3(
                         width: Double(image.size.width),
                         height: Double(image.size.height),
                         urlString: imageURL?.absoluteString
                     )
-                    let useFit = preserveAspectRatio && canvas == nil && !isBarred4x3
+                    let useFit = preserveAspectRatio && canvas == nil && !isBarred4x3 && !isWidescreenMV
                     // Keep a single Image identity across Cover ↔ Lyrics transitions so switching
                     // `preserveAspectRatio` never tears down and fades the cover mid-flight.
                     Image(uiImage: image)

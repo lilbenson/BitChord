@@ -102,9 +102,12 @@ struct NowPlayingScreen: View {
             await model.tint.load(url, artPixels: ArtworkSize.player)
         }
         .task(id: canvasKey) {
+            // Keep MV covers WYSIWYG: never let an external Spotify/Apple Canvas clip overwrite
+            // a track that stayed on its original MV artwork mid-playback.
+            let allowCanvasForTrack = canvasAllowed && !(player.currentSong?.isVideo ?? false)
             await model.canvas.load(
                 for: player.currentSong,
-                allowed: canvasAllowed,
+                allowed: allowCanvasForTrack,
                 spotifyFirst: settings.prioritizeSpotifyCanvas,
                 lookup: app.canvas
             )
@@ -225,7 +228,7 @@ struct NowPlayingScreen: View {
 
     private var canvasKey: String {
         let song = player.currentSong
-        return "\(song?.videoId ?? "")|\(song?.albumName ?? "")|\(canvasAllowed)|\(settings.prioritizeSpotifyCanvas)"
+        return "\(song?.videoId ?? "")|\(song?.isVideo ?? false)|\(song?.albumName ?? "")|\(canvasAllowed)|\(settings.prioritizeSpotifyCanvas)"
     }
 }
 
@@ -487,12 +490,22 @@ private struct PortraitPlayer: View {
         let minTopPad: CGFloat = 6
         return GeometryReader { geo in
             let availableForArt = max(geo.size.height - minTopPad - minGap - NowPlayingLayout.headerHeight, NowPlayingLayout.thumbSize)
+            let isMV = PlayerArtworkLoader.isWidescreenMVCover(
+                song: song,
+                urlString: model.artwork.url?.absoluteString ?? song.thumbnailUrl,
+                image: artworkImage
+            )
+            // Keep official 1:1 album art at full `geo.size.width` (untouched large cover size).
+            // For locked 16:9 MV covers, flush-align left & right edges with the title & progress bar.
+            let controlInset = max(Self.portraitControlGutter - Self.portraitArtGutter, 0)
+            let effectiveMaxWidth = isMV ? max(geo.size.width - controlInset * 2, NowPlayingLayout.thumbSize) : geo.size.width
             let artSize = PlayerArtworkLoader.fittedSize(
                 for: artworkImage,
-                maxWidth: geo.size.width,
+                maxWidth: effectiveMaxWidth,
                 maxHeight: min(artCap, availableForArt),
                 minSide: NowPlayingLayout.thumbSize,
-                urlString: model.artwork.url?.absoluteString ?? song.thumbnailUrl
+                urlString: model.artwork.url?.absoluteString ?? song.thumbnailUrl,
+                song: song
             )
             // When the cover is shorter than a square (e.g. 16:9 MV thumbnail), distribute a
             // balanced share of the spare vertical room above the artwork so it floats naturally
@@ -855,6 +868,11 @@ private struct PortraitArtworkOverlay: View {
             if let slot = slots.last(where: { $0.surface == surface }) {
                 let rect = proxy[slot.bounds]
                 let image = model.artwork.sharedImage(for: song)
+                let isWidescreenMV = main && PlayerArtworkLoader.isWidescreenMVCover(
+                    song: song,
+                    urlString: model.artwork.url?.absoluteString ?? song.thumbnailUrl,
+                    image: image
+                )
                 let pose = main && !hero ? ArtworkPose(
                     scale: PlayerArtworkPose.portraitScale(isPlaying: player.playWhenReady),
                     offset: CGSize(width: PlayerSkipSwipe.artworkOffset(translation: model.swipeTranslation), height: -model.queuePull * 36)
@@ -864,10 +882,11 @@ private struct PortraitArtworkOverlay: View {
                         PlayerSleeve(
                             image: image,
                             imageURL: model.artwork.url,
-                            canvas: main ? model.canvas.canvas : nil,
+                            canvas: main && !song.isVideo ? model.canvas.canvas : nil,
                             isPlaying: player.isPlaying,
                             pausedForTransition: router.nowPlaying.isMoving || model.isPaneTransitioning,
                             preserveAspectRatio: main,
+                            isWidescreenMV: isWidescreenMV,
                             onCanvasRendered: { model.canvas.rendered = $0 },
                             onCanvasFrame: onCanvasFrame
                         )

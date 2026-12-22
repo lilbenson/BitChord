@@ -201,9 +201,8 @@ private struct QueueRowView: View {
                     .padding(.leading, -4)
                     .accessibilityHidden(true)
             }
-            // Uncropped thumbnail bounded to 44x44 so portrait album sleeves and 16:9 MV covers
-            // preserve their natural aspect ratio without spilling over the title.
-            ArtworkImage(song: row.song, pixels: ArtworkSize.row, cornerRadius: 6, preserveAspectRatio: true)
+            // Fixed 1:1 rounded square thumbnail (cleanly center-fills and strips 4:3 MV letterbox bars).
+            ArtworkImage(song: row.song, pixels: ArtworkSize.row, cornerRadius: 6)
                 .frame(width: 44, height: 44)
             VStack(alignment: .leading, spacing: 2) {
                 ExplicitSongTitle(song: row.song, font: .body.weight(.semibold), color: .white.opacity(isCurrent ? 1 : 0.92))

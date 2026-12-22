@@ -210,12 +210,160 @@ public struct Song: Codable, Hashable, Sendable, Identifiable {
         return videoId
     }
 
-    /// True when this YouTube row is a music video (or a playlist/chart entry disguised as a song
-    /// with an explicit MV/video title or `i.ytimg.com` video thumbnail and no linked album) that
-    /// should be resolved to its official Official Audio / ATV album counterpart when
-    /// `preferMusicOnly` is enabled.
+    /// Gate 1 (Non-Studio Interceptor): true when `title` or `artist` (uploader/channel) signals a
+    /// live performance, variety/TV broadcast, cover, acoustic/unplugged take, remix, DJ mix,
+    /// karaoke/instrumental, or backing track that must NEVER be converted to a studio album cut.
+    public static func isNonStudioRecording(title: String, artist: String) -> Bool {
+        let lowerTitle = title.lowercased()
+        let lowerArtist = artist.lowercased()
+
+        // CJK non-studio markers (Traditional + Simplified) in title or channel/artist.
+        let cjkMarkers = [
+            "現場", "现场", "純享", "纯享", "翻唱", "伴奏", "純音樂", "纯音乐",
+            "消音", "去人聲", "去人声", "卡拉ok", "演唱會", "演唱会", "音樂節", "音乐节",
+            "舞台", "直拍", "飯拍", "饭拍", "打歌", "綜藝", "综艺",
+            "不插電", "不插电", "木吉他版", "鋼琴版", "钢琴版", "純鋼琴", "纯钢琴",
+            "串燒", "串烧", "dj版", "dj舞曲", "慢搖", "慢摇", "改編版", "改编版",
+            "二創", "二创", "巡演",
+            "我是歌手", "聲生不息", "声生不息", "天賜的聲音", "天赐的声音",
+            "中國好聲音", "中国好声音", "蒙面唱將", "蒙面歌王", "我們的歌", "我们的歌",
+            "時光音樂會", "时光音乐会", "樂隊的夏天", "乐队的夏天",
+            "超級星光大道", "金曲獎", "金曲奖", "春晚", "紅白", "红白"
+        ]
+        for marker in cjkMarkers {
+            if lowerTitle.contains(marker) || lowerArtist.contains(marker) {
+                return true
+            }
+        }
+
+        // TV / Broadcast / Variety / Live-session channels (checked on artist/channel name).
+        let cjkChannelMarkers = [
+            "湖南衛視", "湖南卫视", "芒果tv", "浙江衛視", "浙江卫视", "江蘇衛視", "江苏卫视",
+            "東方衛視", "东方卫视", "央視", "央视", "cctv", "北京衛視", "北京卫视",
+            "騰訊視頻", "腾讯视频", "愛奇藝", "爱奇艺", "優酷", "优酷", "bilibili",
+            "公視", "民視", "三立", "中視", "華視", "台視", "八大電視", "tvbs",
+            "東森", "东森", "tvb", "viu", "娛樂百分百", "聲林之王", "超級偶像",
+            "星光大道", "歌手官方", "好聲音", "好声音", "夢想的聲音", "梦想的声音"
+        ]
+        for channel in cjkChannelMarkers {
+            if lowerArtist.contains(channel) {
+                return true
+            }
+        }
+
+        // English non-studio whole-word / phrase markers in title or artist/channel.
+        let englishNonStudioPhrases = [
+            "unplugged", "acoustic", "remix", "remixes", "rmx", "mashup", "bootleg",
+            "karaoke", "ktv", "instrumental", "backing track", "minus one",
+            "cover", "tribute", "parody", "sped up", "slowed", "nightcore",
+            "8d audio", "8d", "lofi", "lo-fi", "acapella", "acappella", "a cappella",
+            "vocals only", "vocal only", "fancam", "dj",
+            "tiny desk", "first take", "killing voice", "colors show", "live lounge",
+            "vevo live", "mtv unplugged", "it's live", "its live", "in concert", "concert"
+        ]
+        for phrase in englishNonStudioPhrases {
+            if containsASCIIWordOrPhrase(phrase, in: lowerTitle) || containsASCIIWordOrPhrase(phrase, in: lowerArtist) {
+                return true
+            }
+        }
+
+        // English broadcast / variety / live-session channel markers (artist/channel only).
+        let englishChannelMarkers = [
+            "kbs", "mbc", "sbs", "mnet", "m2", "jtbc", "tvn", "dingo", "npr",
+            "bbc", "mtv", "snl", "kexp", "audiotree", "boiler room", "cercle",
+            "mahogany", "sofar", "sing king", "karafun", "tonight show", "late show",
+            "jimmy fallon", "jimmy kimmel", "stephen colbert", "graham norton",
+            "jools holland", "the first take", "a colors show", "saturday night live"
+        ]
+        for channel in englishChannelMarkers {
+            if containsASCIIWordOrPhrase(channel, in: lowerArtist) {
+                return true
+            }
+        }
+
+        // Live-performance detection in title (careful not to false-match titles like "Live Forever").
+        if hasLivePerformanceMarker(rawTitle: title, lowerTitle: lowerTitle) {
+            return true
+        }
+        return false
+    }
+
+    private static func isASCIIAlnum(_ ch: Character) -> Bool {
+        guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else { return false }
+        let v = scalar.value
+        return (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122)
+    }
+
+    private static func containsASCIIWordOrPhrase(_ phrase: String, in lower: String) -> Bool {
+        var searchStart = lower.startIndex
+        while let range = lower.range(of: phrase, range: searchStart..<lower.endIndex) {
+            let leftOK = range.lowerBound == lower.startIndex || !isASCIIAlnum(lower[lower.index(before: range.lowerBound)])
+            let rightOK = range.upperBound == lower.endIndex || !isASCIIAlnum(lower[range.upperBound])
+            if leftOK && rightOK { return true }
+            searchStart = range.upperBound
+        }
+        return false
+    }
+
+    private static func hasLivePerformanceMarker(rawTitle: String, lowerTitle: String) -> Bool {
+        // Explicit uppercase "LIVE" token (e.g. "Song LIVE", "[LIVE]").
+        var searchStart = rawTitle.startIndex
+        while let range = rawTitle.range(of: "LIVE", range: searchStart..<rawTitle.endIndex) {
+            let leftOK = range.lowerBound == rawTitle.startIndex || !isASCIIAlnum(rawTitle[rawTitle.index(before: range.lowerBound)])
+            let rightOK = range.upperBound == rawTitle.endIndex || !isASCIIAlnum(rawTitle[range.upperBound])
+            if leftOK && rightOK { return true }
+            searchStart = range.upperBound
+        }
+        // Explicit live-performance phrases.
+        let livePhrases = [
+            "live at", "live from", "live in", "live on", "live session", "live sessions",
+            "live performance", "live version", "live video", "live audio", "live show",
+            "live tour", "live 19", "live 20", "on stage", "bbc radio"
+        ]
+        for phrase in livePhrases where containsASCIIWordOrPhrase(phrase, in: lowerTitle) {
+            return true
+        }
+        // Bracketed or separator-prefixed/trailing "live" token (e.g. "(Live)", "- Live", "| Live").
+        let openDelimiters: Set<Character> = ["(", "[", "（", "【", "-", "–", "—", "|", "/", "@"]
+        let closeDelimiters: Set<Character> = [")", "]", "）", "】", "-", "–", "—", "|", "/"]
+        var idx = lowerTitle.startIndex
+        while let range = lowerTitle.range(of: "live", range: idx..<lowerTitle.endIndex) {
+            let leftOK = range.lowerBound == lowerTitle.startIndex || !isASCIIAlnum(lowerTitle[lowerTitle.index(before: range.lowerBound)])
+            let rightOK = range.upperBound == lowerTitle.endIndex || !isASCIIAlnum(lowerTitle[range.upperBound])
+            if leftOK && rightOK {
+                // Preceded by bracket or separator (skipping whitespace)
+                var prev = range.lowerBound
+                while prev > lowerTitle.startIndex {
+                    let before = lowerTitle.index(before: prev)
+                    if lowerTitle[before].isWhitespace {
+                        prev = before
+                    } else {
+                        if openDelimiters.contains(lowerTitle[before]) { return true }
+                        break
+                    }
+                }
+                // Trailing "live" or followed by closing bracket/separator (skipping whitespace)
+                var next = range.upperBound
+                while next < lowerTitle.endIndex && lowerTitle[next].isWhitespace {
+                    next = lowerTitle.index(after: next)
+                }
+                if next == lowerTitle.endIndex || closeDelimiters.contains(lowerTitle[next]) {
+                    return true
+                }
+            }
+            idx = range.upperBound
+        }
+        return false
+    }
+
+    /// True when this YouTube row is a studio music video (or a playlist/chart entry disguised as a
+    /// song with an explicit MV/video title or `i.ytimg.com` video thumbnail and no linked album)
+    /// that should be resolved to its official Official Audio / ATV album counterpart when
+    /// `preferMusicOnly` is enabled. Non-studio recordings (Live / Cover / Remix / Acoustic / DJ /
+    /// Karaoke / TV variety channels) are intercepted at Gate 1 and return `false`.
     public var needsOfficialAudioLookup: Bool {
         if localUri != nil || videoId.hasPrefix("src:") { return false }
+        if Self.isNonStudioRecording(title: title, artist: artist) { return false }
         if isVideo { return true }
         // Official album-linked YouTube Music ATV tracks already carry an albumId and 1:1 art.
         guard albumId == nil else { return false }
@@ -440,14 +588,57 @@ public enum Artwork {
         return primary.replacing(sizeHint, with: "w\(px)-h\(px)")
     }
 
-    /// `url` rewritten to preserve the cover's native aspect ratio (no server-side 1:1 crop) with
-    /// its longest edge capped at `px` pixels. Pure string parsing — never compiles regexes.
-    ///
-    /// - Google / YouTube Music (`googleusercontent.com`, `ggpht.com`): replaces the trailing
-    ///   `=w...-h...` parameter with `=s<px>-l<quality>-rj`, preserving both square 1:1 album covers
-    ///   and genuinely rectangular album/single designs intact.
-    /// - YouTube video thumbnails (`i.ytimg.com/vi/`): always selects the official high-resolution
-    ///   custom start thumbnail (`maxresdefault.jpg`), filtering out random mid-video frames
+    /// True when `urlString` points to YouTube's video thumbnail CDN (`i.ytimg.com` / `img.youtube.com`).
+    public static func isYouTubeVideoThumbnail(_ urlString: String?) -> Bool {
+        guard let lower = urlString?.lowercased() else { return false }
+        return lower.contains("i.ytimg.com/") || lower.contains("img.youtube.com/")
+    }
+
+    /// Parses an explicit `w<W>-h<H>` dimension hint from a Google `googleusercontent.com` /
+    /// `ggpht.com` thumbnail URL using pure character scanning (zero regex).
+    public static func parsedGoogleSizeHint(in urlString: String?) -> (width: Int, height: Int)? {
+        guard let urlString,
+              let eqIndex = urlString.lastIndex(of: "=") else { return nil }
+        let params = urlString[urlString.index(after: eqIndex)...]
+        let tokens = params.split(separator: "-")
+        var width: Int?
+        var height: Int?
+        for token in tokens {
+            if token.hasPrefix("w"), let v = Int(token.dropFirst()), v > 0 {
+                width = v
+            } else if token.hasPrefix("h"), let v = Int(token.dropFirst()), v > 0 {
+                height = v
+            }
+        }
+        if let width, let height { return (width, height) }
+        return nil
+    }
+
+    /// True when a `googleusercontent.com` / `ggpht.com` URL explicitly specifies square `w == h`
+    /// dimensions (within 10% tolerance), e.g. `=w120-h120-l90-rj` or `=w544-h544-l90-rj`.
+    public static func hasSquareGoogleHint(_ urlString: String?) -> Bool {
+        guard let hint = parsedGoogleSizeHint(in: urlString) else { return false }
+        let hi = max(hint.width, hint.height)
+        return abs(hint.width - hint.height) <= max(hi / 10, 1)
+    }
+
+    /// True when a `googleusercontent.com` / `ggpht.com` URL explicitly specifies widescreen
+    /// dimensions (`width / height > 1.22`), e.g. `=w226-h127-l90-rj` or `=w544-h306-l90-rj`.
+    public static func hasWidescreenGoogleHint(_ urlString: String?) -> Bool {
+        guard let hint = parsedGoogleSizeHint(in: urlString) else { return false }
+        return Double(hint.width) / Double(hint.height) > 1.22
+    }
+
+    /// `url` rewritten to upgrade ONLY the resolution of the exact same cover image (never swapping
+    /// to another image subject):
+    /// - Google / YouTube Music (`googleusercontent.com`, `ggpht.com`):
+    ///   - If the original URL already carries square dimensions (`w == h`, e.g. `=w120-h120-l90-rj`),
+    ///     upgrades to `=w<px>-h<px>-l<quality>-rj` (capped at 1200 px for player clarity) so the
+    ///     exact same 1:1 framing is preserved without unexpectedly revealing an uncropped wide banner.
+    ///   - If the original URL is rectangular (`w != h`, e.g. 16:9 `=w226-h127`) or carries no `w-h`
+    ///     hint, upgrades to `=s<px>-l<quality>-rj`, keeping its native aspect ratio intact.
+    /// - YouTube video thumbnails (`i.ytimg.com/vi/<videoId>/...`): strictly keeps the same
+    ///   `<videoId>` and selects `maxresdefault.jpg`, filtering out random mid-video frames
     ///   (`/1.jpg`–`/3.jpg`, `/hq1`–`/sd3`); callers fall back through ``youtubeFallbackURLs(for:)``
     ///   (`sddefault.jpg` -> `hqdefault.jpg` -> `0.jpg`) on 404.
     public static func uncropped(_ url: String?, maxPixels px: Int, fallbackVideoId: String? = nil) -> String? {
@@ -455,11 +646,18 @@ public enum Artwork {
         let lower = primary.lowercased()
         if lower.contains("googleusercontent.com") || lower.contains("ggpht.com") {
             let quality = px >= 500 ? 95 : 90
+            let isSquareOriginal = hasSquareGoogleHint(primary)
+            let prefix: String
             if let eqIndex = primary.lastIndex(of: "=") {
-                let prefix = String(primary[..<eqIndex])
-                return "\(prefix)=s\(px)-l\(quality)-rj"
+                prefix = String(primary[..<eqIndex])
+            } else {
+                prefix = primary
             }
-            return "\(primary)=s\(px)-l\(quality)-rj"
+            if isSquareOriginal {
+                let side = min(px, 1200)
+                return "\(prefix)=w\(side)-h\(side)-l\(quality)-rj"
+            }
+            return "\(prefix)=s\(px)-l\(quality)-rj"
         }
         return primary
     }

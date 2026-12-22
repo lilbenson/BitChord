@@ -261,13 +261,51 @@ final class TrackMatcherTests: XCTestCase {
     }
 
     func testManualVideoAudioSwitchAcceptsTheOfficialSongDespiteALongVisualIntro() {
-        let target = TrackMatcher.Target("Big Dawgs", "Hanumankind, Kalmi", durationSec: 391, isVideo: true)
+        let target = TrackMatcher.Target("Big Dawgs", "Hanumankind, Kalmi", durationSec: 275, isVideo: true)
         var officialAudio = song("Big Dawgs", "Hanumankind, Kalmi", "3:11")
         officialAudio.videoId = "official-audio"
-        var cover = song("Big Dawgs", "Unrelated Cover Artist", "6:31")
+        officialAudio.albumId = "MPREb_official"
+        var cover = song("Big Dawgs", "Unrelated Cover Artist", "4:35")
         cover.videoId = "cover"
         XCTAssertNil(TrackMatcher.best([officialAudio, cover], target))
         XCTAssertEqual(TrackMatcher.bestOfficialAudioForVideo([cover, officialAudio], target), officialAudio)
+    }
+
+    func testOfficialAudioMatcherRejectsDJMismatchShortSnippetAndNonStudioRecordings() {
+        // Bug A: "Wham! - Last Christmas" must NEVER match "DJ Wham Bam".
+        let whamTarget = TrackMatcher.Target("Last Christmas", "Wham!", durationSec: 263, isVideo: true)
+        var djWham = song("Last Christmas", "DJ Wham Bam", "4:22")
+        djWham.videoId = "dj-wham-bam"
+        djWham.albumId = "MPREb_fake"
+        var realWham = song("Last Christmas", "Wham!", "4:23")
+        realWham.videoId = "real-wham"
+        realWham.albumId = "MPREb_real"
+        XCTAssertNil(TrackMatcher.bestOfficialAudioForVideo([djWham], whamTarget))
+        XCTAssertEqual(TrackMatcher.bestOfficialAudioForVideo([djWham, realWham], whamTarget), realWham)
+        XCTAssertFalse(matches(djWham, "Last Christmas", "Wham!", 263))
+
+        // Bug B: "Laufey - Winter Wonderland" (2:30 = 150s) must NEVER match a 0:16 snippet (< 45s / < 65%).
+        let laufeyTarget = TrackMatcher.Target("Winter Wonderland", "Laufey", durationSec: 150, isVideo: true)
+        var teaser = song("Winter Wonderland", "Laufey", "0:16")
+        teaser.videoId = "laufey-teaser"
+        teaser.albumId = "MPREb_teaser"
+        var tooShort = song("Winter Wonderland", "Laufey", "1:30")
+        tooShort.videoId = "laufey-90s"
+        tooShort.albumId = "MPREb_90s"
+        var fullStudio = song("Winter Wonderland", "Laufey", "2:28")
+        fullStudio.videoId = "laufey-full"
+        fullStudio.albumId = "MPREb_full"
+        XCTAssertNil(TrackMatcher.bestOfficialAudioForVideo([teaser, tooShort], laufeyTarget))
+        XCTAssertEqual(TrackMatcher.bestOfficialAudioForVideo([teaser, tooShort, fullStudio], laufeyTarget), fullStudio)
+
+        // Gate 1: Non-studio performances (Live / 純享 / Cover / Acoustic / Remix / DJ / TV channels) skip conversion.
+        XCTAssertTrue(Song.isNonStudioRecording(title: "Last Christmas (Live at Wembley)", artist: "Wham!"))
+        XCTAssertTrue(Song.isNonStudioRecording(title: "泡沫 純享版", artist: "湖南衛視芒果TV官方頻道"))
+        XCTAssertTrue(Song.isNonStudioRecording(title: "Winter Wonderland (Acoustic Cover)", artist: "Someone"))
+        XCTAssertTrue(Song.isNonStudioRecording(title: "All I Want For Christmas Is You (DJ Remix)", artist: "DJ Club"))
+        XCTAssertFalse(Song.isNonStudioRecording(title: "Live Forever (Official Video)", artist: "Oasis"))
+        let liveTarget = TrackMatcher.Target("Last Christmas (Live)", "Wham!", durationSec: 263, isVideo: true)
+        XCTAssertNil(TrackMatcher.bestOfficialAudioForVideo([realWham], liveTarget))
     }
 
     func testHasNothingToOfferWhenNoCandidateIsTheRecording() {

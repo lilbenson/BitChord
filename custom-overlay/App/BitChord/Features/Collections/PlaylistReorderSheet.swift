@@ -536,7 +536,7 @@ private struct EditTrackRow: View {
             }
             .buttonStyle(.borderless)
             .accessibilityLabel(isSelected ? "Deselect" : "Select")
-            ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: 7, preserveAspectRatio: true)
+            ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: 7)
                 .frame(width: 44, height: 44)
             VStack(alignment: .leading, spacing: 2) {
                 ExplicitSongTitle(song: song, font: CollectionsType.title)

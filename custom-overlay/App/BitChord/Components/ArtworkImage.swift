@@ -176,8 +176,19 @@ final class ArtworkImageCache: @unchecked Sendable {
         guard let (data, response) = try? await session.data(from: url),
               (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
               // An error page served with a 200 must not be cached as the cover.
-              CGImageSourceCreateWithData(data as CFData, nil).flatMap(CGImageSourceGetType) != nil
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetType(source) != nil
         else { return nil }
+        // YouTube occasionally answers missing `maxresdefault.jpg` with a 120×90 gray placeholder
+        // image (HTTP 200) instead of 404; reject it so callers cleanly advance to `sddefault.jpg`
+        // -> `hqdefault.jpg`.
+        if Artwork.isYouTubeVideoThumbnail(url.absoluteString),
+           let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let w = props[kCGImagePropertyPixelWidth] as? Int,
+           let h = props[kCGImagePropertyPixelHeight] as? Int,
+           w <= 120, h <= 90 {
+            return nil
+        }
         try? data.write(to: file, options: .atomic)
         trimIfNeeded()
         return data

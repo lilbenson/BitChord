@@ -1,6 +1,14 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+- 強化「優先播放純音樂版本」三分流守門員，徹底根治誤配與短片段問題：
+  - 第一關非錄音室攔截（`Song.isNonStudioRecording`）：標題或頻道含 `LIVE`、現場、純享、翻唱、`Cover`、`Acoustic`、`Unplugged`、`Remix`、`DJ`、伴奏、`Karaoke` 或電視台／綜藝官方頻道時，直接跳過轉換並保留原音軌與原封面
+  - 第二關三重嚴格驗證（`TrackMatcher.bestOfficialAudioForVideo` ＋ `YTMusicRepository.resolveAudio`）：改用正規化主歌手精準比對並剔除多出的 `DJ`/`Cover`/`Remix`/`Tribute` 詞彙（根治 `Wham! - Last Christmas` 誤配成 `DJ Wham Bam`）；強制片長防呆淘汰 `< 45 秒`、短於原曲 `65%` 或異常過長候選（根治 `Laufey - Winter Wonderland` 2:30 誤配成 0:16 短片段）；禁止透過寬鬆 `bestMatch` 或未掛專輯之 `i.ytimg.com` 影片繞過驗證
+  - 第三關安全退回：無高信心度官方錄音室專輯匹配時不硬湊，直接保留原曲與原 MV 封面
+- 修正 MV 封面「所見即所得」高畫質升級與固定 16:9 鎖定容器（根治 `Mariah Carey` 扁長條 `vevo` 橫幅與播放中途二次變形跳動）：
+  - `Artwork.uncropped` 僅升級同一張圖的解析度（`lh3.googleusercontent.com` 正方形原圖升為 `=w1200-h1200-l95-rj`、寬屏原圖維持原比例高畫質；`i.ytimg.com` 僅針對同一個 `videoId` 依序抓取 `maxresdefault.jpg` → `sddefault.jpg` → `hqdefault.jpg` → `0.jpg` 並過濾 120×90 假佔位圖與隨機中段影格），且對維持 MV 的曲目停用外部 Canvas 覆蓋並於切歌時清除上一首殘圖
+  - `PlayerArtworkLoader` 與 `NowPlayingScreen`／`LandscapePlayer` 完整保留 1:1 官方專輯滿版大封面不動；16:9 MV 封面自首幀即鎖定與標題／進度條左右切齊的固定 16:9 圓角容器並以 `.fill` 滿版去黑邊呈現，杜絕扁長條、切頭與載入後高度跳動
+- 統一歌單列表（`SongRow`、`PlaylistSongRow`、`CompactSongRow`、`SuggestedSongRow`、排行榜、佇列、重排與版本選單）與 `MiniPlayer` 小縮圖為固定 1:1 圓角正方形置中去黑邊填滿，維持列表視覺筆直整齊
 
 ## [1.3.59] - 2026-12-22
 - 還原播放頁直向大封面原始滿版尺寸與左右邊距（修正上一版 `settledMainHeight` 對 `proxy.size.height` 重複扣除安全區高度導致封面縮成約 70% 與下方留白過大的問題），並完整保留封面 ↔ 歌詞雙標題互斥淡入淡出、轉場期間暫停跑馬燈與單行歌詞不疊影等動畫修正

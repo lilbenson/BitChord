@@ -313,24 +313,56 @@ public enum TrackMatcher {
         ranked(candidates, target).first
     }
 
-    /// The catalogue counterpart for a music-video upload the listener explicitly switched to audio.
+    /// Three-gate strict matcher for MV -> Official Studio Audio conversion (`preferMusicOnly`):
     ///
-    /// A video and its song can differ by well over a minute (intro, outro, dialogue), which the
-    /// ordinary matcher must reject. Here an exact recording title, identical version markers and a
-    /// shared artist establish the relationship; duration only ranks equivalent releases. A cover,
-    /// remix or karaoke version still can't cross the switch.
+    /// - **Gate 1 (Non-studio interceptor)**: Immediately returns `nil` if the source MV is a
+    ///   Live / Cover / Acoustic / Unplugged / Remix / DJ / Karaoke / TV variety recording.
+    /// - **Gate 2 (Strict Artist + Title + Duration triple verification)**:
+    ///   - Exact core title & zero studio-mismatch version markers.
+    ///   - Strict primary artist equality after punctuation/case/channel-suffix normalization
+    ///     (no loose substring containment: `"Wham!"` NEVER matches `"DJ Wham Bam"` or covers/tributes).
+    ///   - Strict duration sanity guard: rejects candidates without duration, `< 45 s`, `< 65%` of
+    ///     original MV runtime (eliminates 2:30 -> 0:16 teasers), or implausibly longer than the MV
+    ///     (`> expected + 45 s` or `> 1.30x`).
+    ///   - Rejects video rows, non-studio candidates, and un-albumed `i.ytimg.com` disguised videos.
+    /// - **Gate 3 (Safe fallback)**: Returns `nil` whenever no high-confidence studio match exists
+    ///   so the caller keeps the original audio and original MV cover.
     public static func bestOfficialAudioForVideo(_ candidates: [Song], _ target: Target) -> Song? {
+        // Gate 1: Non-studio performances never convert to studio album tracks.
+        guard !Song.isNonStudioRecording(title: target.title, artist: target.artist) else { return nil }
         let wanted = parseTitle(target.title, artist: target.artist)
-        guard !wanted.core.isEmpty else { return nil }
+        guard !wanted.core.isEmpty, wanted.versions.isEmpty else { return nil }
+
         let scored: [(Song, Int)] = candidates.compactMap { candidate in
-            let got = parseTitle(candidate.title, artist: candidate.artist)
-            guard wanted.core == got.core, wanted.versions == got.versions,
-                  let artist = artistScore(target.artist, candidate.artist) else { return nil }
-            var duration = 0
-            if let expected = target.durationSec {
-                duration = secondsOf(candidate.durationText).map { -abs(expected - $0) } ?? -120
+            guard !candidate.isVideo else { return nil }
+            if let targetId = target.videoId, !targetId.isEmpty, candidate.videoId == targetId { return nil }
+            // Reject non-studio candidates (DJ / Remix / Cover / Tribute / Karaoke / Live / Acoustic).
+            guard !Song.isNonStudioRecording(title: candidate.title, artist: candidate.artist) else { return nil }
+            // Reject disguised video uploads carrying an i.ytimg.com video frame and no album link.
+            if candidate.albumId == nil, Artwork.isYouTubeVideoThumbnail(candidate.thumbnailUrl) {
+                return nil
             }
-            return (candidate, artist * 1_000 + duration)
+
+            let got = parseTitle(candidate.title, artist: candidate.artist)
+            guard wanted.core == got.core, got.versions.isEmpty else { return nil }
+
+            // Gate 2a: Strict primary artist verification (zero loose substring false matches).
+            guard let artistPoints = strictOfficialArtistScore(target, candidate.artist) else { return nil }
+
+            // Gate 2b: Strict duration floor (>= 45 s) & ratio guard (>= 65% of original, not vastly longer).
+            guard let candSec = secondsOf(candidate.durationText), candSec >= 45 else { return nil }
+            var durationScorePoints = 0
+            if let expected = target.durationSec, expected > 0 {
+                let minAllowed = max(45.0, Double(expected) * 0.65)
+                guard Double(candSec) >= minAllowed else { return nil }
+                let maxAllowed = min(Double(expected) + 45.0, Double(expected) * 1.30)
+                guard Double(candSec) <= maxAllowed else { return nil }
+                durationScorePoints = -abs(expected - candSec)
+            }
+
+            let albumBonus = candidate.albumId != nil ? 500 : 0
+            let squareGoogleBonus = (candidate.thumbnailUrl?.lowercased().contains("googleusercontent.com") == true) ? 200 : 0
+            return (candidate, artistPoints * 1_000 + albumBonus + squareGoogleBonus + durationScorePoints)
         }
         return stableSortedDescending(scored).first?.0
     }
@@ -647,7 +679,89 @@ public enum TrackMatcher {
         )
     }
 
-    private static func sameArtist(_ a: [String], _ b: [String]) -> Bool { runOf(a, b) || runOf(b, a) }
+    private static let disqualifyingArtistTokens: Set<String> = [
+        "dj", "remix", "remixes", "rmx", "cover", "covers", "tribute", "karaoke",
+        "instrumental", "backing", "nightcore", "lofi", "8d", "lullaby", "kids",
+        "chipmunks", "musicbox", "parody", "synthesia"
+    ]
+
+    private static func sameArtist(_ a: [String], _ b: [String]) -> Bool {
+        // Never treat "Wham!" as matching "DJ Wham Bam" or "Wham Tribute Band" when one side adds
+        // a DJ / cover / remix / tribute / karaoke modifier absent from the other side.
+        let aBad = Set(a).intersection(disqualifyingArtistTokens)
+        let bBad = Set(b).intersection(disqualifyingArtistTokens)
+        if aBad != bBad { return false }
+        return runOf(a, b) || runOf(b, a)
+    }
+
+    /// Strict artist verification for MV -> Official Studio Audio conversion:
+    /// requires normalized exact equality on the primary credited artist (no loose substring
+    /// `runOf` match), rejects any added DJ/cover/tribute/karaoke artist tokens, and strips only
+    /// harmless YouTube uploader suffixes (`- Topic`, `VEVO`, `Official`) from the source MV side.
+    private static func strictOfficialArtistScore(_ target: Target, _ gotRaw: String) -> Int? {
+        var wantedVariants = [target.artist]
+        if let alt = target.alternateArtist, alt.nonBlank != nil {
+            wantedVariants.append(alt)
+        }
+        let gotList = normalizedArtistList(gotRaw, stripYouTubeChannelSuffix: false)
+        guard let gotPrimary = gotList.first else { return nil }
+
+        // Reject if candidate artist carries any disqualifying DJ/cover/tribute/karaoke token.
+        let gotAllTokens = Set(gotList.flatMap { $0 })
+        let wantedAllTokens = Set(wantedVariants.flatMap { normalizedArtistList($0, stripYouTubeChannelSuffix: true).flatMap { $0 } })
+        if !gotAllTokens.intersection(disqualifyingArtistTokens).subtracting(wantedAllTokens).isEmpty {
+            return nil
+        }
+
+        var bestScore: Int?
+        for wantedRaw in wantedVariants {
+            let wantList = normalizedArtistList(wantedRaw, stripYouTubeChannelSuffix: true)
+            guard let wantPrimary = wantList.first else { continue }
+            let primaryExact = exactArtistTokensMatch(wantPrimary, gotPrimary)
+            let mutualCollabExact = !primaryExact
+                && wantList.count > 1
+                && gotList.contains(where: { exactArtistTokensMatch(wantPrimary, $0) })
+                && wantList.contains(where: { exactArtistTokensMatch(gotPrimary, $0) })
+            guard primaryExact || mutualCollabExact else { continue }
+            let allMatch = wantList.count == gotList.count
+                && wantList.allSatisfy { w in gotList.contains { exactArtistTokensMatch(w, $0) } }
+            let points = allMatch ? artistExact : (primaryExact ? 18 : artistShared)
+            bestScore = max(bestScore ?? 0, points)
+        }
+        return bestScore
+    }
+
+    private static func exactArtistTokensMatch(_ a: [String], _ b: [String]) -> Bool {
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        if a == b { return true }
+        return a.joined() == b.joined()
+    }
+
+    private static func normalizedArtistList(_ raw: String, stripYouTubeChannelSuffix: Bool) -> [[String]] {
+        var cleaned = normalizeScript(raw.lowercased()).trimmingCharacters(in: .whitespacesAndNewlines)
+        if stripYouTubeChannelSuffix {
+            for suffix in [" - topic", " topic", " official channel", " official"] {
+                if cleaned.hasSuffix(suffix) {
+                    cleaned = String(cleaned.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
+        return artistSeparators.split(cleaned)
+            .map { segment -> [String] in
+                var tokens = wordSplit.split(segment)
+                    .map { nonAlnum.replacing(in: $0, with: "") }
+                    .filter { !$0.isEmpty }
+                if stripYouTubeChannelSuffix, let last = tokens.last {
+                    if last == "vevo", tokens.count > 1 {
+                        tokens.removeLast()
+                    } else if last.hasSuffix("vevo"), last.count > 4 {
+                        tokens[tokens.count - 1] = String(last.dropLast(4))
+                    }
+                }
+                return tokens.filter { !$0.isEmpty }
+            }
+            .filter { !$0.isEmpty }
+    }
 
     /// Whether `outer` contains `inner` as a run of whole words.
     private static func runOf(_ outer: [String], _ inner: [String]) -> Bool {

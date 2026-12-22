@@ -77,7 +77,7 @@ struct MiniPlayer: View {
         let nextDim: CGFloat = 34
 
         let bar = HStack(spacing: isInline ? 8 : 10) {
-            ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: artworkCorner, preserveAspectRatio: true)
+            ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: artworkCorner)
                 .frame(width: artworkSize, height: artworkSize)
                 .opacity(router.nowPlaying.coversMiniArt ? 0 : 1)
                 .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { rect in

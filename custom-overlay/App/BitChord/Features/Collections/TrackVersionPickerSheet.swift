@@ -225,7 +225,7 @@ struct TrackVersionPickerSheet: View {
     private var controlsHeader: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: 6, preserveAspectRatio: true)
+                ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: 6)
                     .frame(width: 40, height: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(song.title)
@@ -297,7 +297,7 @@ struct TrackVersionPickerSheet: View {
             select(candidate)
         } label: {
             HStack(spacing: 12) {
-                ArtworkImage(song: candidate.song, pixels: ArtworkSize.row, cornerRadius: 7, preserveAspectRatio: true)
+                ArtworkImage(song: candidate.song, pixels: ArtworkSize.row, cornerRadius: 7)
                     .frame(width: 52, height: 52)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {

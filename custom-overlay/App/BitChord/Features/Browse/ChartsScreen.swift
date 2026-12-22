@@ -733,7 +733,7 @@ private struct ChartTrackRow: View {
             }
             .frame(width: 28, alignment: .center)
 
-            ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: AppTheme.artCorner, preserveAspectRatio: true)
+            ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: AppTheme.artCorner)
                 .frame(width: 48, height: 48)
 
             VStack(alignment: .leading, spacing: 2) {
