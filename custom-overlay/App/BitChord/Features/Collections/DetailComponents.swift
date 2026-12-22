@@ -109,9 +109,16 @@ struct DetailArtworkHeaderBackground: View {
     /// it is being read.
     var canvas: CanvasArtwork?
     var customImage: UIImage? = nil
+    /// Editorial poster cover used when opening a playlist from the Home seasonal/festival shelf.
+    var seasonalPoster: SeasonalPosterDescriptor? = nil
+    /// True on Album detail pages so genuinely rectangular official album covers can float cleanly
+    /// uncropped over a blurred cover backdrop instead of getting cropped to square.
+    var isAlbum: Bool = false
     /// Safe-area top inset so stretchy pull-down measures displacement from the physical top edge
     /// (`minY + topInset > 0`) and sizes the top legibility scrim above status bar / nav buttons.
     var topInset: CGFloat = 0
+
+    @State private var albumCoverImage: UIImage?
 
     var body: some View {
         GeometryReader { headerGeo in
@@ -177,6 +184,15 @@ struct DetailArtworkHeaderBackground: View {
         }
         .frame(height: artHeight + detailHeaderDrop, alignment: .top)
         .accessibilityHidden(true)
+        .task(id: isAlbum ? artwork : nil) {
+            guard isAlbum, let raw = artwork,
+                  let resolved = Artwork.uncropped(raw, maxPixels: ArtworkSize.header),
+                  let url = URL(string: resolved) else {
+                albumCoverImage = nil
+                return
+            }
+            albumCoverImage = await ArtworkImageCache.shared.image(for: url, pixels: ArtworkSize.header)
+        }
     }
 
     @ViewBuilder
@@ -188,6 +204,38 @@ struct DetailArtworkHeaderBackground: View {
                 .frame(width: width, height: height)
                 .clipped()
                 .background(palette.elevatedColor)
+        } else if let seasonalPoster {
+            SeasonalEditorialPosterView(descriptor: seasonalPoster, cornerRadius: 0, isHeader: true)
+                .frame(width: width, height: height)
+                .clipped()
+        } else if isAlbum, let img = albumCoverImage,
+                  Artwork.isRectangularCover(width: Double(img.size.width), height: Double(img.size.height)) {
+            // Preserve genuinely rectangular official album covers completely uncropped over a
+            // matching soft-blurred backdrop so cover typography and framing are never cut off.
+            let cardMaxW = max(width - 48, 120)
+            let cardMaxH = max(height - topInset - 92, 120)
+            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+            ZStack {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: width, height: height)
+                    .blur(radius: 34)
+                    .overlay(Color.black.opacity(0.28))
+                    .clipped()
+                Image(uiImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: cardMaxW, maxHeight: cardMaxH)
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6))
+                    .shadow(color: .black.opacity(0.38), radius: 18, y: 8)
+                    .padding(.top, max(topInset * 0.5, 12))
+                    .padding(.bottom, 58)
+            }
+            .frame(width: width, height: height)
+            .clipped()
+            .background(palette.elevatedColor)
         } else {
             ArtworkImage(artwork, pixels: ArtworkSize.header, cornerRadius: 0)
                 .frame(width: width, height: height)

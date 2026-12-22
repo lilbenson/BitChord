@@ -50,7 +50,7 @@ struct LandscapePlayer: View {
                         maxWidth: geo.size.width * 0.96,
                         maxHeight: geo.size.height * 0.88,
                         minSide: NowPlayingLayout.thumbSize,
-                        forceSquare: settings.preferMusicOnly
+                        urlString: model.artwork.url?.absoluteString ?? song.thumbnailUrl
                     )
                     sleeve(size: artSize)
                         .animation(.easeInOut(duration: 0.25), value: artSize)

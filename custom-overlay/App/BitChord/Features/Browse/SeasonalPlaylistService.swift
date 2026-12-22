@@ -122,6 +122,178 @@ enum SeasonalTheme: String, Codable, CaseIterable, Hashable, Sendable {
         }
     }
 
+    /// Multi-layer dark editorial poster gradient stops (3 coordinated colors per variant)
+    /// designed in Apple Music / Spotify editorial playlist style.
+    func posterPalette(variant: Int) -> (top: Color, mid: Color, bottom: Color, glow: Color) {
+        let idx = abs(variant) % 4
+        switch self {
+        case .christmas:
+            switch idx {
+            case 0: // 酒紅 × 松綠 × 冬夜靛藍
+                return (Color(red: 0.40, green: 0.08, blue: 0.15), Color(red: 0.08, green: 0.23, blue: 0.18), Color(red: 0.06, green: 0.10, blue: 0.20), Color(red: 0.96, green: 0.36, blue: 0.40))
+            case 1: // 深松林綠 × 暖金琥珀 × 夜藍
+                return (Color(red: 0.07, green: 0.25, blue: 0.19), Color(red: 0.12, green: 0.17, blue: 0.28), Color(red: 0.06, green: 0.08, blue: 0.15), Color(red: 0.96, green: 0.76, blue: 0.36))
+            case 2: // 冬季靛藍 × 絲絨酒紅 × 深夜黑
+                return (Color(red: 0.10, green: 0.17, blue: 0.34), Color(red: 0.32, green: 0.09, blue: 0.17), Color(red: 0.07, green: 0.07, blue: 0.13), Color(red: 0.58, green: 0.78, blue: 1.00))
+            default: // 暖爐紅棕 × 松針綠 × 炭夜
+                return (Color(red: 0.45, green: 0.14, blue: 0.14), Color(red: 0.16, green: 0.20, blue: 0.18), Color(red: 0.07, green: 0.08, blue: 0.12), Color(red: 0.98, green: 0.62, blue: 0.40))
+            }
+        case .springFestival:
+            switch idx {
+            case 0: return (Color(red: 0.52, green: 0.08, blue: 0.12), Color(red: 0.28, green: 0.06, blue: 0.10), Color(red: 0.10, green: 0.05, blue: 0.07), Color(red: 0.98, green: 0.76, blue: 0.34))
+            case 1: return (Color(red: 0.46, green: 0.14, blue: 0.09), Color(red: 0.34, green: 0.07, blue: 0.12), Color(red: 0.11, green: 0.05, blue: 0.06), Color(red: 0.98, green: 0.42, blue: 0.32))
+            case 2: return (Color(red: 0.36, green: 0.09, blue: 0.16), Color(red: 0.42, green: 0.18, blue: 0.08), Color(red: 0.10, green: 0.06, blue: 0.07), Color(red: 0.98, green: 0.80, blue: 0.42))
+            default: return (Color(red: 0.48, green: 0.10, blue: 0.14), Color(red: 0.22, green: 0.10, blue: 0.16), Color(red: 0.09, green: 0.05, blue: 0.08), Color(red: 0.98, green: 0.66, blue: 0.38))
+            }
+        case .valentinesDay:
+            switch idx {
+            case 0: return (Color(red: 0.48, green: 0.10, blue: 0.24), Color(red: 0.25, green: 0.07, blue: 0.22), Color(red: 0.09, green: 0.05, blue: 0.12), Color(red: 1.00, green: 0.42, blue: 0.62))
+            case 1: return (Color(red: 0.38, green: 0.10, blue: 0.30), Color(red: 0.44, green: 0.12, blue: 0.22), Color(red: 0.10, green: 0.05, blue: 0.11), Color(red: 0.96, green: 0.56, blue: 0.72))
+            case 2: return (Color(red: 0.46, green: 0.14, blue: 0.22), Color(red: 0.18, green: 0.09, blue: 0.26), Color(red: 0.08, green: 0.05, blue: 0.12), Color(red: 0.98, green: 0.48, blue: 0.54))
+            default: return (Color(red: 0.32, green: 0.10, blue: 0.28), Color(red: 0.34, green: 0.11, blue: 0.20), Color(red: 0.09, green: 0.05, blue: 0.10), Color(red: 0.94, green: 0.46, blue: 0.78))
+            }
+        case .graduationSeason:
+            switch idx {
+            case 0: return (Color(red: 0.10, green: 0.26, blue: 0.48), Color(red: 0.12, green: 0.17, blue: 0.36), Color(red: 0.06, green: 0.09, blue: 0.18), Color(red: 0.44, green: 0.76, blue: 1.00))
+            case 1: return (Color(red: 0.14, green: 0.30, blue: 0.44), Color(red: 0.26, green: 0.16, blue: 0.34), Color(red: 0.07, green: 0.09, blue: 0.17), Color(red: 0.98, green: 0.70, blue: 0.44))
+            case 2: return (Color(red: 0.12, green: 0.22, blue: 0.44), Color(red: 0.10, green: 0.26, blue: 0.32), Color(red: 0.06, green: 0.10, blue: 0.16), Color(red: 0.48, green: 0.86, blue: 0.92))
+            default: return (Color(red: 0.18, green: 0.22, blue: 0.46), Color(red: 0.12, green: 0.16, blue: 0.32), Color(red: 0.06, green: 0.08, blue: 0.16), Color(red: 0.62, green: 0.74, blue: 1.00))
+            }
+        case .qixiFestival:
+            switch idx {
+            case 0: return (Color(red: 0.24, green: 0.12, blue: 0.44), Color(red: 0.13, green: 0.10, blue: 0.32), Color(red: 0.06, green: 0.06, blue: 0.16), Color(red: 0.78, green: 0.56, blue: 1.00))
+            case 1: return (Color(red: 0.16, green: 0.14, blue: 0.42), Color(red: 0.32, green: 0.12, blue: 0.32), Color(red: 0.07, green: 0.06, blue: 0.15), Color(red: 0.96, green: 0.56, blue: 0.84))
+            case 2: return (Color(red: 0.28, green: 0.12, blue: 0.38), Color(red: 0.12, green: 0.16, blue: 0.36), Color(red: 0.06, green: 0.07, blue: 0.16), Color(red: 0.62, green: 0.72, blue: 1.00))
+            default: return (Color(red: 0.20, green: 0.10, blue: 0.40), Color(red: 0.22, green: 0.12, blue: 0.30), Color(red: 0.06, green: 0.06, blue: 0.14), Color(red: 0.86, green: 0.64, blue: 0.98))
+            }
+        case .midAutumnFestival:
+            switch idx {
+            case 0: return (Color(red: 0.14, green: 0.18, blue: 0.36), Color(red: 0.26, green: 0.18, blue: 0.12), Color(red: 0.07, green: 0.09, blue: 0.16), Color(red: 0.98, green: 0.78, blue: 0.36))
+            case 1: return (Color(red: 0.22, green: 0.20, blue: 0.34), Color(red: 0.14, green: 0.16, blue: 0.28), Color(red: 0.07, green: 0.08, blue: 0.15), Color(red: 0.96, green: 0.84, blue: 0.52))
+            case 2: return (Color(red: 0.30, green: 0.20, blue: 0.12), Color(red: 0.14, green: 0.16, blue: 0.30), Color(red: 0.07, green: 0.08, blue: 0.14), Color(red: 0.98, green: 0.66, blue: 0.30))
+            default: return (Color(red: 0.16, green: 0.20, blue: 0.34), Color(red: 0.22, green: 0.16, blue: 0.22), Color(red: 0.07, green: 0.08, blue: 0.14), Color(red: 0.94, green: 0.76, blue: 0.44))
+            }
+        case .halloween:
+            switch idx {
+            case 0: return (Color(red: 0.42, green: 0.16, blue: 0.08), Color(red: 0.20, green: 0.08, blue: 0.26), Color(red: 0.07, green: 0.05, blue: 0.10), Color(red: 0.98, green: 0.52, blue: 0.18))
+            case 1: return (Color(red: 0.24, green: 0.08, blue: 0.32), Color(red: 0.32, green: 0.12, blue: 0.10), Color(red: 0.07, green: 0.05, blue: 0.10), Color(red: 0.78, green: 0.40, blue: 0.98))
+            case 2: return (Color(red: 0.34, green: 0.12, blue: 0.12), Color(red: 0.14, green: 0.12, blue: 0.22), Color(red: 0.06, green: 0.06, blue: 0.09), Color(red: 0.96, green: 0.38, blue: 0.24))
+            default: return (Color(red: 0.18, green: 0.12, blue: 0.28), Color(red: 0.28, green: 0.14, blue: 0.08), Color(red: 0.06, green: 0.05, blue: 0.09), Color(red: 0.98, green: 0.62, blue: 0.24))
+            }
+        case .newYearEve:
+            switch idx {
+            case 0: return (Color(red: 0.32, green: 0.22, blue: 0.10), Color(red: 0.12, green: 0.14, blue: 0.32), Color(red: 0.06, green: 0.07, blue: 0.13), Color(red: 0.98, green: 0.80, blue: 0.34))
+            case 1: return (Color(red: 0.14, green: 0.16, blue: 0.38), Color(red: 0.28, green: 0.12, blue: 0.28), Color(red: 0.06, green: 0.06, blue: 0.13), Color(red: 0.98, green: 0.66, blue: 0.42))
+            case 2: return (Color(red: 0.28, green: 0.14, blue: 0.30), Color(red: 0.24, green: 0.18, blue: 0.12), Color(red: 0.07, green: 0.06, blue: 0.11), Color(red: 0.96, green: 0.84, blue: 0.46))
+            default: return (Color(red: 0.16, green: 0.20, blue: 0.34), Color(red: 0.26, green: 0.18, blue: 0.14), Color(red: 0.06, green: 0.07, blue: 0.12), Color(red: 0.72, green: 0.82, blue: 1.00))
+            }
+        case .spring:
+            switch idx {
+            case 0: return (Color(red: 0.38, green: 0.16, blue: 0.26), Color(red: 0.13, green: 0.24, blue: 0.22), Color(red: 0.08, green: 0.11, blue: 0.12), Color(red: 0.98, green: 0.60, blue: 0.74))
+            case 1: return (Color(red: 0.14, green: 0.28, blue: 0.24), Color(red: 0.24, green: 0.18, blue: 0.26), Color(red: 0.07, green: 0.11, blue: 0.12), Color(red: 0.56, green: 0.88, blue: 0.72))
+            case 2: return (Color(red: 0.32, green: 0.18, blue: 0.30), Color(red: 0.16, green: 0.22, blue: 0.28), Color(red: 0.08, green: 0.10, blue: 0.14), Color(red: 0.96, green: 0.68, blue: 0.82))
+            default: return (Color(red: 0.20, green: 0.26, blue: 0.22), Color(red: 0.30, green: 0.18, blue: 0.22), Color(red: 0.08, green: 0.10, blue: 0.11), Color(red: 0.94, green: 0.74, blue: 0.60))
+            }
+        case .summer:
+            switch idx {
+            case 0: return (Color(red: 0.07, green: 0.32, blue: 0.42), Color(red: 0.08, green: 0.20, blue: 0.34), Color(red: 0.05, green: 0.10, blue: 0.18), Color(red: 0.28, green: 0.84, blue: 0.94))
+            case 1: return (Color(red: 0.09, green: 0.28, blue: 0.46), Color(red: 0.16, green: 0.28, blue: 0.30), Color(red: 0.05, green: 0.10, blue: 0.17), Color(red: 0.98, green: 0.72, blue: 0.36))
+            case 2: return (Color(red: 0.08, green: 0.34, blue: 0.36), Color(red: 0.10, green: 0.18, blue: 0.36), Color(red: 0.05, green: 0.09, blue: 0.16), Color(red: 0.40, green: 0.90, blue: 0.82))
+            default: return (Color(red: 0.12, green: 0.24, blue: 0.44), Color(red: 0.28, green: 0.20, blue: 0.24), Color(red: 0.06, green: 0.09, blue: 0.16), Color(red: 0.98, green: 0.56, blue: 0.42))
+            }
+        case .autumn:
+            switch idx {
+            case 0: return (Color(red: 0.40, green: 0.18, blue: 0.10), Color(red: 0.24, green: 0.13, blue: 0.10), Color(red: 0.09, green: 0.06, blue: 0.06), Color(red: 0.96, green: 0.58, blue: 0.30))
+            case 1: return (Color(red: 0.32, green: 0.20, blue: 0.10), Color(red: 0.20, green: 0.14, blue: 0.16), Color(red: 0.08, green: 0.06, blue: 0.07), Color(red: 0.96, green: 0.74, blue: 0.40))
+            case 2: return (Color(red: 0.36, green: 0.14, blue: 0.14), Color(red: 0.22, green: 0.15, blue: 0.10), Color(red: 0.09, green: 0.06, blue: 0.06), Color(red: 0.94, green: 0.48, blue: 0.34))
+            default: return (Color(red: 0.26, green: 0.16, blue: 0.12), Color(red: 0.16, green: 0.16, blue: 0.22), Color(red: 0.07, green: 0.06, blue: 0.08), Color(red: 0.92, green: 0.64, blue: 0.38))
+            }
+        case .winter:
+            switch idx {
+            case 0: return (Color(red: 0.12, green: 0.22, blue: 0.38), Color(red: 0.11, green: 0.16, blue: 0.28), Color(red: 0.06, green: 0.08, blue: 0.14), Color(red: 0.56, green: 0.78, blue: 1.00))
+            case 1: return (Color(red: 0.16, green: 0.20, blue: 0.34), Color(red: 0.22, green: 0.14, blue: 0.24), Color(red: 0.06, green: 0.07, blue: 0.13), Color(red: 0.76, green: 0.84, blue: 1.00))
+            case 2: return (Color(red: 0.10, green: 0.24, blue: 0.32), Color(red: 0.12, green: 0.16, blue: 0.26), Color(red: 0.05, green: 0.08, blue: 0.13), Color(red: 0.48, green: 0.84, blue: 0.94))
+            default: return (Color(red: 0.18, green: 0.22, blue: 0.32), Color(red: 0.14, green: 0.14, blue: 0.22), Color(red: 0.06, green: 0.07, blue: 0.12), Color(red: 0.82, green: 0.78, blue: 0.96))
+            }
+        }
+    }
+
+    /// Short English editorial micro-kicker printed discreetly on the poster cover.
+    var editorialKicker: String {
+        switch self {
+        case .springFestival: return "LUNAR NEW YEAR"
+        case .valentinesDay: return "ROMANCE EDITION"
+        case .graduationSeason: return "YOUTH & MEMORIES"
+        case .qixiFestival: return "STARLIT LOVE"
+        case .midAutumnFestival: return "MOONLIGHT SESSIONS"
+        case .halloween: return "MIDNIGHT EDITION"
+        case .christmas: return "WINTER HOLIDAY"
+        case .newYearEve: return "COUNTDOWN MIX"
+        case .spring: return "SPRING EDITORIAL"
+        case .summer: return "SUMMER EDITORIAL"
+        case .autumn: return "AUTUMN EDITORIAL"
+        case .winter: return "WINTER EDITORIAL"
+        }
+    }
+
+    /// Curated Traditional Chinese (or English) poster titles per variant so cards never stamp raw
+    /// Simplified Chinese or cluttered YouTube playlist names directly onto the poster artwork.
+    func editorialPosterLabel(variant: Int, rawTitle: String) -> String {
+        let zh = LanguageBundle.isTraditionalChinese
+        let curated: [String]
+        switch self {
+        case .christmas:
+            curated = zh
+                ? ["聖誕冬日氛圍", "平安夜爵士微光", "冬日暖心經典", "雪夜爐火情歌", "聖誕派對金曲", "冬日清晨咖啡"]
+                : ["Christmas Warmth", "Winter Night Jazz", "Holiday Classics", "Fireside Ballads", "Festive Party", "Snowy Morning"]
+        case .springFestival:
+            curated = zh
+                ? ["新春賀歲精選", "團圓歡聚金曲", "年節喜氣旋律", "迎春開運派對", "春節經典回顧", "暖冬走春歌單"]
+                : ["Lunar New Year", "Festive Classics", "Spring Celebration", "Family Gathering", "Golden Hits", "New Year Vibes"]
+        case .valentinesDay:
+            curated = zh
+                ? ["情人節浪漫特輯", "微醺約會夜色", "心動告白情歌", "甜蜜雙人時光", "深夜柔情旋律", "永恆愛戀經典"]
+                : ["Valentine's Romance", "Date Night Glow", "Sweet Confessions", "Love Ballads", "Midnight Slow Jam", "Timeless Love"]
+        case .graduationSeason:
+            curated = zh
+                ? ["畢業季青春回憶", "鳳凰花開之歌", "致敬年少時光", "啟程夢想旋律", "校園民謠精選", "仲夏告別紀念"]
+                : ["Graduation Memories", "Youth Anthems", "Golden Days", "New Horizons", "Campus Acoustic", "Forever Young"]
+        case .qixiFestival:
+            curated = zh
+                ? ["七夕情歌精選", "銀河星夜浪漫", "華語心動抒情", "夏夜微風戀曲", "溫柔告白歌單", "月下情話精選"]
+                : ["Qixi Starlight", "Romantic Ballads", "Summer Night Love", "Sweet Serenade", "Dreamy Duets", "Under The Stars"]
+        case .midAutumnFestival:
+            curated = zh
+                ? ["中秋月夜好時光", "花好月圓金曲", "秋夜烤肉派對", "月光微醺抒情", "團圓經典華語", "星月夜色民謠"]
+                : ["Mid-Autumn Glow", "Moonlight Classics", "Autumn Gathering", "Acoustic Night", "Golden Moon", "Cozy Evening"]
+        case .halloween:
+            curated = zh
+                ? ["萬聖節暗夜派對", "午夜暗黑節拍", "魅影電子律動", "狂歡變裝之夜", "神秘哥德流行", "夜行派對精選"]
+                : ["Halloween Party", "Midnight Grooves", "Dark Pop Beats", "Spooky Classics", "After Dark Mix", "Haunted Vibes"]
+        case .newYearEve:
+            curated = zh
+                ? ["跨年倒數派對", "年度必聽金曲", "高能狂歡舞曲", "煙火之夜精選", "微醺跨年倒數", "迎接新年序曲"]
+                : ["New Year's Eve", "Year-End Anthems", "Countdown Dance", "Firework Nights", "Champagne Lounge", "Fresh Start"]
+        case .spring:
+            curated = zh
+                ? ["春日輕快旋律", "晨光清新民謠", "花季微風流行", "午後咖啡輕聽", "春日漫步歌單", "舒心獨立精選"]
+                : ["Spring Breeze", "Morning Acoustic", "Blossom Pop", "Cafe Afternoon", "Sunny Stroll", "Fresh Indie"]
+        case .summer:
+            curated = zh
+                ? ["盛夏清涼歌單", "海風夏日律動", "陽光公路旅行", "仲夏微醺派對", "藍天清爽流行", "夏夜星光抒情"]
+                : ["Summer Vibes", "Coastal Grooves", "Road Trip Sun", "Poolside Beats", "Ocean Breeze", "Warm Summer Night"]
+        case .autumn:
+            curated = zh
+                ? ["秋日微風抒情", "楓葉木吉他集", "城市秋夜漫步", "暖心咖啡爵士", "微涼午後獨白", "入秋獨立民謠"]
+                : ["Autumn Acoustic", "Maple & Guitar", "City Dusk Walk", "Warm Cafe Jazz", "Crisp Afternoon", "Indie Folk Chill"]
+        case .winter:
+            curated = zh
+                ? ["冬日暖心精選", "療癒鋼琴夜曲", "寒冬壁爐爵士", "深夜溫柔抒情", "冬晨熱可可", "靜謐雪夜純音"]
+                : ["Cozy Winter", "Warm Piano Nights", "Fireside Jazz", "Soft Winter Ballads", "Morning Cocoa", "Quiet Snowfall"]
+        }
+        return curated[abs(variant) % curated.count]
+    }
+
     /// Primary & fallback YouTube Music playlist search queries for each festival / season.
     var searchQueries: [String] {
         let zh = LanguageBundle.isTraditionalChinese
@@ -233,6 +405,15 @@ enum SeasonalDateResolver {
     }
 }
 
+/// Metadata describing an editorial seasonal poster cover for one playlist on the Home seasonal
+/// shelf and its detail page header (never applied to ordinary albums, Recents, or custom playlists).
+struct SeasonalPosterDescriptor: Hashable, Sendable {
+    let theme: SeasonalTheme
+    let variantIndex: Int
+    let posterTitle: String
+    let backdropArtworkURL: String?
+}
+
 /// Persisted daily cache + fetcher for the Home "節慶與季節應景歌單" section.
 /// Updates at most once per calendar day (or on explicit pull-to-refresh) so switching tabs back to
 /// Home never triggers redundant YouTube Music searches.
@@ -261,6 +442,27 @@ final class SeasonalPlaylistStore {
 
     private init() {
         restoreFromDisk()
+    }
+
+    /// Returns the editorial poster descriptor if `browseId` belongs to the currently active Home
+    /// seasonal/festival shelf; returns `nil` for all ordinary albums, Recents, and custom playlists.
+    func posterDescriptor(for browseId: String) -> SeasonalPosterDescriptor? {
+        guard let index = items.firstIndex(where: { $0.browseId == browseId }) else { return nil }
+        let item = items[index]
+        return SeasonalPosterDescriptor(
+            theme: theme,
+            variantIndex: index,
+            posterTitle: theme.editorialPosterLabel(variant: index, rawTitle: item.title),
+            backdropArtworkURL: item.thumbnailUrl
+        )
+    }
+
+    /// Converts any Simplified Chinese playlist title returned by YouTube into Traditional Chinese
+    /// when the app UI is in Traditional Chinese.
+    nonisolated static func displayTitle(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, LanguageBundle.isTraditionalChinese else { return trimmed }
+        return trimmed.applyingTransform(.init("Hans-Hant"), reverse: false) ?? trimmed
     }
 
     func loadIfNeeded(
@@ -441,6 +643,193 @@ final class SeasonalPlaylistStore {
     }
 }
 
+/// Reusable Apple Music / Spotify–styled editorial poster cover for seasonal & festival playlists.
+/// Combines a theme-coordinated multi-layer dark gradient, subtle ambient glows, minimalist ring
+/// texture, optional low-opacity blurred backdrop artwork (12% opacity) for atmospheric depth, and
+/// crisp SF Symbol + Traditional Chinese / English typography.
+struct SeasonalEditorialPosterView: View {
+    let descriptor: SeasonalPosterDescriptor
+    var cornerRadius: CGFloat = 12
+    var isHeader: Bool = false
+
+    var body: some View {
+        let palette = descriptor.theme.posterPalette(variant: descriptor.variantIndex)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let angleSeed = abs(descriptor.variantIndex) % 4
+        let startPoint: UnitPoint = angleSeed.isMultiple(of: 2) ? .topLeading : .topTrailing
+        let endPoint: UnitPoint = angleSeed.isMultiple(of: 2) ? .bottomTrailing : .bottomLeading
+
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height)
+            let isCompact = side < 190
+            ZStack {
+                // 1. Multi-layer coordinated dark gradient base
+                LinearGradient(
+                    stops: [
+                        .init(color: palette.top, location: 0.0),
+                        .init(color: palette.mid, location: 0.56),
+                        .init(color: palette.bottom, location: 1.0),
+                    ],
+                    startPoint: startPoint,
+                    endPoint: endPoint
+                )
+
+                // 2. Subtle atmospheric blurred cover wash (12% opacity) so the messy 4-tile grid
+                // never reads through while adding gentle photographic depth.
+                if let backdrop = descriptor.backdropArtworkURL {
+                    ArtworkImage(backdrop, pixels: ArtworkSize.row, cornerRadius: 0)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .scaleEffect(1.18)
+                        .blur(radius: isHeader ? 26 : 16)
+                        .opacity(0.13)
+                        .blendMode(.plusLighter)
+                        .allowsHitTesting(false)
+                }
+
+                // 3. Soft radial specular glows
+                RadialGradient(
+                    colors: [palette.glow.opacity(0.42), palette.glow.opacity(0.10), .clear],
+                    center: angleSeed < 2 ? UnitPoint(x: 0.84, y: 0.16) : UnitPoint(x: 0.18, y: 0.20),
+                    startRadius: 2,
+                    endRadius: side * 0.85
+                )
+                RadialGradient(
+                    colors: [palette.top.opacity(0.55), .clear],
+                    center: UnitPoint(x: 0.15, y: 0.92),
+                    startRadius: 4,
+                    endRadius: side * 0.78
+                )
+
+                // 4. Minimalist geometric editorial rings & diagonal sheen
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                    .frame(width: side * 0.92, height: side * 0.92)
+                    .offset(x: side * 0.34, y: -side * 0.30)
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.05), lineWidth: 0.75)
+                    .frame(width: side * 0.62, height: side * 0.62)
+                    .offset(x: side * 0.34, y: -side * 0.30)
+
+                LinearGradient(
+                    colors: [Color.white.opacity(0.10), .clear, Color.black.opacity(0.28)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+
+                // 5. Editorial symbol & typography (hidden in tall portrait detail header because
+                // AlbumPlaylistScreen renders its own large title & action buttons over the bottom)
+                if isHeader {
+                    VStack(spacing: 10) {
+                        ZStack {
+                            Circle()
+                                .fill(Color.white.opacity(0.12))
+                                .frame(width: 64, height: 64)
+                            Circle()
+                                .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
+                                .frame(width: 64, height: 64)
+                            Image(systemName: descriptor.theme.symbolName)
+                                .font(.system(size: 28, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.95))
+                        }
+                        Text(descriptor.theme.editorialKicker)
+                            .font(.system(size: 11, weight: .bold))
+                            .tracking(1.6)
+                            .foregroundStyle(.white.opacity(0.76))
+                    }
+                    .offset(y: -26)
+                } else {
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(alignment: .top) {
+                            HStack(spacing: 4) {
+                                Image(systemName: descriptor.theme.symbolName)
+                                    .font(.system(size: isCompact ? 9 : 11, weight: .bold))
+                                Text(descriptor.theme.badgeText)
+                                    .font(.system(size: isCompact ? 9.5 : 11, weight: .bold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(.white.opacity(0.94))
+                            .padding(.horizontal, isCompact ? 7 : 9)
+                            .padding(.vertical, isCompact ? 3 : 4)
+                            .background(.white.opacity(0.15), in: Capsule(style: .continuous))
+                            .overlay(Capsule(style: .continuous).strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
+
+                            Spacer(minLength: 4)
+
+                            Image(systemName: descriptor.theme.symbolName)
+                                .font(.system(size: isCompact ? 15 : 20, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.86))
+                                .frame(width: isCompact ? 28 : 36, height: isCompact ? 28 : 36)
+                                .background(.white.opacity(0.11), in: Circle())
+                        }
+
+                        Spacer(minLength: 6)
+
+                        Text(descriptor.theme.editorialKicker)
+                            .font(.system(size: isCompact ? 8.5 : 10, weight: .bold))
+                            .tracking(1.2)
+                            .foregroundStyle(.white.opacity(0.70))
+                            .lineLimit(1)
+                            .padding(.bottom, 3)
+
+                        Text(descriptor.posterTitle)
+                            .font(.system(size: isCompact ? 16 : 21, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.85)
+                            .shadow(color: .black.opacity(0.28), radius: 4, y: 1)
+                    }
+                    .padding(isCompact ? 12 : 16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+        }
+        .drawingGroup()
+        .clipShape(shape)
+        .overlay {
+            if cornerRadius > 0 {
+                shape.strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
+            }
+        }
+    }
+}
+
+/// One card on the Home seasonal/festival shelf using ``SeasonalEditorialPosterView`` instead of
+/// YouTube Music's raw 4-tile playlist mosaic.
+private struct SeasonalPlaylistCard: View {
+    let theme: SeasonalTheme
+    let item: ShelfItem
+    let variantIndex: Int
+
+    var body: some View {
+        let descriptor = SeasonalPosterDescriptor(
+            theme: theme,
+            variantIndex: variantIndex,
+            posterTitle: theme.editorialPosterLabel(variant: variantIndex, rawTitle: item.title),
+            backdropArtworkURL: item.thumbnailUrl
+        )
+        VStack(alignment: .leading, spacing: 0) {
+            SeasonalEditorialPosterView(descriptor: descriptor, cornerRadius: 12, isHeader: false)
+                .frame(width: BrowseMetrics.shelfCardWidth, height: BrowseMetrics.shelfCardWidth)
+                .shadow(color: .black.opacity(0.24), radius: 8, y: 4)
+            Text(SeasonalPlaylistStore.displayTitle(item.title))
+                .font(BrowseFont.title)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .padding(.top, 10)
+            Text(ShelfLocalization.cardSubtitle(item.subtitle))
+                .font(BrowseFont.body)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(width: BrowseMetrics.shelfCardWidth, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("shelfCard")
+    }
+}
+
 /// OLED-friendly dark Apple Music–styled seasonal & festival shelf rendered directly below
 /// Home's "專輯和單曲" section.
 struct SeasonalPlaylistShelfView: View {
@@ -463,9 +852,9 @@ struct SeasonalPlaylistShelfView: View {
                         let entries = stableEntries(from: items)
                         LazyHStack(alignment: .top, spacing: BrowseMetrics.cardSpacing) {
                             ForEach(entries) { entry in
-                                HomeShelfCard(item: entry.item)
+                                SeasonalPlaylistCard(theme: theme, item: entry.item, variantIndex: entry.index)
                                     .cardGestures(item: entry.item, onOpen: onOpen, onMenu: onMenu)
-                                    .prefetchingCovers(after: entry.index, in: items, ahead: 6, pixels: ArtworkSize.card) { [$0.thumbnailUrl] }
+                                    .prefetchingCovers(after: entry.index, in: items, ahead: 6, pixels: ArtworkSize.row) { [$0.thumbnailUrl] }
                             }
                         }
                         .padding(.horizontal, BrowseMetrics.gutter)

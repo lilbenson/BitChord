@@ -376,6 +376,9 @@ struct AlbumPlaylistScreen: View {
     private func landscapeArtwork(page: DetailPage, palette: ArtworkPalette, side: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let customCover: UIImage? = page.type == .playlist ? CustomPlaylistCoverStore.shared.image(for: browseId) : nil
+        let seasonalPoster: SeasonalPosterDescriptor? = (page.type == .playlist && customCover == nil)
+            ? SeasonalPlaylistStore.shared.posterDescriptor(for: browseId)
+            : nil
         return ZStack {
             if let customCover {
                 Image(uiImage: customCover)
@@ -384,10 +387,13 @@ struct AlbumPlaylistScreen: View {
                     .frame(width: side, height: side)
                     .clipped()
                     .background(palette.elevatedColor)
-            } else {
-                ArtworkImage(page.thumbnailUrl, pixels: ArtworkSize.header, cornerRadius: 14)
+            } else if let seasonalPoster {
+                SeasonalEditorialPosterView(descriptor: seasonalPoster, cornerRadius: 14, isHeader: false)
                     .frame(width: side, height: side)
-                    .background(palette.elevatedColor)
+            } else {
+                ArtworkImage(page.thumbnailUrl, pixels: ArtworkSize.header, cornerRadius: 14, preserveAspectRatio: page.type == .album)
+                    .frame(width: side, height: side)
+                    .background(page.type == .album ? Color.clear : palette.elevatedColor)
                 if let canvas {
                     PlayerCanvasView(canvas: canvas, isPlaying: true)
                         .frame(width: side, height: side)
@@ -397,7 +403,11 @@ struct AlbumPlaylistScreen: View {
         }
         .frame(width: side, height: side)
         .clipShape(shape)
-        .overlay(shape.strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5))
+        .overlay {
+            if page.type != .album || customCover != nil || seasonalPoster != nil {
+                shape.strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
+            }
+        }
         .shadow(color: .black.opacity(0.32), radius: 14, y: 6)
     }
 
@@ -405,11 +415,16 @@ struct AlbumPlaylistScreen: View {
                         isLandscape: Bool, songs: [Song], playtime: String?) -> some View {
         let display = headerDisplay(page: page, songs: songs, playtime: playtime)
         let customCover: UIImage? = page.type == .playlist ? CustomPlaylistCoverStore.shared.image(for: browseId) : nil
+        let seasonalPoster: SeasonalPosterDescriptor? = (page.type == .playlist && customCover == nil)
+            ? SeasonalPlaylistStore.shared.posterDescriptor(for: browseId)
+            : nil
         return ZStack(alignment: .bottom) {
             DetailArtworkHeaderBackground(artwork: page.thumbnailUrl, palette: palette, artHeight: artHeight,
                                           reduceBlur: settings.reduceDynamicBlur,
-                                          canvas: customCover == nil ? canvas : nil,
+                                          canvas: (customCover == nil && seasonalPoster == nil) ? canvas : nil,
                                           customImage: customCover,
+                                          seasonalPoster: seasonalPoster,
+                                          isAlbum: page.type == .album,
                                           topInset: topInset)
             VStack(spacing: 0) {
                 Text(page.title)

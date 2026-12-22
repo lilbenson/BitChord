@@ -40,9 +40,12 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.53+ (即將打包)**
+- **v1.3.54+ (即將打包)**
+  - **首頁「節慶與季節應景歌單」編輯精選質感海報封面**：於 `SeasonalPlaylistService.swift` 新增可重用 `SeasonalEditorialPosterView`（12 節慶／季節 × 4 組暗調多層漸層色盤＋光暈＋幾何紋理＋13% 模糊氛圍底圖＋SF Symbol＋繁中／英文標題），套用於首頁節慶卡片與 `AlbumPlaylistScreen`／`DetailComponents` 節慶歌單頂部封面，不影響一般專輯、立即收聽與自訂歌單。
+  - **「優先播放純音樂版本」智慧封面比例＋MV 官方起始封面退回與隨機影格過濾**：於 `Song.swift`（`Artwork`）與 `InnerTubeParser.swift` 嚴格過濾 `/1.jpg`–`/3.jpg`、`/hq1`–`/sd3` 等影片中段隨機截圖，強制採用 `maxresdefault.jpg` → `sddefault.jpg` → `hqdefault.jpg` → `0.jpg` 官方起始封面退回鏈；`ArtworkImage`、`PlayerArtwork`、`NowPlayingScreen`、`LandscapePlayer` 與 `DetailComponents` 依官方封面真實比例完整呈現（長方形專輯封面保留原始比例不硬切），4:3 帶黑邊縮圖僅輕度裁除上下黑邊至 16:9 保留完整主畫面。
+- **v1.3.53 (Build 73, `b63352a` → `c63452a`)**
   - **無損來源第一順位深挖重試＋次要來源 2.8s 短超時與 15 分鐘熔斷**：`SourceResolver` 優先深挖第 1 順位來源（原標題→乾淨去後綴標題→冷啟動暫時性錯誤 `0.7s` 延遲重試一次），確認查無此曲後才以 `2.8s` 短超時並行詢問第 2+ 次要來源；`SourceWarmupManager` 新增次要來源連續 2 次失敗／超時／空結果觸發 15 分鐘熔斷冷卻（`SESSION EXPIRED` 立即略過）。
-  - **強化「優先播放純音樂版本（`preferMusicOnly`）」全局生效**：`InnerTubeParser` 與 `ChartsStore` 開啟後優先抓純歌曲榜（Top Songs）避開 `TOP 100 VIDEOS` 並背景批次將殘留 MV 換為官方 ATV；`Song.needsOfficialAudioLookup`＋`YTMusicRepository.resolveAudio(..., force: true)`＋`PlayerController.swapCurrent` 強制將歌單／節慶／排行榜／搜尋 MV 替換為官方純音軌並立即接力觸發無損升級；`ArtworkImage`、`PlayerSleeve` 與 `PlayerArtworkLoader.fittedSize` 於開啟時全局強制 1:1 正方形滿版裁切並自動裁除 YouTube 4:3 縮圖上下黑邊（關閉則維持原行為）。
+  - **強化「優先播放純音樂版本（`preferMusicOnly`）」全局生效**：`InnerTubeParser` 與 `ChartsStore` 開啟後優先抓純歌曲榜（Top Songs）避開 `TOP 100 VIDEOS` 並背景批次將殘留 MV 換為官方 ATV；`Song.needsOfficialAudioLookup`＋`YTMusicRepository.resolveAudio(..., force: true)`＋`PlayerController.swapCurrent` 強制將歌單／節慶／排行榜／搜尋 MV 替換為官方純音軌並立即接力觸發無損升級。
 - **v1.3.52 (Build 72, `dc433f5` → `db384e7`)**
   - **修復無損升級變慢／無果退化**：`QualityUpgradeController` 升級與預熱任務改為 `.userInitiated`、冷卻由 `2.5s` 收斂為 `0.8s`、修復短暫緩衝誤判 `.unavailable`、`swapTimeout` 恢復至 `18s`、`AddonClient.callTimeout` 收斂為 `10s`。
   - **非阻塞來源啟動預熱＋樂觀快取＋Single-Flight 秒播無縫接力（`SourceWarmupManager`）**：冷啟動／長背景喚醒／偵測版本更新後（清舊 session 與負向快取、保留歌單／設定／歌詞）僅針對「已啟用」來源背景並行預熱；持久化樂觀快取零等待開播，冷窗期秒播後於第一個來源喚醒瞬間自動接力升級；「設定 → 來源」頁即時顯示快取狀態並改為並行檢查所有來源。

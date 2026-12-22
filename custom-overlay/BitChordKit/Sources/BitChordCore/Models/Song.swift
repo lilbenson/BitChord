@@ -188,16 +188,26 @@ public struct Song: Codable, Hashable, Sendable, Identifiable {
     /// a duration, so a caller has one thing to check.
     public var durationMillis: Int { DurationText.millis(from: durationText) }
 
-    /// Artwork at `px` pixels square. See ``Artwork/resized(_:to:)``.
-    public func artworkAt(_ px: Int) -> String? { Artwork.resized(thumbnailUrl, to: px) }
+    /// Artwork at `px` pixels square. See ``Artwork/resized(_:to:fallbackVideoId:)``.
+    public func artworkAt(_ px: Int) -> String? {
+        Artwork.resized(thumbnailUrl, to: px, fallbackVideoId: officialYouTubeFallbackVideoId)
+    }
 
     /// ``artworkAt(_:)`` as a URL.
     public func artworkURL(at px: Int) -> URL? { artworkAt(px).flatMap(URL.init(string:)) }
 
-    /// Uncropped artwork preserving the original aspect ratio (portrait album covers and 16:9 MVs),
-    /// sized so its longest edge is at most `px` pixels.
+    /// Uncropped artwork preserving the original aspect ratio (square album art, rectangular album
+    /// covers, or official MV start thumbnail), sized so its longest edge is at most `px` pixels.
     public func uncroppedArtworkURL(maxPixels px: Int) -> URL? {
-        Artwork.uncropped(thumbnailUrl, maxPixels: px).flatMap(URL.init(string:))
+        Artwork.uncropped(thumbnailUrl, maxPixels: px, fallbackVideoId: officialYouTubeFallbackVideoId)
+            .flatMap(URL.init(string:))
+    }
+
+    /// Valid YouTube `videoId` eligible for official MV start-thumbnail fallback (`maxresdefault.jpg`
+    /// -> `sddefault.jpg` -> `hqdefault.jpg` -> `0.jpg`), excluding local/custom source tracks.
+    public var officialYouTubeFallbackVideoId: String? {
+        guard localUri == nil, !videoId.isEmpty, !videoId.hasPrefix("src:") else { return nil }
+        return videoId
     }
 
     /// True when this YouTube row is a music video (or a playlist/chart entry disguised as a song
@@ -330,102 +340,158 @@ public struct Song: Codable, Hashable, Sendable, Identifiable {
 ///
 /// Video thumbnails carry no hint and are returned unchanged.
 public enum Artwork {
-    /// `url` with its size hint replaced by `w<px>-h<px>`, or unchanged when it has none.
-    public static func resized(_ url: String?, to px: Int) -> String? {
-        guard let url else { return nil }
-        return url.replacing(sizeHint, with: "w\(px)-h\(px)")
+    /// Auto-generated mid-video YouTube frame capture filenames that must NEVER be displayed as
+    /// track/MV artwork (only the official custom/start thumbnail is permitted).
+    private static let randomYouTubeFrameNames: Set<String> = [
+        "1.jpg", "2.jpg", "3.jpg",
+        "hq1.jpg", "hq2.jpg", "hq3.jpg",
+        "mq1.jpg", "mq2.jpg", "mq3.jpg",
+        "sd1.jpg", "sd2.jpg", "sd3.jpg",
+        "maxres1.jpg", "maxres2.jpg", "maxres3.jpg",
+        "1.webp", "2.webp", "3.webp",
+        "hq1.webp", "hq2.webp", "hq3.webp",
+        "mq1.webp", "mq2.webp", "mq3.webp",
+        "sd1.webp", "sd2.webp", "sd3.webp",
+        "maxres1.webp", "maxres2.webp", "maxres3.webp",
+    ]
+
+    /// True when `url` points to a YouTube auto-extracted mid-video frame capture (`/1.jpg`–`/3.jpg`,
+    /// `/hq1`–`/hq3`, `/mq1`–`/mq3`, `/sd1`–`/sd3`, `/maxres1`–`/maxres3`).
+    public static func isRandomYouTubeFrame(_ url: String) -> Bool {
+        let lower = url.lowercased()
+        guard lower.contains("i.ytimg.com/") || lower.contains("img.youtube.com/") else { return false }
+        let noQuery = lower.split(separator: "?", maxSplits: 1).first.map(String.init) ?? lower
+        let noFragment = noQuery.split(separator: "#", maxSplits: 1).first.map(String.init) ?? noQuery
+        guard let slash = noFragment.lastIndex(of: "/") else { return false }
+        let filename = String(noFragment[noFragment.index(after: slash)...])
+        return randomYouTubeFrameNames.contains(filename)
+    }
+
+    /// Extracts `<videoId>` from a YouTube thumbnail URL (`.../vi/<id>/...` or `.../vi_webp/<id>/...`).
+    public static func youtubeVideoId(fromThumbnailURL raw: String) -> String? {
+        let lower = raw.lowercased()
+        guard lower.contains("i.ytimg.com/") || lower.contains("img.youtube.com/") else { return nil }
+        for marker in ["/vi/", "/vi_webp/"] {
+            if let range = lower.range(of: marker) {
+                let tail = raw[range.upperBound...]
+                let idPart = tail.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+                let id = String(idPart)
+                if !id.isEmpty { return id }
+            }
+        }
+        return nil
+    }
+
+    /// Official high-res custom start thumbnail URL for a YouTube video (`1280×720`, zero black bars).
+    public static func officialYouTubeStartThumbnail(videoId: String) -> String {
+        "https://i.ytimg.com/vi/\(videoId)/maxresdefault.jpg"
+    }
+
+    /// Sanitizes any thumbnail URL:
+    /// - Rejects mid-video random YouTube frames (`/1.jpg`–`/3.jpg`, `/hq1`–`/sd3`) and rewrites any
+    ///   YouTube `i.ytimg.com` thumbnail to the official start thumbnail (`maxresdefault.jpg`).
+    /// - Preserves official `googleusercontent.com` / `ggpht.com` main thumbnails untouched.
+    /// - Falls back to `maxresdefault.jpg` for `fallbackVideoId` when `raw` is missing/blank.
+    public static func officialPrimaryURL(_ raw: String?, fallbackVideoId: String? = nil) -> String? {
+        if let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let ytId = youtubeVideoId(fromThumbnailURL: trimmed) {
+                return officialYouTubeStartThumbnail(videoId: ytId)
+            }
+            if isRandomYouTubeFrame(trimmed) {
+                if let fallbackVideoId, !fallbackVideoId.isEmpty, !fallbackVideoId.hasPrefix("src:") {
+                    return officialYouTubeStartThumbnail(videoId: fallbackVideoId)
+                }
+                return nil
+            }
+            return trimmed
+        }
+        if let fallbackVideoId, !fallbackVideoId.isEmpty, !fallbackVideoId.hasPrefix("src:") {
+            return officialYouTubeStartThumbnail(videoId: fallbackVideoId)
+        }
+        return nil
+    }
+
+    /// Ordered official start-thumbnail fallback ladder when `maxresdefault.jpg` returns HTTP 404:
+    /// `sddefault.jpg` -> `hqdefault.jpg` -> `0.jpg` (strictly official custom/main covers; never
+    /// mid-video random frames `/1.jpg`–`/3.jpg`).
+    public static func youtubeFallbackURLs(for url: URL) -> [URL] {
+        let s = url.absoluteString
+        guard let ytId = youtubeVideoId(fromThumbnailURL: s) else { return [] }
+        let lower = s.lowercased()
+        let ladder: [String]
+        if lower.contains("/maxresdefault.") {
+            ladder = ["sddefault.jpg", "hqdefault.jpg", "0.jpg"]
+        } else if lower.contains("/sddefault.") {
+            ladder = ["hqdefault.jpg", "0.jpg"]
+        } else if lower.contains("/hqdefault.") {
+            ladder = ["0.jpg"]
+        } else if lower.contains("/0.") {
+            ladder = []
+        } else {
+            ladder = ["sddefault.jpg", "hqdefault.jpg", "0.jpg"]
+        }
+        return ladder.compactMap { URL(string: "https://i.ytimg.com/vi/\(ytId)/\($0)") }
+    }
+
+    /// `url` with its size hint replaced by `w<px>-h<px>`, sanitizing any random YouTube frame URL.
+    public static func resized(_ url: String?, to px: Int, fallbackVideoId: String? = nil) -> String? {
+        guard let primary = officialPrimaryURL(url, fallbackVideoId: fallbackVideoId) else { return nil }
+        return primary.replacing(sizeHint, with: "w\(px)-h\(px)")
     }
 
     /// `url` rewritten to preserve the cover's native aspect ratio (no server-side 1:1 crop) with
     /// its longest edge capped at `px` pixels. Pure string parsing — never compiles regexes.
     ///
     /// - Google / YouTube Music (`googleusercontent.com`, `ggpht.com`): replaces the trailing
-    ///   `=w...-h...` parameter with `=s<px>-l<quality>-rj`, which scales the long edge while
-    ///   preserving portrait (e.g. 3:4) and landscape covers intact.
-    /// - YouTube video thumbnails (`i.ytimg.com/vi/`): uses true 16:9 `mqdefault.jpg` for small
-    ///   list thumbnails (avoiding `hqdefault.jpg`'s 4:3 black letterbox bars) and `maxresdefault.jpg`
-    ///   for large surfaces (`px > 360`).
-    public static func uncropped(_ url: String?, maxPixels px: Int) -> String? {
-        guard let url, !url.isEmpty else { return nil }
-        let lower = url.lowercased()
+    ///   `=w...-h...` parameter with `=s<px>-l<quality>-rj`, preserving both square 1:1 album covers
+    ///   and genuinely rectangular album/single designs intact.
+    /// - YouTube video thumbnails (`i.ytimg.com/vi/`): always selects the official high-resolution
+    ///   custom start thumbnail (`maxresdefault.jpg`), filtering out random mid-video frames
+    ///   (`/1.jpg`–`/3.jpg`, `/hq1`–`/sd3`); callers fall back through ``youtubeFallbackURLs(for:)``
+    ///   (`sddefault.jpg` -> `hqdefault.jpg` -> `0.jpg`) on 404.
+    public static func uncropped(_ url: String?, maxPixels px: Int, fallbackVideoId: String? = nil) -> String? {
+        guard let primary = officialPrimaryURL(url, fallbackVideoId: fallbackVideoId) else { return nil }
+        let lower = primary.lowercased()
         if lower.contains("googleusercontent.com") || lower.contains("ggpht.com") {
             let quality = px >= 500 ? 95 : 90
-            if let eqIndex = url.lastIndex(of: "=") {
-                let prefix = String(url[..<eqIndex])
+            if let eqIndex = primary.lastIndex(of: "=") {
+                let prefix = String(primary[..<eqIndex])
                 return "\(prefix)=s\(px)-l\(quality)-rj"
             }
-            return "\(url)=s\(px)-l\(quality)-rj"
+            return "\(primary)=s\(px)-l\(quality)-rj"
         }
-        if lower.contains("i.ytimg.com/vi/") {
-            if px <= 360 {
-                for barred in ["/hqdefault.jpg", "/default.jpg"] {
-                    if let range = url.range(of: barred, options: .caseInsensitive) {
-                        return url.replacingCharacters(in: range, with: "/mqdefault.jpg")
-                    }
-                }
-                return url
-            } else {
-                for lowRes in ["/hqdefault.jpg", "/mqdefault.jpg", "/sddefault.jpg", "/default.jpg"] {
-                    if let range = url.range(of: lowRes, options: .caseInsensitive) {
-                        return url.replacingCharacters(in: range, with: "/maxresdefault.jpg")
-                    }
-                }
-                return url
-            }
-        }
-        return resized(url, to: px)
+        return primary
     }
 
-    /// `url` rewritten to a clean 1:1 square-ready source for "Prefer Music Only" mode:
-    /// - Google / YouTube Music (`googleusercontent.com`, `ggpht.com`): requests server-cropped
-    ///   `w<px>-h<px>` square artwork.
-    /// - YouTube video thumbnails (`i.ytimg.com/vi/`): upgrades 4:3 black-barred `hqdefault` /
-    ///   `sddefault` / `default` to pure 16:9 `mqdefault.jpg` (small rows) or `maxresdefault.jpg`
-    ///   (large covers) so `.aspectRatio(1, contentMode: .fill)` crops edge-to-edge with zero bars.
-    public static func squareFill(_ url: String?, to px: Int) -> String? {
-        guard let url, !url.isEmpty else { return nil }
-        let lower = url.lowercased()
-        if lower.contains("googleusercontent.com") || lower.contains("ggpht.com") {
-            let quality = px >= 500 ? 95 : 90
-            if let eqIndex = url.lastIndex(of: "=") {
-                let prefix = String(url[..<eqIndex])
-                return "\(prefix)=w\(px)-h\(px)-l\(quality)-rj"
-            }
-            return "\(url)=w\(px)-h\(px)-l\(quality)-rj"
+    /// True when an image's natural aspect ratio is genuinely rectangular (outside `0.90...1.12`)
+    /// rather than square 1:1 album artwork.
+    public static func isRectangularCover(width: Double, height: Double) -> Bool {
+        guard width > 0, height > 0 else { return false }
+        let ratio = width / height
+        return ratio < 0.90 || ratio > 1.12
+    }
+
+    /// True when `urlString` is a 4:3 YouTube fallback thumbnail (`sddefault.jpg` 640×480,
+    /// `hqdefault.jpg` 480×360, or `0.jpg` 480×360) that carries baked-in top/bottom black letterbox
+    /// bars around a 16:9 frame. Cropping such frames gently to 16:9 removes ONLY the top/bottom black
+    /// bars while preserving 100% of the horizontal composition.
+    public static func isLetterboxedYouTube4x3(width: Double, height: Double, urlString: String?) -> Bool {
+        guard width > 0, height > 0 else { return false }
+        let ratio = width / height
+        guard ratio >= 1.22 && ratio <= 1.45 else { return false }
+        guard let lower = urlString?.lowercased(),
+              lower.contains("i.ytimg.com/") || lower.contains("img.youtube.com/") else {
+            return false
         }
-        if lower.contains("i.ytimg.com/vi/") {
-            if px <= 360 {
-                for barred in ["/hqdefault.jpg", "/sddefault.jpg", "/default.jpg"] {
-                    if let range = url.range(of: barred, options: .caseInsensitive) {
-                        return url.replacingCharacters(in: range, with: "/mqdefault.jpg")
-                    }
-                }
-                return url
-            } else {
-                for lowRes in ["/hqdefault.jpg", "/mqdefault.jpg", "/sddefault.jpg", "/default.jpg"] {
-                    if let range = url.range(of: lowRes, options: .caseInsensitive) {
-                        return url.replacingCharacters(in: range, with: "/maxresdefault.jpg")
-                    }
-                }
-                return url
-            }
-        }
-        return resized(url, to: px)
+        return true
     }
 
     /// Extra center zoom factor to crop baked-in top/bottom black letterbox bars off fallback 4:3
-    /// YouTube video thumbnails (`hqdefault.jpg` 480×360, `sddefault.jpg` 640×480) inside a 1:1
-    /// square `.fill` frame. Returns `1.0` for all square album covers and pure 16:9 thumbnails.
+    /// YouTube video thumbnails (`hqdefault.jpg`, `sddefault.jpg`, `0.jpg`) when rendered inside a
+    /// strict square `.fill` surface.
     public static func letterboxCropScale(width: Double, height: Double, urlString: String?) -> Double {
-        guard width > 0, height > 0 else { return 1.0 }
-        let ratio = width / height
-        guard ratio >= 1.22 && ratio <= 1.45 else { return 1.0 }
-        guard let lower = urlString?.lowercased(), lower.contains("i.ytimg.com/vi/") else {
-            return 1.0
-        }
-        // YouTube 4:3 letterboxed frames place 16:9 content across 75% of the height (12.5% black
-        // bars top and bottom): 1.36x fills the 1:1 square completely with zero black bars.
-        return 1.36
+        isLetterboxedYouTube4x3(width: width, height: height, urlString: urlString) ? 1.36 : 1.0
     }
 
     /// Built once: every cover a list row draws comes through here on the main thread, and a regex

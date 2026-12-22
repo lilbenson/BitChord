@@ -854,7 +854,7 @@ public enum InnerTubeParser {
                 ?? artist
                 ?? fallback.artistName
                 ?? "Unknown artist",
-            thumbnailUrl: thumbnails.bestThumbnail(),
+            thumbnailUrl: officialThumbnail(from: thumbnails, fallbackVideoId: videoId),
             durationText: duration,
             artistId: credits.artistId ?? fallback.artistId,
             albumId: credits.albumId ?? fallback.albumId,
@@ -896,7 +896,7 @@ public enum InnerTubeParser {
                 ?? credits.artistName.flatMap { $0.isBlankText ? nil : $0 }
                 ?? artist
                 ?? "Unknown artist",
-            thumbnailUrl: thumbnails.bestThumbnail(),
+            thumbnailUrl: officialThumbnail(from: thumbnails, fallbackVideoId: videoId),
             durationText: duration,
             artistId: credits.artistId,
             albumId: credits.albumId,
@@ -1209,7 +1209,7 @@ public enum InnerTubeParser {
                 videoId: videoId,
                 title: title,
                 artist: artist,
-                thumbnailUrl: thumbnails.bestThumbnail(),
+                thumbnailUrl: officialThumbnail(from: thumbnails, fallbackVideoId: videoId),
                 durationText: length.isBlankText ? nil : length,
                 artistId: credits.artistId,
                 albumId: credits.albumId,
@@ -1391,7 +1391,24 @@ public enum InnerTubeParser {
            Patterns.videoWord.containsMatch(in: title) || Patterns.videoWord.containsMatch(in: subtitle) {
             return nil
         }
-        return ShelfItem(title: title, subtitle: subtitle, thumbnailUrl: thumbnails.bestThumbnail(), videoId: videoId, browseId: resolvedBrowseId)
+        return ShelfItem(title: title, subtitle: subtitle, thumbnailUrl: officialThumbnail(from: thumbnails, fallbackVideoId: videoId), videoId: videoId, browseId: resolvedBrowseId)
+    }
+
+    /// Selects the highest-resolution official thumbnail from `thumbnails`, strictly filtering out
+    /// YouTube's auto-extracted mid-video frame captures (`/1.jpg`–`/3.jpg`, `/hq1`–`/sd3`, etc.)
+    /// and falling back to the official YouTube custom start thumbnail (`maxresdefault.jpg`) when
+    /// only random frames or no thumbnail were returned for a video track.
+    private static func officialThumbnail(from thumbnails: [InnerTubeJSON]?, fallbackVideoId: String? = nil) -> String? {
+        if let list = thumbnails {
+            let valid = list.filter { item in
+                guard let url = item.s("url"), !url.isBlankText else { return false }
+                return !Artwork.isRandomYouTubeFrame(url)
+            }
+            if let best = valid.bestThumbnail() {
+                return Artwork.officialPrimaryURL(best, fallbackVideoId: fallbackVideoId)
+            }
+        }
+        return Artwork.officialPrimaryURL(nil, fallbackVideoId: fallbackVideoId)
     }
 
     /// The credit out of a shelf card's subtitle, which reads "Song • Chelsea Wolfe" rather than just

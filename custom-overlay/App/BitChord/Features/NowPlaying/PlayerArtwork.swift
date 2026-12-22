@@ -39,16 +39,15 @@ final class PlayerArtworkLoader {
     /// loaded, or the cached in-memory row thumbnail stand-in without blocking the Main Thread.
     func sharedImage(for song: Song?) -> UIImage? {
         if let image { return image }
-        let key = song?.thumbnailUrl
+        let key = song?.thumbnailUrl ?? song?.officialYouTubeFallbackVideoId
         if key == cachedStandInKey, let cachedStandInImage {
             return cachedStandInImage
         }
-        guard let raw = key else { return nil }
+        guard let song else { return nil }
+        let fallbackId = song.officialYouTubeFallbackVideoId
         let candidates: [URL] = [
-            AppSettings.shared.preferMusicOnly
-                ? Artwork.squareFill(raw, to: ArtworkSize.row).flatMap(URL.init(string:))
-                : nil,
-            Artwork.resized(raw, to: ArtworkSize.row).flatMap(URL.init(string:)),
+            Artwork.uncropped(song.thumbnailUrl, maxPixels: ArtworkSize.row, fallbackVideoId: fallbackId).flatMap(URL.init(string:)),
+            Artwork.resized(song.thumbnailUrl, to: ArtworkSize.row, fallbackVideoId: fallbackId).flatMap(URL.init(string:)),
         ].compactMap { $0 }
         // Memory-only lookup during render passes so Cover ↔ Lyrics animations never hit disk I/O.
         for thumbURL in candidates {
@@ -71,67 +70,53 @@ final class PlayerArtworkLoader {
         self.fetch = fetch
     }
 
-    /// The cover for `song` at maximum quality while preserving the original aspect ratio
-    /// (portrait album covers and 16:9 MV thumbnails are never server-cropped to 1:1).
+    /// The cover for `song` at maximum quality while preserving its natural aspect ratio (1:1 album
+    /// art, genuine rectangular album designs, or the official MV custom start thumbnail
+    /// `maxresdefault.jpg` with strict `sddefault.jpg` -> `hqdefault.jpg` -> `0.jpg` 404 fallback).
     static func url(for song: Song?) -> URL? {
-        highResURLString(from: song?.thumbnailUrl).flatMap(URL.init(string:))
+        guard let song else { return nil }
+        return highResURLString(from: song.thumbnailUrl, fallbackVideoId: song.officialYouTubeFallbackVideoId)
+            .flatMap(URL.init(string:))
     }
 
-    /// Rewrites Google / YouTube image URLs to their highest-resolution uncropped variant
-    /// (pure string parsing, zero regex):
+    /// Rewrites Google / YouTube image URLs to their highest-resolution uncropped official cover:
     /// - `googleusercontent.com` / `ggpht.com`: `=s1600-l95-rj` (long edge 1600 px, native ratio)
-    /// - `i.ytimg.com/vi/...`: upgrades `hqdefault`/`mqdefault`/`sddefault` to `maxresdefault.jpg`
-    static func highResURLString(from raw: String?) -> String? {
-        guard let raw, !raw.isEmpty else { return nil }
-        let lower = raw.lowercased()
-        if lower.contains("googleusercontent.com") || lower.contains("ggpht.com") {
-            if let eqIndex = raw.lastIndex(of: "=") {
-                let prefix = String(raw[..<eqIndex])
-                return "\(prefix)=s1600-l95-rj"
-            }
-            return "\(raw)=s1600-l95-rj"
-        }
-        if lower.contains("i.ytimg.com/vi/") {
-            for lowRes in ["/hqdefault.jpg", "/mqdefault.jpg", "/sddefault.jpg", "/default.jpg"] {
-                if let range = raw.range(of: lowRes, options: .caseInsensitive) {
-                    return raw.replacingCharacters(in: range, with: "/maxresdefault.jpg")
-                }
-            }
-        }
-        return Artwork.resized(raw, to: ArtworkSize.player)
+    /// - `i.ytimg.com/vi/...` (or missing MV cover): official start thumbnail `maxresdefault.jpg`,
+    ///   strictly filtering out YouTube random mid-video frames (`/1.jpg`–`/3.jpg`, `/hq1`–`/sd3`).
+    static func highResURLString(from raw: String?, fallbackVideoId: String? = nil) -> String? {
+        Artwork.uncropped(raw, maxPixels: 1600, fallbackVideoId: fallbackVideoId)
     }
 
-    /// Fallback URLs when `maxresdefault.jpg` is unavailable for older YouTube videos.
+    /// Official start-thumbnail fallback ladder (`sddefault.jpg` -> `hqdefault.jpg` -> `0.jpg`)
+    /// when `maxresdefault.jpg` returns HTTP 404.
     private static func fallbackURLs(for url: URL) -> [URL] {
-        let s = url.absoluteString
-        guard s.lowercased().contains("i.ytimg.com/vi/"),
-              let range = s.range(of: "/maxresdefault.jpg", options: .caseInsensitive) else {
-            return []
-        }
-        return ["/sddefault.jpg", "/hqdefault.jpg"].compactMap {
-            URL(string: s.replacingCharacters(in: range, with: $0))
-        }
+        Artwork.youtubeFallbackURLs(for: url)
     }
 
-    /// Fits an artwork image's natural aspect ratio inside `(maxWidth, maxHeight)` without cropping.
-    /// When `forceSquare` is true ("Prefer Music Only"), always returns a crisp 1:1 square slot so
-    /// even fallback 16:9 MV thumbnails present uniformly as square album covers.
+    /// Fits an artwork image's natural aspect ratio inside `(maxWidth, maxHeight)` without cropping
+    /// official square or rectangular album artwork. For 4:3 letterboxed YouTube fallback covers
+    /// (`sddefault`/`hqdefault`/`0.jpg`), snaps the slot to 16:9 so ``PlayerSleeve`` trims ONLY the
+    /// baked-in top/bottom black bars while preserving 100% of the horizontal MV picture.
     static func fittedSize(
         for image: UIImage?,
         maxWidth: CGFloat,
         maxHeight: CGFloat,
         minSide: CGFloat,
-        forceSquare: Bool = false
+        urlString: String? = nil
     ) -> CGSize {
         let w = max(maxWidth, minSide)
         let h = max(maxHeight, minSide)
-        if forceSquare {
-            let side = max(min(w, h), minSide)
-            return CGSize(width: side, height: side)
-        }
         let ratio: CGFloat
         if let image, image.size.width > 0, image.size.height > 0 {
-            ratio = min(max(image.size.width / image.size.height, 0.62), 1.85)
+            if Artwork.isLetterboxedYouTube4x3(
+                width: Double(image.size.width),
+                height: Double(image.size.height),
+                urlString: urlString
+            ) {
+                ratio = 16.0 / 9.0
+            } else {
+                ratio = min(max(image.size.width / image.size.height, 0.62), 1.85)
+            }
         } else {
             ratio = 1
         }
@@ -269,25 +254,25 @@ struct PlayerSleeve: View {
     var onCanvasFrame: ((ArtworkPixels) -> Void)?
 
     var body: some View {
-        let forceSquare = AppSettings.shared.preferMusicOnly
-        let useFit = preserveAspectRatio && !forceSquare && canvas == nil
         // Overlays of a flexible base, so a filled picture can't size the sleeve.
         Color.black.opacity(0.18)
             .overlay {
                 if let image {
-                    let cropScale: CGFloat = (!useFit && canvas == nil && forceSquare)
-                        ? CGFloat(Artwork.letterboxCropScale(
-                            width: Double(image.size.width),
-                            height: Double(image.size.height),
-                            urlString: imageURL?.absoluteString
-                        ))
-                        : 1.0
+                    // For 4:3 letterboxed YouTube fallback thumbnails (`sddefault`/`hqdefault`/`0.jpg`),
+                    // `fittedSize` sets a 16:9 slot so `.fill` trims ONLY the top/bottom black bars
+                    // while keeping 100% of the full horizontal MV composition intact. Official square
+                    // and rectangular album covers render with `.fit` completely uncropped.
+                    let isBarred4x3 = Artwork.isLetterboxedYouTube4x3(
+                        width: Double(image.size.width),
+                        height: Double(image.size.height),
+                        urlString: imageURL?.absoluteString
+                    )
+                    let useFit = preserveAspectRatio && canvas == nil && !isBarred4x3
                     // Keep a single Image identity across Cover ↔ Lyrics transitions so switching
                     // `preserveAspectRatio` never tears down and fades the cover mid-flight.
                     Image(uiImage: image)
                         .resizable()
                         .aspectRatio(contentMode: useFit ? .fit : .fill)
-                        .scaleEffect(cropScale)
                         .transition(.opacity)
                 } else {
                     Image(systemName: AppSymbol.musicNote)

@@ -491,7 +491,7 @@ private struct PortraitPlayer: View {
                 maxWidth: geo.size.width,
                 maxHeight: min(artCap, availableForArt),
                 minSide: NowPlayingLayout.thumbSize,
-                forceSquare: settings.preferMusicOnly
+                urlString: model.artwork.url?.absoluteString ?? song.thumbnailUrl
             )
             // When the cover is shorter than a square (e.g. 16:9 MV thumbnail), distribute a
             // balanced share of the spare vertical room above the artwork so it floats naturally
