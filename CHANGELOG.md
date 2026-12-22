@@ -1,6 +1,8 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+
+## [1.3.60] - 2026-12-22
 - 強化「優先播放純音樂版本」三分流守門員，徹底根治誤配與短片段問題：
   - 第一關非錄音室攔截（`Song.isNonStudioRecording`）：標題或頻道含 `LIVE`、現場、純享、翻唱、`Cover`、`Acoustic`、`Unplugged`、`Remix`、`DJ`、伴奏、`Karaoke` 或電視台／綜藝官方頻道時，直接跳過轉換並保留原音軌與原封面
   - 第二關三重嚴格驗證（`TrackMatcher.bestOfficialAudioForVideo` ＋ `YTMusicRepository.resolveAudio`）：改用正規化主歌手精準比對並剔除多出的 `DJ`/`Cover`/`Remix`/`Tribute` 詞彙（根治 `Wham! - Last Christmas` 誤配成 `DJ Wham Bam`）；強制片長防呆淘汰 `< 45 秒`、短於原曲 `65%` 或異常過長候選（根治 `Laufey - Winter Wonderland` 2:30 誤配成 0:16 短片段）；禁止透過寬鬆 `bestMatch` 或未掛專輯之 `i.ytimg.com` 影片繞過驗證
