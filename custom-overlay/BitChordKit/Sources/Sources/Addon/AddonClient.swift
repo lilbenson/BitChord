@@ -79,7 +79,7 @@ final class AddonClient: @unchecked Sendable {
     func manifest() async -> Result<AddonManifest, Error> {
         let base = baseUrl
         return await manifests.get(base, describe: { "▶ addon manifest(\(Self.redact(base)))" }) { [self] in
-            let fetched: Result<AddonManifest, Error> = await fetch(Self.manifestURL(base), as: AddonManifest.self)
+            let fetched: Result<AddonManifest, Error> = await fetch(Self.manifestURL(base), as: AddonManifest.self, timeout: Self.manifestTimeout)
             switch fetched {
             case .success(let manifest):
                 if manifest.id.nonBlank == nil {
@@ -105,7 +105,7 @@ final class AddonClient: @unchecked Sendable {
         guard let url = endpoint(["search"], [("q", Self.probeQuery)]) else {
             return .failure(AddonError.rejected("That is not a usable address"))
         }
-        return await fetch(url, as: AddonSearchResponse.self).map(\.tracks.count)
+        return await fetch(url, as: AddonSearchResponse.self, timeout: Self.searchTimeout).map(\.tracks.count)
     }
 
     // MARK: Search and stream
@@ -135,7 +135,7 @@ final class AddonClient: @unchecked Sendable {
             sharedCallKey(trimmed, trimmedTitle, trimmedArtist, Self.describe(params)),
             describe: { "▶ addon search(\(Self.redact(base))) q=\"\(trimmed)\" tier=\(tier)" }
         ) { [self] in
-            await fetch(url, as: AddonSearchResponse.self)
+            await fetch(url, as: AddonSearchResponse.self, timeout: Self.searchTimeout)
         }.map(\.tracks)
     }
 
@@ -151,7 +151,7 @@ final class AddonClient: @unchecked Sendable {
             sharedCallKey(trackId, Self.describe(params)),
             describe: { "▶ addon stream(\(Self.redact(base))) id=\(trackId) tier=\(tier)" }
         ) { [self] in
-            let result: Result<AddonStream, Error> = await fetch(url, as: AddonStream.self)
+            let result: Result<AddonStream, Error> = await fetch(url, as: AddonStream.self, timeout: Self.streamTimeout)
             // Never cache an empty-URL 200 OK answer for 5 minutes: an upstream rate limit or
             // transient miss can return `{"url": "", "error": "..."}`, and returning `.failure`
             // ensures SharedCalls drops it immediately so retries and manual picks succeed.
@@ -291,12 +291,12 @@ final class AddonClient: @unchecked Sendable {
         return components.url
     }
 
-    private func fetch<T: Decodable>(_ url: URL, as type: T.Type) async -> Result<T, Error> {
+    private func fetch<T: Decodable>(_ url: URL, as type: T.Type, timeout: TimeInterval = AddonClient.callTimeout) async -> Result<T, Error> {
         let started = ContinuousClock.now
         // The host and the endpoint (`/search`, `/stream/<id>`), never the token-bearing base path.
         let call = Self.redact(url.absoluteString) + endpoint(of: url)
         do {
-            let data = try await body(url)
+            let data = try await body(url, timeout: timeout)
             let decoded = try JSONDecoder().decode(T.self, from: data)
             SourcesLog.d("  ✓ addon call \(call) answered in \(TrackLog.ms(since: started))ms")
             return .success(decoded)
@@ -316,11 +316,12 @@ final class AddonClient: @unchecked Sendable {
         return full.hasPrefix(baseUrl) ? String(full.dropFirst(baseUrl.count)) : ""
     }
 
-    /// One GET, with the addon's own back-pressure honoured. A 429 is waited out rather than
-    /// surfaced (every caller reads a failure as "doesn't have the track", which is wrong for a
-    /// busy addon); `Retry-After` is believed, otherwise the wait doubles, both capped.
-    private func body(_ url: URL) async throws -> Data {
+    /// One GET, with the addon's own back-pressure honoured and automatic fresh-socket retry on
+    /// hung/timed-out connections. A 429 is waited out rather than surfaced; a stalled keep-alive
+    /// socket is aborted at `timeout` (5.5–6 s) and immediately retried once with `Connection: close`.
+    private func body(_ url: URL, timeout: TimeInterval = AddonClient.callTimeout) async throws -> Data {
         var attempt = 0
+        var transportRetries = 0
         while true {
             let wait = quietLock.withLock { quietUntil.timeIntervalSinceNow }
             if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
@@ -328,10 +329,31 @@ final class AddonClient: @unchecked Sendable {
             var request = URLRequest(url: url)
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             request.setValue(BitChordHTTP.UserAgent.addon, forHTTPHeaderField: "User-Agent")
-            request.timeoutInterval = Self.callTimeout
-            let (data, response) = try await withDeadline(Self.callTimeout) { [session, request] in
-                try await session.data(for: request)
+            request.timeoutInterval = timeout
+            if transportRetries > 0 {
+                // Force URLSession off any half-open/stalled keep-alive TCP socket onto a fresh connection.
+                request.setValue("close", forHTTPHeaderField: "Connection")
             }
+
+            let data: Data
+            let response: URLResponse
+            do {
+                let result = try await withDeadline(timeout) { [session, request] in
+                    try await session.data(for: request)
+                }
+                data = result.0
+                response = result.1
+            } catch {
+                if error is CancellationError || Task.isCancelled { throw error }
+                if transportRetries < 1 && Self.isRetryableTransportError(error) {
+                    transportRetries += 1
+                    let call = Self.redact(url.absoluteString) + endpoint(of: url)
+                    SourcesLog.w("  ↻ addon call \(call) stalled (\(error.localizedDescription)); aborting socket & retrying fresh connection")
+                    continue
+                }
+                throw error
+            }
+
             let status = (response as? HTTPURLResponse)?.statusCode ?? 200
             switch status {
             case 200..<300:
@@ -362,6 +384,16 @@ final class AddonClient: @unchecked Sendable {
         }
     }
 
+    private static func isRetryableTransportError(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotLoadFromNetwork, .secureConnectionFailed:
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Seconds to wait after a 429, from the header when it sent one.
     static func retryAfter(_ header: String?, attempt: Int) -> TimeInterval {
         let stated = header.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
@@ -388,12 +420,20 @@ final class AddonClient: @unchecked Sendable {
         quietLock.withLock { authRejectionReason = nil }
     }
 
-    /// Makes the next catalogue and stream lookups real requests without disturbing one in flight —
+    /// Makes the next catalogue and stream lookups real requests without disturbing healthy ones in flight —
     /// the listener's explicit "Upgrade quality", which must recover from a cached empty answer.
     func clearCompletedTrackCalls() async {
         clearAuthRejection()
         await searches.clearCompleted()
         await streams.clearCompleted()
+    }
+
+    /// Cancels all in-flight and cached track calls so retries after a timeout/socket stall never
+    /// re-attach to a hung zombie request.
+    func clearAllTrackCalls() async {
+        clearAuthRejection()
+        await searches.clearAll()
+        await streams.clearAll()
     }
 
     // MARK: Constants and URL helpers
@@ -442,10 +482,12 @@ final class AddonClient: @unchecked Sendable {
     private static let maxRetries = 2
     private static let backoffBase: TimeInterval = 0.5
     private static let backoffCap: TimeInterval = 8
-    /// A ceiling on the whole call: a server dribbling a byte at a time never trips an idle timeout.
-    /// The spec asks addons to answer search in under 5 s and streams in under 3; 10 s keeps cold
-    /// proxies viable without letting dead servers stall upgrades for 20+ s.
-    static let callTimeout: TimeInterval = 10
+    /// Tight per-endpoint deadlines so hung keep-alive sockets are aborted quickly and retried
+    /// on a fresh connection instead of stalling upgrades for 20–30 s.
+    static let manifestTimeout: TimeInterval = 5.0
+    static let searchTimeout: TimeInterval = 5.5
+    static let streamTimeout: TimeInterval = 6.0
+    static let callTimeout: TimeInterval = 6.0
     /// An ordinary word: a probe that usually comes back full proves more than one that can't.
     private static let probeQuery = "music"
 

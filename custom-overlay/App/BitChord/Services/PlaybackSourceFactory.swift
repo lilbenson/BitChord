@@ -416,6 +416,10 @@ final class PlaybackSourceFactory {
                 let factory = self
                 await MainActor.run { factory?.noteResolved(itemID: itemID, videoId: song.videoId, stream: stream) }
             }
+            // Layer-2 local lossless audio file: play directly off disk with zero HTTP overhead.
+            if stream.url.isFileURL {
+                return AVURLAsset(url: stream.url)
+            }
             // A playlist stream goes through the cache as one file, so it is fetched once and kept.
             if let cache, SegmentedAudioSource.handles(stream), let source = await segmented?.source(for: stream) {
                 if !silent {
@@ -578,6 +582,8 @@ final class PlaybackSourceFactory {
         let whole = complete.map(\.key)
         var preferred: [AudioCacheKey] = []
         if !pinned, wantsLossless {
+            let manualUpgrades = whole.filter { $0.rendition?.hasPrefix("hifi-m") == true }
+            preferred += manualUpgrades
             preferred += [AudioCacheKey(trackID: videoId, rendition: "hifi-2"), AudioCacheKey(trackID: videoId, rendition: "hifi"),
                           .substitute(videoId: videoId, atmosAllowed: atmosAllowed)]
         }
@@ -639,6 +645,28 @@ final class PlaybackSourceFactory {
             let wanted = request()
             let atmos = atmosAllowed()
             let started = ContinuousClock.now
+            // Layer-2 persistent local lossless file cache: heard songs start directly on their
+            // verified local lossless file in < 1 ms with zero YouTube round-trip and zero API quota.
+            if sourceKey == nil,
+               !pinned,
+               !song.isVideo,
+               wanted.wantsLossless,
+               AudioRouteLosslessGate.allowsLosslessForCurrentRoute,
+               let localLossless = LosslessAudioFileCache.shared.localStream(for: song.videoId, atmosAllowed: atmos) {
+                try ensureCurrentGeneration()
+                TrackLog.i(
+                    PlaybackSourceFactory.logCategory,
+                    "'\(song.title)' instant local lossless hit (\(localLossless.format.summary)) — \(TrackLog.ms(since: started))ms, 0 API calls",
+                    about: song.videoId
+                )
+                facts.record(itemID: itemID, stream: localLossless)
+                streamChoice.remember(localLossless, for: song.videoId, substituted: true)
+                let factory = self
+                await MainActor.run {
+                    factory?.noteResolved(itemID: itemID, videoId: song.videoId, stream: localLossless)
+                }
+                return (AVURLAsset(url: localLossless.url), localLossless)
+            }
             // A track already whole on disk plays without resolving anything (airplane mode), from
             // the rendition this request would have picked. One question to the store, not three:
             // every rendition the row owns, with whether each is whole.

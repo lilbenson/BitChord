@@ -40,7 +40,11 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.55+ (即將打包)**
+- **v1.3.56+ (即將打包)**
+  - **雙層持久化無損快取（配對表＋本機音檔 2 GB LRU）**：新增 `PersistentLosslessMatchStore`（`Application Support/LosslessMatchCache/matches.json`，只存成功配對，跨重啟與 SideStore 更新，過期後一步直取 `/stream/<externalTrackID>` 跳過搜尋）與 `LosslessAudioFileCache`（`Application Support/LosslessAudioCache/`，2 GB LRU＋檔案完整性校驗，回傳本地 `file://` 0 ms 秒播無損），並一次性將預設 `audioCacheLimitBytes` 由 512 MB 放寬至 2 GB。
+  - **根治新歌自動升級卡 30 秒但手動秒過瓶頸**：為無損升級建立獨立高優先級 `SourceEnvironment.losslessSession` 與封面／歌詞隔離；修復 `SharedCalls` 僵屍連線死鎖（10 秒自動淘汰＋`clearAllTrackCalls`）；將搜尋／取網址／首字節／Proof 逾時分別收斂為 5.5s／6s／5–6s／12s，遇逾時或斷線立刻中止僵屍 Socket 並以 `Connection: close` 自動重連 1 次。
+  - **佇列下一首輕量背景預解析**：目前曲目穩定播放 ≥ 4 秒且無損就緒後，於 `.utility` 背景預先解析下一首寫入第一層配對與網址快取（零音訊下載、不搶頻寬）。
+- **v1.3.55 (Build 75, `aaf5156` → `ba18959`)**
   - **移除設定頁「其他」兩項過時開關**：移除「滑動歌曲時下一首播放（`swipeToPlayNext` / `playNextOnSwipe`）」與「隱藏歌曲來源狀態（`hideSongStatus`）」，同步將 `LocalMusicRows` 改用雙向 `SwipeToQueue` 並清理 `AppSettings`、`AppSettingsKeys`、`AppSettingsTests`、`SettingsSearch`、`L10n`、`LanguageBundle` 與 `Localizable.xcstrings` 殘留鍵值（保留 `queueFromSwipe` 相容入口預設下一首播放以相容基底 `LocalMusicView.swift`）。
 - **v1.3.54 (Build 74, `bb3628d` → `dfa8d9e`)**
   - **首頁「節慶與季節應景歌單」編輯精選質感海報封面**：於 `SeasonalPlaylistService.swift` 新增可重用 `SeasonalEditorialPosterView`（12 節慶／季節 × 4 組暗調多層漸層色盤＋光暈＋幾何紋理＋13% 模糊氛圍底圖＋SF Symbol＋繁中／英文標題），套用於首頁節慶卡片與 `AlbumPlaylistScreen`／`DetailComponents` 節慶歌單頂部封面，不影響一般專輯、立即收聽與自訂歌單。

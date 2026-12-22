@@ -1,6 +1,13 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+- 建立「雙層持久化無損快取」讓聽過的歌曲免重複搜尋比對、秒切無損且不重複消耗外掛次數：
+  - 第一層永久無損配對磁碟快取（`PersistentLosslessMatchStore`，存於 `Application Support/LosslessMatchCache/matches.json`，最多 2,000 筆且跨 App 重啟與 SideStore 更新保留）：只永久記錄成功匹配的 `(matchedSourceID, externalTrackID, qualityInfo, matchedTitle)`，絕不永久快取失敗結果；同次啟動直接複用有效串流網址（0 次請求），重開 App 後網址過期則直接以 `externalTrackID` 一步向來源呼叫 `/stream/<id>` 跳過搜尋與模糊比對（僅於回傳 HTTP 404 時自動淘汰並無縫退回正常搜尋）
+  - 第二層本機無損音檔 LRU 磁碟快取（`LosslessAudioFileCache`，存於 `Application Support/LosslessAudioCache/`，上限 2 GB 且保留至少 1 GB 裝置剩餘空間、跨更新保留）：無損升級完成後於背景低干擾下載完整音檔並通過大小／Content-Length／FLAC 等標頭完整性校驗，再次播放直接回傳本地 `file://` 秒播無損（0 ms、0 次查詢）；同時將既有串流快取 `audioCacheLimitBytes` 預設值一次性由 512 MB 放寬至 2 GB 並支援識別 `#hifi-m*` 手動指定版本
+- 徹底排查並根治「新歌自動升級卡 30 秒才放棄，但手動點卻秒過」瓶頸：
+  - 發現 `SharedCalls` 未完成任務在半斷 Keep-Alive 連線卡死時不會被 `clearCompletedTrackCalls()` 清除，導致自動升級重試撞上 `ALREADY RUNNING` 重複掛回同一條僵屍 Socket；且先前共用 `BitChordHTTP.session`（30 秒逾時）與專輯封面／Canvas／歌詞／InnerTube 搶連線池，外加自動升級多出 20 秒首字節探測與 3 段 20 秒 Proof 驗證
+  - 為無損搜尋與串流解析建立獨立高優先級 `SourceEnvironment.losslessSession`（獨立連線池、`responsiveData`、6 秒請求超時），於 `SharedCalls` 補上 10 秒僵屍任務自動淘汰與 `clearAll()` 強制清道；將單次搜尋壓短至 5.5 秒、取串流網址 6 秒、首字節探測 5–6 秒、Proof 驗證 12 秒，並於逾時或連線異常時立即中止僵屍 Socket 自動以 `Connection: close` 補發 1 次全新連線重試，讓自動與手動升級共用同一條高速直連路徑
+- 新增佇列「下一首」輕量背景預解析（`preResolveMatchForNextTrack`）：當目前播放曲目穩定播放達 4 秒且自身無損狀態就緒後，於 `.utility` 背景僅為待播佇列下一首預先解析並寫入第一層配對快取與網址快取（不下載任何音訊位元組、不搶佔當前串流頻寬），自然切歌或手動按下一首時即可瞬間掛上無損
 
 ## [1.3.55] - 2026-12-22
 - 移除設定頁「其他」區塊中兩項已過時／無效的開關：「滑動歌曲時下一首播放」（歌曲列已固定支援右拉下一首播放、左拉加入佇列雙向滑動）與「隱藏歌曲來源狀態」（播放器早已移除該提示文字），同步清理 `AppSettings`、`AppSettingsKeys`、`SettingsSearch`、`L10n`、`LanguageBundle`、`Localizable.xcstrings` 與 `LocalMusicRows` 殘留鍵值，剩餘項目排版、分隔線與圓角維持自然對齊

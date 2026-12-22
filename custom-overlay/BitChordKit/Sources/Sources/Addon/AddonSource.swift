@@ -25,6 +25,7 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
     private let rowsLock = NSLock()
     private var rows: [String: AddonTrack] = [:]
     private var rowOrder: [String] = []
+    private var notFoundTrackIds: Set<String> = []
     private var cachedAllowDownloads = true
     private var loggedAuthSkip = false
     private static let maxRows = 256
@@ -183,7 +184,9 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
         case .failure(let failure):
             if failure is CancellationError { throw failure }
             // A 404 is the addon saying it does not hold this recording: a miss, no log line.
-            if (failure as? AddonError) != .notFound {
+            if (failure as? AddonError) == .notFound {
+                rowsLock.withLock { _ = notFoundTrackIds.insert(trackId) }
+            } else {
                 SourcesLog.w("\(displayName): stream failed for \(trackId) — \(failure.localizedDescription)")
             }
             return try await fromRow(trackId, tierName)
@@ -308,9 +311,25 @@ public final class AddonSource: MusicSource, @unchecked Sendable {
         Task { await client.clear() }
     }
 
+    /// Returns true if `/stream/<trackId>` explicitly answered HTTP 404 (`.notFound`) on this addon.
+    func wasStreamNotFound(trackId: String) -> Bool {
+        rowsLock.withLock { notFoundTrackIds.contains(trackId) }
+    }
+
     public func clearCompletedTrackCalls() async {
-        rowsLock.withLock { loggedAuthSkip = false }
+        rowsLock.withLock {
+            loggedAuthSkip = false
+            notFoundTrackIds.removeAll()
+        }
         await client.clearCompletedTrackCalls()
+    }
+
+    public func clearAllTrackCalls() async {
+        rowsLock.withLock {
+            loggedAuthSkip = false
+            notFoundTrackIds.removeAll()
+        }
+        await client.clearAllTrackCalls()
     }
 
     /// Explains server blocks (401/403) on `bitchordAuth` addons with why iOS cannot verify.

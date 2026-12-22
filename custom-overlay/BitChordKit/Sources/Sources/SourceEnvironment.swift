@@ -28,8 +28,26 @@ public struct SourceEnvironment: Sendable {
     /// state an `[E]` badge or Clean marker, read per request from ``AppSettings``.
     public var losslessEditionPreference: @Sendable () async -> LosslessEditionPreference
 
+    /// Dedicated high-priority `URLSession` exclusively for lossless source search, stream lookup,
+    /// and reachability probing — isolated from artwork downloads, lyrics, Canvas clips, and
+    /// InnerTube feeds so image/UI bursts never contend with or stall lossless upgrades.
+    public static let losslessSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 6.0
+        config.timeoutIntervalForResource = 15.0
+        config.httpMaximumConnectionsPerHost = 8
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.httpCookieStorage = nil
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.waitsForConnectivity = false
+        config.networkServiceType = .responsiveData
+        return URLSession(configuration: config)
+    }()
+
     public init(
-        session: URLSession = BitChordHTTP.session,
+        session: URLSession = SourceEnvironment.losslessSession,
         deviceCodecs: DeviceCodecs = .shared,
         dolbyAtmosEnabled: @escaping @Sendable () async -> Bool,
         manifestFiles: SourceManifestFiles = .standard,
@@ -48,7 +66,7 @@ public struct SourceEnvironment: Sendable {
         self.losslessEditionPreference = losslessEditionPreference
     }
 
-    /// The app's wiring: the shared session, this device's decoders, and `settings.dolbyAtmos`.
+    /// The app's wiring: dedicated high-priority lossless session, this device's decoders, and `settings.dolbyAtmos`.
     public static func live(
         settings: AppSettings,
         youTubeSearch: YouTubeSongSearching?,
@@ -56,6 +74,7 @@ public struct SourceEnvironment: Sendable {
         canonicalMetadata: (@Sendable (_ videoId: String) async -> CanonicalTrackInfo?)? = nil
     ) -> SourceEnvironment {
         SourceEnvironment(
+            session: SourceEnvironment.losslessSession,
             dolbyAtmosEnabled: { await settings.dolbyAtmos },
             youTubeSearch: youTubeSearch,
             youTubeStreams: youTubeStreams,

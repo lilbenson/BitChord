@@ -113,6 +113,21 @@ final class SourceUpgradeSearch: QualityUpgradeSearching, @unchecked Sendable {
         await registry.clearCompletedTrackCalls()
     }
 
+    /// Cancels any hung in-flight addon calls on active sources so explicit retries open fresh sockets.
+    func clearAllAnswers() async {
+        for source in registry.active() {
+            await source.clearAllTrackCalls()
+        }
+    }
+
+    /// Lightweight background pre-resolution for the next track in queue (Layer-1 match + URL warm).
+    func preResolveNextTrack(_ song: Song) async {
+        let activeRequest = request()
+        guard activeRequest.tier == .lossless else { return }
+        let target = TrackMatcher.targetOf(song)
+        await resolver.preResolveMatchForNextTrack(target, request: activeRequest)
+    }
+
     private func effectiveRequest(for videoId: String? = nil) -> StreamRequest {
         if let singleTrackOverride {
             if let videoId {
@@ -205,10 +220,17 @@ final class QualityUpgradeController {
     /// Video IDs whose initial stream resolved while the quality ceiling was non-lossless (e.g.
     /// Cellular High/Medium), so switching to Wi-Fi later knows they never got a lossless race.
     @ObservationIgnored private var startedUnderNonLosslessCeiling: Set<String> = []
+    /// Lightweight background pre-resolution task for the next upcoming track in the queue.
+    @ObservationIgnored private var nextTrackPreresolveTask: Task<Void, Never>?
+    /// Track `videoId` for which next-track pre-resolution has already been scheduled this play.
+    @ObservationIgnored private var nextTrackPreresolvedForVideoId: String?
 
-    /// How long a proof may take before the upgrade is let go (Android `UPGRADE_AUDITION_MS`),
-    /// unless its copy is still arriving faster than it plays (see ``proof(of:stream:tag:against:)``).
-    static let proveTimeout: Duration = .seconds(20)
+    /// How long the current track must play stably before pre-resolving the next queued track.
+    static let nextTrackPreresolveDelaySeconds: TimeInterval = 4.0
+
+    /// How long a proof may take before the upgrade is let go (tightened from 20 s to 12 s so a
+    /// stalled server fails fast instead of hanging upgrades for half a minute).
+    static let proveTimeout: Duration = .seconds(12)
     /// How often a proof past ``proveTimeout`` looks at how much of its copy has arrived.
     static let proveCheck: Duration = .seconds(1)
     /// How long a proof past ``proveTimeout`` goes on with nothing new arriving: longer than a
@@ -236,7 +258,7 @@ final class QualityUpgradeController {
     static let swapHold: TimeInterval = 14
     /// How long a resolved row's second look waits for the decoder's length before it searches with
     /// the catalogue's: an ordinary start reports within it, a slow one doesn't hold the search.
-    static let decoderGrace: Duration = .seconds(2)
+    static let decoderGrace: Duration = .seconds(1.2)
     /// The longest anything waits for the decoder's length: a cached row's adoption, and the proof.
     static let decoderWait: Duration = .seconds(10)
     /// How long the swapped-in copy has to report a length that agrees (Android `UPGRADE_PROVE_MS`).
@@ -313,6 +335,12 @@ final class QualityUpgradeController {
             // open (``setAside(_:)`` keeps it), so no stale second look cuts into a track that
             // needs none.
             forget(song)
+            if !song.isVideo, stream.format.isLossless == true || stream.format.isDolbyAtmos {
+                if !stream.url.isFileURL {
+                    LosslessAudioFileCache.shared.cacheInBackgroundIfEligible(videoId: song.videoId, stream: stream)
+                }
+                scheduleNextTrackPreresolve(for: song)
+            }
             return
         }
         let target = QualityUpgrade.Target(song: song)
@@ -368,6 +396,7 @@ final class QualityUpgradeController {
             formatLabel: formatLabel
         )
         ManualLosslessMappingStore.shared.set(mapping)
+        LosslessAudioFileCache.shared.remove(videoId: song.videoId)
         nerdStats.onLosslessRaceEnd(song.videoId)
 
         guard let player else { return }
@@ -415,6 +444,14 @@ final class QualityUpgradeController {
             if self.player?.currentSong?.videoId == videoId, self.status?.videoId == videoId {
                 self.status = QualityUpgradeStatus(videoId: videoId, phase: .upgraded(from: previousFormat, to: newFormat))
             }
+            if !stream.url.isFileURL, (newFormat.isLossless == true || newFormat.isDolbyAtmos) {
+                LosslessAudioFileCache.shared.cacheInBackgroundIfEligible(
+                    videoId: videoId,
+                    stream: stream,
+                    sourceDisplayName: selected.sourceDisplayName
+                )
+            }
+            self.scheduleNextTrackPreresolve(for: song)
             await sources.discardUpgradeRenditions(for: videoId, keepingTag: tag)
         }
     }
@@ -425,6 +462,8 @@ final class QualityUpgradeController {
         let videoId: String = song.videoId
         ManualLosslessMappingStore.shared.remove(for: videoId)
         ManualLosslessMappingStore.shared.clearActive(videoId: videoId)
+        PersistentLosslessMatchStore.shared.invalidate(for: TrackMatcher.targetOf(song))
+        LosslessAudioFileCache.shared.remove(videoId: videoId)
         OriginalVersion.shared.unpin(videoId)
         forget(song)
 
@@ -461,6 +500,7 @@ final class QualityUpgradeController {
         if let previous, previous.videoId != song.videoId {
             setAside(previous)
         }
+        cancelNextTrackPreresolve()
         if singleTrackLosslessOverrideID != nil && singleTrackLosslessOverrideID != song.videoId {
             clearSingleTrackLosslessOverride()
         }
@@ -545,6 +585,7 @@ final class QualityUpgradeController {
     /// swapped in, shelved. A return to a row whose opened audio the engine still holds resolves
     /// nothing, so without this the row came back on its old copy for good.
     private func setAside(_ song: Song) {
+        cancelNextTrackPreresolve()
         if singleTrackLosslessOverrideID == song.videoId {
             clearSingleTrackLosslessOverride()
         }
@@ -564,6 +605,7 @@ final class QualityUpgradeController {
 
     /// Stops anything running for `song` (it stopped playing, or the listener pinned it).
     func forget(_ song: Song) {
+        cancelNextTrackPreresolve()
         if singleTrackLosslessOverrideID == song.videoId {
             clearSingleTrackLosslessOverride()
         }
@@ -580,6 +622,7 @@ final class QualityUpgradeController {
     /// Immediately cancels any in-flight lossless upgrade lookup (called on rapid track skips so
     /// obsolete network/plugin queries never finish or touch player state).
     func cancelActiveUpgrade() {
+        cancelNextTrackPreresolve()
         if let activeJob = job {
             activeJob.cancel()
             job = nil
@@ -988,8 +1031,11 @@ final class QualityUpgradeController {
                 }
             }
             // A press asks the sources as they are now (Android `upgradeQualityNow`): an answer
-            // cached a minute ago, an add-on's "nothing" while its upstream was down, is dropped.
-            if afresh { await self.upgrade.clearCompletedAnswers() }
+            // cached a minute ago, or a hung zombie socket, is dropped immediately.
+            if afresh {
+                await self.upgrade.clearCompletedAnswers()
+                await self.search?.clearAllAnswers()
+            }
             guard !Task.isCancelled,
                   self.player?.playbackGeneration == expectedPlaybackGen,
                   self.player?.currentSong?.videoId == song.videoId else {
@@ -1119,88 +1165,39 @@ final class QualityUpgradeController {
         let tag = generation <= 1 ? "hifi" : "hifi-\(generation)"
         status = QualityUpgradeStatus(videoId: song.videoId, phase: .proving(found.format))
         upgrade.force(song.videoId, stream: found)
-        upgrade.beginAudition(song.videoId)
         let reference = decoded ?? (player.engine.duration > 0 ? player.engine.duration : nil)
-        // A clean slot first, as Android's audition does: `hifi` names a slot, and whatever an
-        // earlier attempt (or session) left in it belongs to another candidate.
-        await player.sources.emptyUpgradeSlot(for: song, stream: found, tag: tag)
-        // The copy's header and the bytes at the swap point, ahead of the proof and the swap
-        // (Android warms a fixed megabyte from byte zero ahead of `auditionUpgrade`; see
-        // `UpgradeWarm`). The copy is read from the playhead onward, so these are the swap's first
-        // reads after the cut, and nothing else would fetch them before it. Under the proof's
-        // deadline: a server trickling bytes just fast enough to dodge the idle timeout must not
-        // hold the upgrade open for good.
         let sources = player.sources
         let engine = player.engine
         let warming = ContinuousClock.now
-        let warmed = await withDeadline(Self.proveTimeout) { @Sendable () async -> WarmedHead? in
-            let work = Task.detached(priority: .userInitiated) { () async -> WarmedHead in
-                let layout = await sources.warmUpgradeHead(for: song, stream: found, tag: tag)
-                QualityUpgradeController.log("upgrade warm: header " + (layout.map { "of \($0.headerRange.upperBound) bytes" } ?? "unread (fixed opening)")
-                    + " in \(TrackLog.ms(since: warming))ms", song)
-                guard let layout, let reference else { return WarmedHead(layout: nil) }
-                // Where the playhead is once the header is in, not before it: the window has to hold
-                // the swap, and the swap lands wherever the playhead has got to.
-                let position = await engine.position
-                let window = await sources.warmUpgradeSwapPoint(for: song, stream: found, tag: tag, layout: layout, position: position, duration: reference)
-                QualityUpgradeController.log("upgrade warm: swap window " + (window.map { "[\($0.lowerBound), \($0.upperBound))" } ?? "none")
-                    + " for \(String(format: "%.1f", position)) s, done at \(TrackLog.ms(since: warming))ms", song)
-                return WarmedHead(layout: layout)
-            }
-            return await withTaskCancellationHandler {
-                await work.value
-            } onCancel: {
-                work.cancel()
-            }
-        }
-        guard !Task.isCancelled else {
-            upgrade.endAudition(song.videoId)
-            return
-        }
-        // Not even the header and a few seconds of audio in twenty seconds: a server that slow
-        // can't keep the copy playing, so it's dropped now rather than stalling after the cut
-        // (Android's audition drops a copy that doesn't buffer in time, for the same reason).
-        guard let warmed else {
-            upgrade.endAudition(song.videoId)
-            TrackLog.w("PlaybackPolicy", "upgrade dropped before it was heard: its opening didn't arrive in \(Self.proveTimeout)", about: song.videoId)
-            finishUnavailable(song, restoring: preservedPhase)
-            return
-        }
-        let proving = ContinuousClock.now
-        Self.log("upgrade audition: proving \(found.format.summary)", song)
-        let proved = await proof(of: song, stream: found, tag: tag, against: reference)
-        upgrade.endAudition(song.videoId)
-        guard !Task.isCancelled else { return }
-        Self.log("upgrade proof: " + (proved.map { "\(String(format: "%.1f", $0)) s long" } ?? "never opened")
-            + " against \(reference.map { String(format: "%.1f", $0) } ?? "?") s, in \(TrackLog.ms(since: proving))ms", song)
-        guard let proved, lengthsAgree(proved, reference) else {
-            TrackLog.w("PlaybackPolicy", "upgrade dropped before it was heard: \(proved.map { "\($0)s against \(reference ?? 0)s" } ?? "it didn't open as promised")",
-                       about: song.videoId)
-            finishUnavailable(song, restoring: preservedPhase)
-            return
-        }
-        // Never cut into a crossfade (the engine would bail the blend to a cut), nor the instant one
-        // ends (Android waits before `swapPointFor`; here it is after the proof, so the proof's own
-        // seconds count towards the grace).
-        await waitOutCrossfade(for: song)
-        guard !Task.isCancelled else { return }
-        // The window was twelve seconds past the playhead when it was fetched; a slow fetch, a long
-        // proof or a crossfade waited out moves the playhead into it or beyond. Warm again from
-        // wherever it is now (bytes already on disk aren't fetched twice), and swap only once all of
-        // it is on disk, as Android's audition buffers `UPGRADE_PREBUFFER_MS` past the moving
-        // playhead before its verdict. The crossover then reads from disk, and a copy that
-        // can't get there in time is let go unheard, not cut over to mid-song and stalled on.
-        if let layout = warmed.layout, let reference, isStillPlaying(song) {
-            let cache = player.sources.cache
-            let key = AudioCacheKey(trackID: song.videoId, rendition: tag)
-            let ready = await withDeadline(Self.proveTimeout) { @Sendable () async -> Bool? in
-                let work = Task.detached(priority: .userInitiated) { () async -> Bool in
+
+        if found.url.isFileURL {
+            // Layer-2 local lossless file: already verified intact on disk — skip network warm & proof.
+            await waitOutCrossfade(for: song)
+            guard !Task.isCancelled else { return }
+        } else {
+            upgrade.beginAudition(song.videoId)
+            // A clean slot first, as Android's audition does: `hifi` names a slot, and whatever an
+            // earlier attempt (or session) left in it belongs to another candidate.
+            await player.sources.emptyUpgradeSlot(for: song, stream: found, tag: tag)
+            // The copy's header and the bytes at the swap point, ahead of the proof and the swap
+            // (Android warms a fixed megabyte from byte zero ahead of `auditionUpgrade`; see
+            // `UpgradeWarm`). The copy is read from the playhead onward, so these are the swap's first
+            // reads after the cut, and nothing else would fetch them before it. Under the proof's
+            // deadline: a server trickling bytes just fast enough to dodge the idle timeout must not
+            // hold the upgrade open for good.
+            let warmed = await withDeadline(Self.proveTimeout) { @Sendable () async -> WarmedHead? in
+                let work = Task.detached(priority: .userInitiated) { () async -> WarmedHead in
+                    let layout = await sources.warmUpgradeHead(for: song, stream: found, tag: tag)
+                    QualityUpgradeController.log("upgrade warm: header " + (layout.map { "of \($0.headerRange.upperBound) bytes" } ?? "unread (fixed opening)")
+                        + " in \(TrackLog.ms(since: warming))ms", song)
+                    guard let layout, let reference else { return WarmedHead(layout: nil) }
+                    // Where the playhead is once the header is in, not before it: the window has to hold
+                    // the swap, and the swap lands wherever the playhead has got to.
                     let position = await engine.position
-                    guard let window = await sources.warmUpgradeSwapPoint(for: song, stream: found, tag: tag, layout: layout,
-                                                                          position: position, duration: reference),
-                          let cache else { return true }
-                    let ranges = await cache.cachedRanges(of: key)
-                    return UpgradeWarm.covers(ranges, window)
+                    let window = await sources.warmUpgradeSwapPoint(for: song, stream: found, tag: tag, layout: layout, position: position, duration: reference)
+                    QualityUpgradeController.log("upgrade warm: swap window " + (window.map { "[\($0.lowerBound), \($0.upperBound))" } ?? "none")
+                        + " for \(String(format: "%.1f", position)) s, done at \(TrackLog.ms(since: warming))ms", song)
+                    return WarmedHead(layout: layout)
                 }
                 return await withTaskCancellationHandler {
                     await work.value
@@ -1208,12 +1205,68 @@ final class QualityUpgradeController {
                     work.cancel()
                 }
             }
-            guard !Task.isCancelled else { return }
-            guard ready == true else {
-                TrackLog.w("PlaybackPolicy", "upgrade dropped before it was heard: \(Int(UpgradeWarm.windowAfter)) s past the playhead weren't on disk "
-                           + (ready == nil ? "within \(Self.proveTimeout)" : "after the warm"), about: song.videoId)
+            guard !Task.isCancelled else {
+                upgrade.endAudition(song.videoId)
+                return
+            }
+            // Not even the header and a few seconds of audio within proveTimeout: a server that slow
+            // can't keep the copy playing, so it's dropped now rather than stalling after the cut
+            // (Android's audition drops a copy that doesn't buffer in time, for the same reason).
+            guard let warmed else {
+                upgrade.endAudition(song.videoId)
+                TrackLog.w("PlaybackPolicy", "upgrade dropped before it was heard: its opening didn't arrive in \(Self.proveTimeout)", about: song.videoId)
                 finishUnavailable(song, restoring: preservedPhase)
                 return
+            }
+            let proving = ContinuousClock.now
+            Self.log("upgrade audition: proving \(found.format.summary)", song)
+            let proved = await proof(of: song, stream: found, tag: tag, against: reference)
+            upgrade.endAudition(song.videoId)
+            guard !Task.isCancelled else { return }
+            Self.log("upgrade proof: " + (proved.map { "\(String(format: "%.1f", $0)) s long" } ?? "never opened")
+                + " against \(reference.map { String(format: "%.1f", $0) } ?? "?") s, in \(TrackLog.ms(since: proving))ms", song)
+            guard let proved, lengthsAgree(proved, reference) else {
+                TrackLog.w("PlaybackPolicy", "upgrade dropped before it was heard: \(proved.map { "\($0)s against \(reference ?? 0)s" } ?? "it didn't open as promised")",
+                           about: song.videoId)
+                finishUnavailable(song, restoring: preservedPhase)
+                return
+            }
+            // Never cut into a crossfade (the engine would bail the blend to a cut), nor the instant one
+            // ends (Android waits before `swapPointFor`; here it is after the proof, so the proof's own
+            // seconds count towards the grace).
+            await waitOutCrossfade(for: song)
+            guard !Task.isCancelled else { return }
+            // The window was twelve seconds past the playhead when it was fetched; a slow fetch, a long
+            // proof or a crossfade waited out moves the playhead into it or beyond. Warm again from
+            // wherever it is now (bytes already on disk aren't fetched twice), and swap only once all of
+            // it is on disk, as Android's audition buffers `UPGRADE_PREBUFFER_MS` past the moving
+            // playhead before its verdict. The crossover then reads from disk, and a copy that
+            // can't get there in time is let go unheard, not cut over to mid-song and stalled on.
+            if let layout = warmed.layout, let reference, isStillPlaying(song) {
+                let cache = player.sources.cache
+                let key = AudioCacheKey(trackID: song.videoId, rendition: tag)
+                let ready = await withDeadline(Self.proveTimeout) { @Sendable () async -> Bool? in
+                    let work = Task.detached(priority: .userInitiated) { () async -> Bool in
+                        let position = await engine.position
+                        guard let window = await sources.warmUpgradeSwapPoint(for: song, stream: found, tag: tag, layout: layout,
+                                                                              position: position, duration: reference),
+                              let cache else { return true }
+                        let ranges = await cache.cachedRanges(of: key)
+                        return UpgradeWarm.covers(ranges, window)
+                    }
+                    return await withTaskCancellationHandler {
+                        await work.value
+                    } onCancel: {
+                        work.cancel()
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                guard ready == true else {
+                    TrackLog.w("PlaybackPolicy", "upgrade dropped before it was heard: \(Int(UpgradeWarm.windowAfter)) s past the playhead weren't on disk "
+                               + (ready == nil ? "within \(Self.proveTimeout)" : "after the warm"), about: song.videoId)
+                    finishUnavailable(song, restoring: preservedPhase)
+                    return
+                }
             }
         }
         guard isStillPlaying(song), !isPinned(song.videoId) else {
@@ -1264,9 +1317,85 @@ final class QualityUpgradeController {
         nerdStats.onLosslessRaceEnd(song.videoId)
         status = QualityUpgradeStatus(videoId: song.videoId, phase: .upgraded(from: floor, to: found.format))
         TrackLog.d("PlaybackPolicy", "upgraded '\(song.title)' to \(found.format.summary)", about: song.videoId)
+        // Layer-2 background file cache + lightweight next-track Layer-1 pre-resolve once current
+        // song's lossless upgrade has safely landed.
+        if !found.url.isFileURL, (found.format.isLossless == true || found.format.isDolbyAtmos) {
+            LosslessAudioFileCache.shared.cacheInBackgroundIfEligible(videoId: song.videoId, stream: found)
+        }
         // A lossy win while lossless was asked for: one more look, with this stream as the floor.
         if generation < 2, upgrade.continueAfterLossySwap(song.videoId) {
             await lookForBetterCopy(song, playing: found.format, generation: generation + 1, adoptCached: false)
+        } else {
+            scheduleNextTrackPreresolve(for: song)
+        }
+    }
+
+    // MARK: Next-track lightweight Layer-1 pre-resolve
+
+    private func cancelNextTrackPreresolve() {
+        nextTrackPreresolveTask?.cancel()
+        nextTrackPreresolveTask = nil
+        nextTrackPreresolvedForVideoId = nil
+    }
+
+    /// Once the current track has played stably for ≥ 4 s and its own lossless upgrade is complete
+    /// (or already local/cached), quietly pre-resolves ONLY the next upcoming track in queue into
+    /// Layer-1 (`PersistentLosslessMatchStore`) + session URL cache at `.utility` priority with
+    /// zero audio-byte contention.
+    private func scheduleNextTrackPreresolve(for currentSong: Song) {
+        guard AudioRouteLosslessGate.allowsLosslessForCurrentRoute,
+              ceiling?.effectiveQuality == .lossless,
+              let search else { return }
+        guard nextTrackPreresolvedForVideoId != currentSong.videoId else { return }
+        nextTrackPreresolveTask?.cancel()
+        nextTrackPreresolvedForVideoId = currentSong.videoId
+        let currentVideoId = currentSong.videoId
+        let expectedPlaybackGen = player?.playbackGeneration ?? 0
+
+        nextTrackPreresolveTask = Task(priority: .utility) { @MainActor [weak self] in
+            var stableSeconds: TimeInterval = 0
+            while stableSeconds < Self.nextTrackPreresolveDelaySeconds {
+                guard !Task.isCancelled,
+                      let self,
+                      let player = self.player,
+                      player.playbackGeneration == expectedPlaybackGen,
+                      player.currentSong?.videoId == currentVideoId else { return }
+                if player.playWhenReady && !player.isBuffering {
+                    if player.position >= Self.nextTrackPreresolveDelaySeconds {
+                        break
+                    }
+                    stableSeconds += 0.5
+                }
+                do {
+                    try await Task.sleep(for: .milliseconds(500))
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled,
+                  let self,
+                  let player = self.player,
+                  player.playbackGeneration == expectedPlaybackGen,
+                  player.currentSong?.videoId == currentVideoId,
+                  player.playWhenReady,
+                  self.ceiling?.effectiveQuality == .lossless,
+                  AudioRouteLosslessGate.allowsLosslessForCurrentRoute else { return }
+
+            guard let nextIdx = player.queueState.nextIndex,
+                  player.queueState.songs.indices.contains(nextIdx) else { return }
+            let nextSong = player.queueState.songs[nextIdx]
+            guard nextSong.videoId != currentVideoId,
+                  !nextSong.isVideo,
+                  nextSong.localUri == nil,
+                  PlaybackSourceFactory.localFileURL(of: nextSong) == nil,
+                  player.sources.savedFile(nextSong) == nil,
+                  player.sources.networkSource(nextSong) == nil,
+                  SourceRegistry.parseTrackKey(nextSong.videoId) == nil,
+                  !self.isPinned(nextSong.videoId) else { return }
+
+            await Task.detached(priority: .utility) {
+                await search.preResolveNextTrack(nextSong)
+            }.value
         }
     }
 

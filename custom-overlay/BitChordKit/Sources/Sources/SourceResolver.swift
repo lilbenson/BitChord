@@ -355,6 +355,16 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         }
         let active = registry.activeForPlayback(request)
         guard let youtube = active.first(where: { $0.kind == .youtube }) else { return nil }
+        let atmos = await environment.atmosWanted()
+        if request.tier == .lossless,
+           let videoId = target.videoId?.nonBlank,
+           SourceRegistry.parseTrackKey(videoId) == nil,
+           let local = LosslessAudioFileCache.shared.localStream(for: videoId, atmosAllowed: atmos) {
+            LosslessUpgradeDiagnostics.shared.begin(videoId: target.videoId)
+            LosslessUpgradeDiagnostics.shared.recordSuccess(videoId: target.videoId, plugin: "Local Cache")
+            SourcesLog.i("lossless Layer-2 file cache HIT: '\(target.title)' (\(local.format.summary)) — 0ms, 0 API calls")
+            return local
+        }
         if let (source, manual) = await resolveManualMapping(for: target, active: active, request: request, provesFirstBytes: true) {
             SourcesLog.d("manual lossless mapping: '\(target.title)' served by \(source.displayName) over YouTube at \(manual.format.summary)")
             return manual
@@ -379,10 +389,22 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                 for plugin in pluginNames {
                     LosslessUpgradeDiagnostics.shared.record(videoId: target.videoId, plugin: plugin, .noMatch)
                 }
-                SourcesLog.d("lossless negative cache hit (24h TTL): '\(target.title)' — skipping plugin API calls")
+                SourcesLog.d("lossless negative cache hit (90s memory TTL): '\(target.title)' — skipping plugin API calls")
                 return nil
             case .miss:
                 break
+            }
+
+            // Layer-1 persistent match shortcut: skip /search + fuzzy matching and go straight to /stream/<externalTrackID>.
+            if let (source, direct) = await resolvePersistentMatch(
+                for: target,
+                candidates: askedSources,
+                playing: nil,
+                provesFirstBytes: true,
+                firstBytesTimeout: Self.firstBytesTimeout
+            ) {
+                LosslessResolutionCache.shared.storeHit(stream: direct, pluginName: source.displayName, for: target)
+                return direct
             }
 
             let inFlightKey = "\(LosslessResolutionCache.normalizedKey(title: target.title, artist: target.artist, durationSec: target.durationSec))|\(fingerprint)"
@@ -465,6 +487,16 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         }
         let active = registry.activeForPlayback(request)
         guard let youtube = active.first(where: { $0.kind == .youtube }) else { return nil }
+        let atmos = await environment.atmosWanted()
+        if request.tier == .lossless,
+           let videoId = target.videoId?.nonBlank,
+           SourceRegistry.parseTrackKey(videoId) == nil,
+           let local = LosslessAudioFileCache.shared.localStream(for: videoId, atmosAllowed: atmos),
+           Self.worthSwapping(local.format, playing: playing) {
+            LosslessUpgradeDiagnostics.shared.recordSuccess(videoId: target.videoId, plugin: "Local Cache")
+            SourcesLog.i("lossless Layer-2 file cache HIT (upgrade): '\(target.title)' (\(local.format.summary)) — 0ms, 0 API calls")
+            return local
+        }
         if let (source, manual) = await resolveManualMapping(for: target, active: active, request: request, provesFirstBytes: true) {
             SourcesLog.d("manual lossless upgrade: '\(target.title)' served by \(source.displayName) at \(manual.format.summary)")
             return manual
@@ -492,10 +524,22 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                 for plugin in pluginNames {
                     LosslessUpgradeDiagnostics.shared.record(videoId: target.videoId, plugin: plugin, .noMatch)
                 }
-                SourcesLog.d("lossless negative cache hit (upgrade, 24h TTL): '\(target.title)' — skipping plugin API calls")
+                SourcesLog.d("lossless negative cache hit (upgrade, 90s memory TTL): '\(target.title)' — skipping plugin API calls")
                 return nil
             case .miss:
                 break
+            }
+
+            // Layer-1 persistent match shortcut: skip /search + fuzzy matching and go straight to /stream/<externalTrackID>.
+            if let (source, direct) = await resolvePersistentMatch(
+                for: target,
+                candidates: candidates,
+                playing: playing,
+                provesFirstBytes: true,
+                firstBytesTimeout: Self.upgradeFirstBytesTimeout
+            ) {
+                LosslessResolutionCache.shared.storeHit(stream: direct, pluginName: source.displayName, for: target)
+                return direct
             }
 
             let inFlightKey = "\(LosslessResolutionCache.normalizedKey(title: target.title, artist: target.artist, durationSec: target.durationSec))|\(fingerprint)"
@@ -710,7 +754,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                     }
                     if !shouldRetryTransient || attemptIndex == 1 { return nil }
                     try await Task.sleep(nanoseconds: UInt64(Self.primaryTransientRetryDelay * 1_000_000_000))
-                    await source.clearCompletedTrackCalls()
+                    await source.clearAllTrackCalls()
                     continue
                 }
 
@@ -722,7 +766,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                         if transient && attemptIndex == 0 {
                             SourcesLog.w("lossless #1 '\(target.title)': \(source.displayName) transient error (\(lastReason)) in \(elapsedMs)ms — retrying in \(Int(Self.primaryTransientRetryDelay * 1000))ms")
                             try await Task.sleep(nanoseconds: UInt64(Self.primaryTransientRetryDelay * 1_000_000_000))
-                            await source.clearCompletedTrackCalls()
+                            await source.clearAllTrackCalls()
                             continue
                         }
                         Self.recordDiagnosticHealth(source: source, reason: lastReason)
@@ -740,7 +784,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                         if Self.isTransientDiagnosticReason(verdict) && attemptIndex == 0 {
                             SourcesLog.w("lossless #1 '\(target.title)': \(source.displayName) reachability transient (\(verdict)) — retrying once")
                             try await Task.sleep(nanoseconds: UInt64(Self.primaryTransientRetryDelay * 1_000_000_000))
-                            await source.clearCompletedTrackCalls()
+                            await source.clearAllTrackCalls()
                             continue
                         }
                         LosslessUpgradeDiagnostics.shared.record(videoId: target.videoId, plugin: source.displayName, verdict)
@@ -782,7 +826,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                 }
                 SourcesLog.w("lossless #1 '\(target.title)': \(source.displayName) transient failure (\(desc)) — retrying in \(Int(Self.primaryTransientRetryDelay * 1000))ms")
                 try await Task.sleep(nanoseconds: UInt64(Self.primaryTransientRetryDelay * 1_000_000_000))
-                await source.clearCompletedTrackCalls()
+                await source.clearAllTrackCalls()
             }
         }
         return nil
@@ -1389,7 +1433,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
             return (nil, "Source is disabled or unavailable")
         }
         if fresh {
-            await source.clearCompletedTrackCalls()
+            await source.clearAllTrackCalls()
         }
         let tiers: [StreamRequest.Tier] = [.lossless, .best]
         var lastError: String?
@@ -1406,6 +1450,21 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                             sourceConfigId: configId,
                             trackId: trackId
                         )
+                        if stream.format.isLossless == true || stream.format.isDolbyAtmos {
+                            PersistentLosslessMatchStore.shared.save(
+                                PersistentLosslessMatch(
+                                    trackID: videoId,
+                                    matchedSourceID: configId,
+                                    sourceDisplayName: source.displayName,
+                                    externalTrackID: trackId,
+                                    qualityInfo: stream.format.summary,
+                                    isDolbyAtmos: stream.format.isDolbyAtmos,
+                                    matchedTitle: "",
+                                    matchedArtist: "",
+                                    durationSeconds: stream.durationSeconds
+                                )
+                            )
+                        }
                     }
                     return (stream, nil)
                 }
@@ -1458,6 +1517,171 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
             ManualLosslessMappingStore.shared.updateFormatLabel(spec, for: videoId, sourceConfigId: source.configId, trackId: mapping.trackId)
         }
         return (source, stream)
+    }
+
+    // MARK: Layer-1 Persistent Match Direct Resolution & Next-Track Pre-Resolve
+
+    /// Resolves a previously matched track directly via `source.stream(trackId: match.externalTrackID)`
+    /// in 1 step, skipping `/search` and fuzzy matching completely. If the source reports HTTP 404
+    /// (`.notFound`) for that ID, the stale Layer-1 entry is automatically evicted so normal search runs.
+    private func resolvePersistentMatch(
+        for target: TrackMatcher.Target,
+        candidates: [MusicSource],
+        playing: StreamFormat?,
+        provesFirstBytes: Bool,
+        firstBytesTimeout: TimeInterval
+    ) async -> (MusicSource, ResolvedStream)? {
+        guard let match = PersistentLosslessMatchStore.shared.match(for: target),
+              let source = candidates.first(where: { $0.configId == match.matchedSourceID && $0.kind.canServeLossless }) else {
+            return nil
+        }
+        guard !SourceWarmupManager.shared.isSessionExpiredOrRejected(source.configId) else {
+            return nil
+        }
+        let started = ContinuousClock.now
+        let fetched: ResolvedStream?
+        do {
+            let wrapped: ResolvedStream?? = try await withTimeout(Self.persistentMatchStreamTimeout) {
+                try await source.stream(trackId: match.externalTrackID, tier: .lossless)
+            }
+            fetched = wrapped ?? nil
+        } catch is CancellationError {
+            return nil
+        } catch {
+            SourcesLog.w("persistent-match: \(source.displayName)/\(match.externalTrackID) failed for '\(target.title)': \(error.localizedDescription)")
+            return nil
+        }
+        guard var stream = fetched else {
+            if let addon = source as? AddonSource, addon.wasStreamNotFound(trackId: match.externalTrackID) {
+                PersistentLosslessMatchStore.shared.invalidate(
+                    for: target,
+                    sourceConfigId: match.matchedSourceID,
+                    externalTrackID: match.externalTrackID
+                )
+            }
+            SourcesLog.d("persistent-match: \(source.displayName)/\(match.externalTrackID) returned no stream for '\(target.title)'; falling back to search")
+            return nil
+        }
+        stream.sourceConfigId = source.configId
+        if stream.durationSeconds == nil {
+            stream.durationSeconds = match.durationSeconds ?? target.durationSec
+        }
+        guard stream.format.isLossless == true || stream.format.isDolbyAtmos else {
+            PersistentLosslessMatchStore.shared.invalidate(
+                for: target,
+                sourceConfigId: match.matchedSourceID,
+                externalTrackID: match.externalTrackID
+            )
+            return nil
+        }
+        if let playing, !Self.worthSwapping(stream.format, playing: playing) {
+            return nil
+        }
+        if provesFirstBytes {
+            let verdict = await firstBytesVerdict(stream, timeout: min(firstBytesTimeout, 6.0))
+            if let verdict {
+                SourcesLog.w("persistent-match: \(source.displayName)/\(match.externalTrackID) failed reachability (\(verdict)) for '\(target.title)'; falling back")
+                return nil
+            }
+        }
+        let elapsedMs = Int(TrackLog.ms(since: started))
+        SourceWarmupManager.shared.recordSuccess(
+            configId: source.configId,
+            displayName: source.displayName,
+            baseUrl: source.config?.baseUrl ?? "",
+            detail: nil,
+            latencyMs: elapsedMs,
+            supportsLossless: true,
+            supportsHiRes: stream.format.isHiRes
+        )
+        LosslessUpgradeDiagnostics.shared.recordSuccess(videoId: target.videoId, plugin: source.displayName)
+        if let videoId = target.videoId?.nonBlank {
+            ManualLosslessMappingStore.shared.recordActive(videoId: videoId, sourceConfigId: source.configId, trackId: match.externalTrackID)
+            PersistentLosslessMatchStore.shared.touch(
+                trackID: videoId,
+                qualityInfo: stream.format.summary,
+                isDolbyAtmos: stream.format.isDolbyAtmos
+            )
+        }
+        SourcesLog.i("persistent-match HIT (1-step /stream): '\(target.title)' via \(source.displayName)/\(match.externalTrackID) (\(stream.format.summary)) in \(elapsedMs)ms")
+        return (source, stream)
+    }
+
+    /// Lightweight background pre-resolution for the next track in queue.
+    /// Runs only after the current track has played stably (≥ 4 s) and its own lossless state is
+    /// settled. Skips immediately when the next track is already in Layer-2 (local file) or Layer-1
+    /// (persistent match). Downloads ZERO audio bytes — only resolves metadata/URL into Layer-1 +
+    /// session URL cache so advancing to the next song upgrades almost instantaneously.
+    public func preResolveMatchForNextTrack(_ target: TrackMatcher.Target, request: StreamRequest) async {
+        guard request.tier == .lossless,
+              !target.isVideo,
+              target.title.nonBlank != nil,
+              AudioRouteLosslessGate.allowsLosslessForCurrentRoute else { return }
+        guard let videoId = target.videoId?.nonBlank,
+              SourceRegistry.parseTrackKey(videoId) == nil else { return }
+        let atmos = await environment.atmosWanted()
+        if LosslessAudioFileCache.shared.hasValidFile(for: videoId, atmosAllowed: atmos) {
+            return
+        }
+        if ManualLosslessMappingStore.shared.mapping(for: videoId) != nil {
+            return
+        }
+        let active = registry.activeForPlayback(request)
+        guard let youtube = active.first(where: { $0.kind == .youtube }) else { return }
+        let candidates = Self.rankedAbove(youtube.configId, active).filter { $0.kind.canServeLossless }
+        guard !candidates.isEmpty else { return }
+
+        let activeIds = Set(candidates.map(\.configId))
+        let fingerprint = LosslessResolutionCache.sourceFingerprint(of: candidates)
+        if case .hit = LosslessResolutionCache.shared.lookup(target: target, activeConfigIds: activeIds, sourceFingerprint: fingerprint) {
+            return
+        }
+        // Already persisted in Layer 1: warm only the signed URL in the background (1 lightweight JSON call).
+        if let existing = PersistentLosslessMatchStore.shared.match(for: target),
+           let source = candidates.first(where: { $0.configId == existing.matchedSourceID }),
+           !SourceWarmupManager.shared.isSessionExpiredOrRejected(source.configId) {
+            if let (resolvedSource, stream) = await resolvePersistentMatch(
+                for: target,
+                candidates: [source],
+                playing: nil,
+                provesFirstBytes: false,
+                firstBytesTimeout: 5.0
+            ) {
+                LosslessResolutionCache.shared.storeHit(stream: stream, pluginName: resolvedSource.displayName, for: target)
+                SourcesLog.d("next-track pre-resolve (Layer-1 URL warm): '\(target.title)' ready via \(resolvedSource.displayName)")
+            }
+            return
+        }
+
+        // Only probe the #1 ranked healthy lossless source so we never spam backups for upcoming tracks.
+        guard let primary = candidates.first(where: { !SourceWarmupManager.shared.isSessionExpiredOrRejected($0.configId) }) else {
+            return
+        }
+        let started = ContinuousClock.now
+        let enriched = await enrichedTarget(target)
+        guard !Task.isCancelled else { return }
+        let found: ResolvedStream?
+        do {
+            let wrapped: ResolvedStream?? = try await withTimeout(Self.perSourceStartRaceTimeout) {
+                try await self.matchAndStream(
+                    primary,
+                    enriched,
+                    .lossless,
+                    waitForAll: false,
+                    strictLength: enriched.durationSec != nil,
+                    requireSharedArtist: true,
+                    atmosWanted: atmos
+                )
+            }
+            found = wrapped ?? nil
+        } catch {
+            return
+        }
+        guard !Task.isCancelled,
+              let stream = found,
+              stream.format.isLossless == true || stream.format.isDolbyAtmos else { return }
+        LosslessResolutionCache.shared.storeHit(stream: stream, pluginName: primary.displayName, for: target)
+        SourcesLog.i("next-track pre-resolve HIT: '\(target.title)' cached via \(primary.displayName) (\(stream.format.summary)) in \(TrackLog.ms(since: started))ms")
     }
 
     // MARK: The race
@@ -1777,6 +2001,22 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                 SourcesLog.d("\(source.displayName) matched \(row) → \(served.summary)")
                 if let videoId = target.videoId?.nonBlank, SourceRegistry.parseTrackKey(videoId) == nil, source.kind != .youtube {
                     ManualLosslessMappingStore.shared.recordActive(videoId: videoId, sourceConfigId: source.configId, trackId: trackId)
+                    if wantsLossless && (served.isLossless == true || served.isDolbyAtmos) {
+                        PersistentLosslessMatchStore.shared.save(
+                            PersistentLosslessMatch(
+                                trackID: videoId,
+                                matchedSourceID: source.configId,
+                                sourceDisplayName: source.displayName,
+                                externalTrackID: trackId,
+                                qualityInfo: served.summary,
+                                isDolbyAtmos: served.isDolbyAtmos,
+                                matchedTitle: match.title,
+                                matchedArtist: match.artist,
+                                durationSeconds: stream.durationSeconds ?? target.durationSec
+                            ),
+                            target: target
+                        )
+                    }
                 }
                 return stream
             }
@@ -1798,37 +2038,54 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     }
 
     /// ``firstBytesArrive(_:timeout:)`` with the reason it said no: nil when audio arrived.
+    /// Automatically retries once with `Connection: close` on a stalled/timed-out probe so a dead
+    /// keep-alive socket never falsely disqualifies a healthy lossless URL.
     func firstBytesVerdict(_ stream: ResolvedStream, timeout: TimeInterval = SourceResolver.firstBytesTimeout) async -> LosslessUpgradeDiagnostics.Reason? {
         guard let scheme = stream.url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
-        var request = URLRequest(url: stream.url)
-        for (name, value) in stream.headers { request.setValue(value, forHTTPHeaderField: name) }
-        if !stream.headers.keys.contains(where: { $0.caseInsensitiveCompare("User-Agent") == .orderedSame }) {
-            request.setValue(BitChordHTTP.UserAgent.addon, forHTTPHeaderField: "User-Agent")
-        }
-        request.setValue("bytes=0-\(Self.firstBytesRange - 1)", forHTTPHeaderField: "Range")
-        request.timeoutInterval = timeout
-        let probeRequest = request
         let session = environment.session
         let host = stream.url.host() ?? "unknown"
-        do {
-            return try await withDeadline(timeout) { @Sendable () async throws -> LosslessUpgradeDiagnostics.Reason? in
-                let (bytes, response) = try await session.bytes(for: probeRequest)
-                defer { bytes.task.cancel() }
-                guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
-                    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                    SourcesLog.w("reachability probe for \(host) returned HTTP \(code)")
-                    return code == 0 ? .noAudio : .http(code)
-                }
-                for try await _ in bytes { return nil }
-                SourcesLog.w("reachability probe for \(host) returned 0 bytes")
-                return .noAudio
+        for attempt in 0..<2 {
+            var request = URLRequest(url: stream.url)
+            for (name, value) in stream.headers { request.setValue(value, forHTTPHeaderField: name) }
+            if !stream.headers.keys.contains(where: { $0.caseInsensitiveCompare("User-Agent") == .orderedSame }) {
+                request.setValue(BitChordHTTP.UserAgent.addon, forHTTPHeaderField: "User-Agent")
             }
-        } catch is CancellationError {
-            return .error("cancelled")
-        } catch {
-            SourcesLog.w("reachability probe failed for \(host) (timeout \(Int(timeout))s): \(error.localizedDescription)")
-            return LosslessUpgradeDiagnostics.reason(from: error)
+            request.setValue("bytes=0-\(Self.firstBytesRange - 1)", forHTTPHeaderField: "Range")
+            if attempt > 0 {
+                request.setValue("close", forHTTPHeaderField: "Connection")
+            }
+            let attemptTimeout = attempt == 0 ? timeout : min(timeout, 4.5)
+            request.timeoutInterval = attemptTimeout
+            let probeRequest = request
+            do {
+                let verdict = try await withDeadline(attemptTimeout) { @Sendable () async throws -> LosslessUpgradeDiagnostics.Reason? in
+                    let (bytes, response) = try await session.bytes(for: probeRequest)
+                    defer { bytes.task.cancel() }
+                    guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
+                        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                        SourcesLog.w("reachability probe for \(host) returned HTTP \(code)")
+                        return code == 0 ? .noAudio : .http(code)
+                    }
+                    for try await _ in bytes { return nil }
+                    SourcesLog.w("reachability probe for \(host) returned 0 bytes")
+                    return .noAudio
+                }
+                return verdict
+            } catch is CancellationError {
+                return .error("cancelled")
+            } catch {
+                let isRetryable = (error as? URLError).map {
+                    [.timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotLoadFromNetwork].contains($0.code)
+                } ?? false
+                if attempt == 0 && isRetryable && !Task.isCancelled {
+                    SourcesLog.w("reachability probe stalled for \(host) (\(error.localizedDescription)); retrying once on fresh connection")
+                    continue
+                }
+                SourcesLog.w("reachability probe failed for \(host) (timeout \(Int(attemptTimeout))s): \(error.localizedDescription)")
+                return LosslessUpgradeDiagnostics.reason(from: error)
+            }
         }
+        return .timeout
     }
 
     /// Runs `block`, turning a failure into nil and a log line: a source that throws costs the
@@ -1979,11 +2236,12 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     /// there so a server that only answers ranges a player would ask for answers this one too.
     static let firstBytesRange = 16 * 1_024
     /// How long ``firstBytesArrive(_:)`` waits for that first byte on initial playback / direct
-    /// source stream (relaxed to 10s so slower Hi-Res / FLAC addon proxies aren't dropped early).
-    static let firstBytesTimeout: TimeInterval = 10
-    /// Upgrades already have playback running safely on YouTube, so give cold lossless mirrors more
-    /// time to send their first bytes without stalling initial song start.
-    static let upgradeFirstBytesTimeout: TimeInterval = 20
+    /// source stream (tightened to 5s with automatic fresh-socket retry instead of stalling).
+    static let firstBytesTimeout: TimeInterval = 5.0
+    /// Tight first-bytes verification for upgrades (6s + 1 fresh-socket retry instead of 20s hang).
+    static let upgradeFirstBytesTimeout: TimeInterval = 6.0
+    /// Direct 1-step `/stream/<externalTrackID>` timeout for Layer-1 persistent matches.
+    static let persistentMatchStreamTimeout: TimeInterval = 7.0
     /// How long a ``StreamRequest/waitsForSources`` track holds YouTube's ready stream for a ranked
     /// source, counted from when YouTube's stream is ready. Past it YouTube plays and the upgrade
     /// takes over, so a slow catalogue costs a wait, never a stall.
@@ -1992,19 +2250,18 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     /// holding YouTube's stream for them): a track ahead isn't playing, so the wait costs nothing
     /// audible, and the track starts on their copy rather than YouTube's.
     static let aheadSourceWait: TimeInterval = 60
-    /// Android `PlaybackService.SUBSTITUTE_TIMEOUT_MS`: long enough for a module's index, engine
-    /// and search, short enough that a dead server costs a pause, not a stall.
-    static let substituteTimeout: TimeInterval = 25
+    /// Overall cap on a substitute lookup (tightened from 25s to 14s).
+    static let substituteTimeout: TimeInterval = 14
     /// Android `Downloads.SOURCE_LOOKUP_MS`.
     static let downloadLookupTimeout: TimeInterval = 60
     /// Short cap on the lightweight `hl=en` canonical metadata lookup so it never stalls playback.
     static let canonicalMetadataTimeout: TimeInterval = 2.5
     /// Per-source timeout during concurrent lossless racing on initial playback start.
-    static let perSourceStartRaceTimeout: TimeInterval = 8.0
+    static let perSourceStartRaceTimeout: TimeInterval = 6.5
     /// Per-source timeout during concurrent lossless upgrade racing so a stalled addon never hangs.
-    static let perSourceUpgradeRaceTimeout: TimeInterval = 10.0
+    static let perSourceUpgradeRaceTimeout: TimeInterval = 8.5
     /// Short retry delay on the #1 primary source after a cold-start transient glitch/timeout.
-    static let primaryTransientRetryDelay: TimeInterval = 0.7
+    static let primaryTransientRetryDelay: TimeInterval = 0.5
     /// Tight per-source timeout (`2.8 s`) for secondary (#2+) lossless sources so broken backups
     /// never delay upgrades; combined with a 2-strike / 15-minute circuit breaker.
     static let secondarySourceTimeout: TimeInterval = 2.8
@@ -2015,5 +2272,5 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     /// one slow or offline addon never stalls the sheet).
     static let candidateSearchTimeout: TimeInterval = 4.5
     /// Timeout for fetching a user-selected candidate's stream URL on demand.
-    static let candidateStreamTimeout: TimeInterval = 15
+    static let candidateStreamTimeout: TimeInterval = 10
 }

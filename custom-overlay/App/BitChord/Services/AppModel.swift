@@ -477,6 +477,15 @@ final class AppModel {
                 // Apply updated word-synced-first default order (including NetEase YRC) once.
                 settings.lyricsSourceOrder = LyricsSource.allCases
             }
+            let audioCacheBumpKey = "lossless_audio_cache_2gb_default_v1"
+            if !UserDefaults.standard.bool(forKey: audioCacheBumpKey) {
+                UserDefaults.standard.set(true, forKey: audioCacheBumpKey)
+                // Widen legacy 512 MB default stream cache ceiling to 2 GB so heard lossless tracks
+                // stay cached locally across sessions.
+                if settings.audioCacheLimitBytes < LosslessAudioFileCache.defaultLimitBytes {
+                    settings.audioCacheLimitBytes = LosslessAudioFileCache.defaultLimitBytes
+                }
+            }
         }
         Self.atmosSetting.value = settings.dolbyAtmos
         trackers.append(ChangeTracker.track({ [settings] in settings.dolbyAtmos }) { on in Self.atmosSetting.value = on })
@@ -648,6 +657,9 @@ final class AppModel {
     func invalidateLosslessEditionCache() {
         StreamChoice.shared.forgetLastSession()
         qualityUpgrades.upgrade.forgetLastSession()
+        PersistentLosslessMatchStore.shared.clearAll()
+        LosslessAudioFileCache.shared.clearAll()
+        LosslessResolutionCache.shared.clearAll()
         sourceResolver.clearStillLooking()
         player.sources.invalidateReadAhead()
         let registry = sourceRegistry

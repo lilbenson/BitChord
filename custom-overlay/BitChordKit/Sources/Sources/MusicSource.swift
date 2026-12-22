@@ -133,6 +133,10 @@ public protocol MusicSource: AnyObject, Sendable {
 
     /// Makes the next completed track lookups real requests again, for an explicit "Upgrade quality".
     func clearCompletedTrackCalls() async
+
+    /// Cancels and drops any hung in-flight track lookups as well as completed ones, so a timeout
+    /// retry always opens a fresh HTTP connection instead of re-attaching to a zombie socket.
+    func clearAllTrackCalls() async
 }
 
 extension MusicSource {
@@ -140,6 +144,7 @@ extension MusicSource {
     public var allowsDownloads: Bool { true }
     public func release() {}
     public func clearCompletedTrackCalls() async {}
+    public func clearAllTrackCalls() async { await clearCompletedTrackCalls() }
 
     public func search(
         _ query: String,

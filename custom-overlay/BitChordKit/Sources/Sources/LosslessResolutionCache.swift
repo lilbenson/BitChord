@@ -10,8 +10,9 @@ import Foundation
 public final class LosslessResolutionCache: @unchecked Sendable {
     public static let shared = LosslessResolutionCache()
 
-    /// Negative-cache TTL for confirmed catalogue misses ("曲庫無匹配"): 24 hours.
-    public static let negativeTTL: TimeInterval = 24 * 60 * 60
+    /// Short in-memory negative-dedup TTL (90 s) for confirmed catalogue misses: never persisted to
+    /// disk so temporary network/catalogue glitches never block a track on subsequent launches.
+    public static let negativeTTL: TimeInterval = 90
     /// Fallback TTL for cached positive streams that do not declare an `expiresAt` timestamp.
     public static let positiveDefaultTTL: TimeInterval = 12 * 60 * 60
 
@@ -68,7 +69,11 @@ public final class LosslessResolutionCache: @unchecked Sendable {
         if persistsToStandardDefaults,
            let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
            let decoded = try? JSONDecoder().decode([String: Entry].self, from: data) {
-            self.entries = decoded
+            // Only restore positive stream records; never carry negative misses across app launches.
+            self.entries = decoded.filter {
+                if case .hit = $0.value { return true }
+                return false
+            }
         }
     }
 
@@ -184,7 +189,7 @@ public final class LosslessResolutionCache: @unchecked Sendable {
             entries[key] = .noMatch(record)
             pruneLocked(now: now)
         }
-        persistAsync()
+        // Intentionally kept in-memory only (90 s): never permanently persist misses to disk.
     }
 
     public func invalidate(for target: TrackMatcher.Target) {
@@ -274,7 +279,13 @@ public final class LosslessResolutionCache: @unchecked Sendable {
 
     private func persistAsync() {
         guard persistsToStandardDefaults else { return }
-        let snapshot: [String: Entry] = lock.withLock { entries }
+        // Persist ONLY positive stream URLs — failures/misses are never written to disk.
+        let snapshot: [String: Entry] = lock.withLock {
+            entries.filter {
+                if case .hit = $0.value { return true }
+                return false
+            }
+        }
         let key = Self.defaultsKey
         DispatchQueue.global(qos: .utility).async {
             if let encoded = try? JSONEncoder().encode(snapshot) {
