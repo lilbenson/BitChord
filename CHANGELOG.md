@@ -1,6 +1,8 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+
+## [1.3.59] - 2026-12-22
 - 還原播放頁直向大封面原始滿版尺寸與左右邊距（修正上一版 `settledMainHeight` 對 `proxy.size.height` 重複扣除安全區高度導致封面縮成約 70% 與下方留白過大的問題），並完整保留封面 ↔ 歌詞雙標題互斥淡入淡出、轉場期間暫停跑馬燈與單行歌詞不疊影等動畫修正
 - 設定頁「清除歌曲快取」補上同步清除第二層本機無損音檔快取（`LosslessAudioFileCache.shared.clearAll()`），不改動任何無損快取下載與命中規則
 - 移出主執行緒同步磁碟 I/O 與圖片解碼：`CustomPlaylistCoverStore` 改為背景非同步掃描、解碼與刪檔；`ChartsService` 與 `SeasonalPlaylistService` 的 JSON 快取讀寫移至背景序列佇列，減少首頁／探索切換卡頓

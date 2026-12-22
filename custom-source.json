@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.58",
-      "versionDate": "2026-12-22T15:11:30Z",
-      "versionDescription": "- 純 UI 層修復播放頁「封面 ↔ 歌詞」切換疊影、跑馬燈裁切跳位與動畫不同步（完全不動音質升級、快取與播放核心）：\n  - 消除雙標題正面重疊與長歌名跑馬燈跳位：移除封面大標題與歌詞頂部精簡標題共用 `matchedGeometryEffect + .transition(.identity)` 造成的 100% 不透明度正面碰撞，改為互斥的快退（`0.08s`）／緩進（延遲 `0.11s`、`0.20s` 淡入）時序並加上 `.clipped()` 防溢出；轉場期間（`0.35s`）即刻無動畫鎖定跑馬燈於起點對齊不邊飛邊滾，定位後再恢復捲動\n  - 統一轉場動畫曲線與封面幾何錨點：將 `PortraitPlayer` 內切換容器由 `Group` 改為 `ZStack(alignment: .top)` 徹底消除轉場瞬間高度平分導致封面偏左縮成約 2/3 再跳回置中的現象；統一封面縮放、按鈕、底部控制列與歌詞容器至同一條 `.spring(response: 0.34, dampingFraction: 0.88)` 曲線同步進退；將進度條上方單行歌詞預覽與地球／翻譯按鈕改為互斥淡出，消除彼此穿插殘影\n  - 降低雙語歌詞轉場瞬間的重繪負載：保持動態背景獨立於切換排版樹之外並以 `.compositingGroup()` 整體淡出退場歌詞層，不再於切換瞬間開關每行 `blurEnabled` 觸發大量 400ms 即時高斯模糊重算，確保開啟雙語翻譯與長歌名快速來回切換依然流暢穩定",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.58-78.ipa",
-      "size": 36037235,
+      "version": "1.3.59",
+      "versionDate": "2026-12-22T15:28:30Z",
+      "versionDescription": "- 還原播放頁直向大封面原始滿版尺寸與左右邊距（修正上一版 `settledMainHeight` 對 `proxy.size.height` 重複扣除安全區高度導致封面縮成約 70% 與下方留白過大的問題），並完整保留封面 ↔ 歌詞雙標題互斥淡入淡出、轉場期間暫停跑馬燈與單行歌詞不疊影等動畫修正\n- 設定頁「清除歌曲快取」補上同步清除第二層本機無損音檔快取（`LosslessAudioFileCache.shared.clearAll()`），不改動任何無損快取下載與命中規則\n- 移出主執行緒同步磁碟 I/O 與圖片解碼：`CustomPlaylistCoverStore` 改為背景非同步掃描、解碼與刪檔；`ChartsService` 與 `SeasonalPlaylistService` 的 JSON 快取讀寫移至背景序列佇列，減少首頁／探索切換卡頓\n- 補齊 `CADisplayLink` 與 `NotificationCenter` 的 `deinit` 兜底資源清理（`LyricFrameClock`、`PlayerDock`、`SongPreviewPlayer`、`AppModel`），防止異常釋放殘留計時器或監聽器\n- 首頁節慶與季節應景歌單卡片（`SeasonalEditorialPosterView`）外層套用 `.drawingGroup()` GPU 光柵化快取，降低滑動時即時高斯模糊重算開銷",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.59-79.ipa",
+      "size": 36050390,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.59",
+          "buildVersion": "79",
+          "date": "2026-12-22T15:28:30Z",
+          "localizedDescription": "- 還原播放頁直向大封面原始滿版尺寸與左右邊距（修正上一版 `settledMainHeight` 對 `proxy.size.height` 重複扣除安全區高度導致封面縮成約 70% 與下方留白過大的問題），並完整保留封面 ↔ 歌詞雙標題互斥淡入淡出、轉場期間暫停跑馬燈與單行歌詞不疊影等動畫修正\n- 設定頁「清除歌曲快取」補上同步清除第二層本機無損音檔快取（`LosslessAudioFileCache.shared.clearAll()`），不改動任何無損快取下載與命中規則\n- 移出主執行緒同步磁碟 I/O 與圖片解碼：`CustomPlaylistCoverStore` 改為背景非同步掃描、解碼與刪檔；`ChartsService` 與 `SeasonalPlaylistService` 的 JSON 快取讀寫移至背景序列佇列，減少首頁／探索切換卡頓\n- 補齊 `CADisplayLink` 與 `NotificationCenter` 的 `deinit` 兜底資源清理（`LyricFrameClock`、`PlayerDock`、`SongPreviewPlayer`、`AppModel`），防止異常釋放殘留計時器或監聽器\n- 首頁節慶與季節應景歌單卡片（`SeasonalEditorialPosterView`）外層套用 `.drawingGroup()` GPU 光柵化快取，降低滑動時即時高斯模糊重算開銷",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.59-79.ipa",
+          "size": 36050390,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.58",
           "buildVersion": "78",
