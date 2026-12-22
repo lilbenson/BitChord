@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.63",
-      "versionDate": "2026-12-22T17:44:58Z",
-      "versionDescription": "- 修復首頁「最近播放」Cover Flow 遇 16:9 橫向 MV 卡片卡住滑不過去的問題（`HomeShelves.swift`）：將輪播每卡外框統一為一致的水平吸附槽位寬度（上限約 `268pt`，不再撐寬至 `336pt`）並啟用 `.scrollTargetBehavior(.viewAligned(limitBehavior: .never))`，1:1、16:9 MV 與直式封面於槽位內依真實比例置中完整呈現且陰影貼合圖片實邊，輕滑與快滑皆絲滑順暢\n- 修復主播放頁直式專輯封面（如周杰倫《心雨》／《依然范特西》）背後露出 1:1 灰色圓角鬼影底框的問題（`PlayerArtwork.swift`、`NowPlayingScreen.swift`）：`PlayerArtworkLoader.fittedSize` 依直式／非正方形官方專輯真實比例緊貼計算外框（標準 1:1 專輯與 16:9 MV 維持原滿版尺寸不動），`PlayerSleeve` 載入封面後移除底層 `Color.black.opacity(0.18)` 佔位背板，圓角裁切與陰影緊貼圖片實際邊界不露灰框\n- 修復歌單列表（`SongRow` 等全部歌曲列）與 `MiniPlayer` 將非 1:1 直式官方專輯硬裁成 1:1 的問題（`ArtworkImage.swift`、`MiniPlayer.swift`、`SongRow.swift`）：改以實際封面原圖真實比例呈現（1:1 正方形、16:9 橫式、3:4／9:16 直式），外框槽位維持固定寬高使歌名左邊界筆直對齊且左右不露灰底",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.63-83.ipa",
-      "size": 36196096,
+      "version": "1.3.64",
+      "versionDate": "2026-12-22T18:15:33Z",
+      "versionDescription": "- 正式將已驗收通過（Perfect）的歌單列表（`SongRow`）／`MiniPlayer` 真實比例排版、主播放頁 1:1 滿版大封面／直式無灰框／封面↔歌詞轉場、以及跨語系 `browseId` 配對守門員與 `AudioVersionMatchCache` 寫入 `PROJECT_RULES.md` 永久凍結禁區\n- 修復主播放頁左右滑動切歌（1:1 ↔ 直式／橫式）時的 2 項過渡迴歸問題：\n  - 根治切歌瞬間新封面先偏左卡邊再跳回正中：移除 `PortraitPlayer.mainBlock` 外層 `VStack` 引發左緣座標漂移的 `.animation(..., value: artSize)`，將滑動位移（`offset`）改套於 `PlayerDock` 固定滿寬置中舞台外層；切歌放手立即無動畫歸零 `swipeTranslation` 並於 `PortraitArtworkOverlay` 切換新曲目時停用 `rect` 座標補間，確保任何比例封面進場首幀即精準置中（同時保留同曲封面↔歌詞轉場與同曲 16:9→1:1 升級變形）\n  - 根治切歌瞬間新舊歌名重疊疊影與封面交叉殘影：移除 `PlayerCredits` 造成雙文字重疊的 `.animation(.easeInOut(duration: 0.25), value: title/artist)` 並鎖定 `.contentTransition(.identity)` 瞬切更新；移除 `PlayerSleeve` 切圖交叉疊影動畫，確保新舊封面嚴格分離無殘影",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.64-84.ipa",
+      "size": 36199375,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.64",
+          "buildVersion": "84",
+          "date": "2026-12-22T18:15:33Z",
+          "localizedDescription": "- 正式將已驗收通過（Perfect）的歌單列表（`SongRow`）／`MiniPlayer` 真實比例排版、主播放頁 1:1 滿版大封面／直式無灰框／封面↔歌詞轉場、以及跨語系 `browseId` 配對守門員與 `AudioVersionMatchCache` 寫入 `PROJECT_RULES.md` 永久凍結禁區\n- 修復主播放頁左右滑動切歌（1:1 ↔ 直式／橫式）時的 2 項過渡迴歸問題：\n  - 根治切歌瞬間新封面先偏左卡邊再跳回正中：移除 `PortraitPlayer.mainBlock` 外層 `VStack` 引發左緣座標漂移的 `.animation(..., value: artSize)`，將滑動位移（`offset`）改套於 `PlayerDock` 固定滿寬置中舞台外層；切歌放手立即無動畫歸零 `swipeTranslation` 並於 `PortraitArtworkOverlay` 切換新曲目時停用 `rect` 座標補間，確保任何比例封面進場首幀即精準置中（同時保留同曲封面↔歌詞轉場與同曲 16:9→1:1 升級變形）\n  - 根治切歌瞬間新舊歌名重疊疊影與封面交叉殘影：移除 `PlayerCredits` 造成雙文字重疊的 `.animation(.easeInOut(duration: 0.25), value: title/artist)` 並鎖定 `.contentTransition(.identity)` 瞬切更新；移除 `PlayerSleeve` 切圖交叉疊影動畫，確保新舊封面嚴格分離無殘影",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.64-84.ipa",
+          "size": 36199375,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.63",
           "buildVersion": "83",

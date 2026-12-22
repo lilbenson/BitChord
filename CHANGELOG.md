@@ -1,6 +1,8 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+
+## [1.3.64] - 2026-12-22
 - 正式將已驗收通過（Perfect）的歌單列表（`SongRow`）／`MiniPlayer` 真實比例排版、主播放頁 1:1 滿版大封面／直式無灰框／封面↔歌詞轉場、以及跨語系 `browseId` 配對守門員與 `AudioVersionMatchCache` 寫入 `PROJECT_RULES.md` 永久凍結禁區
 - 修復主播放頁左右滑動切歌（1:1 ↔ 直式／橫式）時的 2 項過渡迴歸問題：
   - 根治切歌瞬間新封面先偏左卡邊再跳回正中：移除 `PortraitPlayer.mainBlock` 外層 `VStack` 引發左緣座標漂移的 `.animation(..., value: artSize)`，將滑動位移（`offset`）改套於 `PlayerDock` 固定滿寬置中舞台外層；切歌放手立即無動畫歸零 `swipeTranslation` 並於 `PortraitArtworkOverlay` 切換新曲目時停用 `rect` 座標補間，確保任何比例封面進場首幀即精準置中（同時保留同曲封面↔歌詞轉場與同曲 16:9→1:1 升級變形）
