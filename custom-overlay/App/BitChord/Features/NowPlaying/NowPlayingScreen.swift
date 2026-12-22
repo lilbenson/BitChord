@@ -245,7 +245,6 @@ private struct PortraitPlayer: View {
     @Environment(LyricsShareController.self) private var lyricsShare: LyricsShareController?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
-    @Namespace private var namespace
 
     @State private var sleeveFrame: CGRect = .zero
     @State private var deckBase: CGFloat = 300
@@ -319,16 +318,17 @@ private struct PortraitPlayer: View {
                     onClose: { router.nowPlaying.close() }
                 )
                 .gesture(dismissDrag)
-                Group {
+                ZStack(alignment: .top) {
                     if main {
                         mainBlock()
+                            .padding(.horizontal, Self.portraitArtGutter)
                     } else {
                         panelBlock
+                            .padding(.horizontal, NowPlayingLayout.gutter)
                     }
                 }
                 .frame(maxWidth: NowPlayingLayout.maxWidth)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, main ? Self.portraitArtGutter : NowPlayingLayout.gutter)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 // Away while the lyrics are being read (``PlayerPaneState/deckShown(picking:)``).
                 // A pick owns the screen: the transport is hidden for as long as it is on, and a
                 // scroll that would reveal it is refused (see the panel's lower-half tap), so
@@ -343,9 +343,10 @@ private struct PortraitPlayer: View {
                         }
                         .padding(.top, main ? PlayerDeck.portraitBandGap(spread: spread) : 10)
                         .modifier(PlayerDeckReveal(reveal: deckShown ? 1 : 0))
+                        .opacity(deckShown ? 1 : 0)
                         .animation(NowPlayingMotion.collapse, value: deckShown)
                         .transition(.asymmetric(
-                            insertion: main ? AnyTransition.opacity.animation(.easeOut(duration: 0.28).delay(0.08)) : .playerDeckSlide,
+                            insertion: .playerDeckSlide.combined(with: .opacity),
                             removal: .identity
                         ))
                 }
@@ -484,8 +485,17 @@ private struct PortraitPlayer: View {
         let minGap = portraitArtTitleGap
         let artCap = portraitArtCap
         let minTopPad: CGFloat = 6
+        let settledDeckHeight = deckBase + spread + PlayerDeck.portraitBandGap(spread: spread)
+        let settledMainHeight = max(
+            size.height - insets.top - max(insets.bottom, 12) - 8 - Self.topStrip - settledDeckHeight,
+            NowPlayingLayout.thumbSize + minTopPad + minGap + NowPlayingLayout.headerHeight
+        )
         return GeometryReader { geo in
-            let availableForArt = max(geo.size.height - minTopPad - minGap - NowPlayingLayout.headerHeight, NowPlayingLayout.thumbSize)
+            // Anchor artwork height against the settled main-pane height so returning from
+            // fullscreen lyrics never over-expands or shifts the centered sleeve mid-flight while
+            // the bottom deck slides back in.
+            let effectiveHeight = min(geo.size.height, settledMainHeight)
+            let availableForArt = max(effectiveHeight - minTopPad - minGap - NowPlayingLayout.headerHeight, NowPlayingLayout.thumbSize)
             let artSize = PlayerArtworkLoader.fittedSize(
                 for: artworkImage,
                 maxWidth: geo.size.width,
@@ -501,20 +511,24 @@ private struct PortraitPlayer: View {
             VStack(spacing: 0) {
                 Spacer().frame(height: dynamicTopPad)
                 sleeve(size: artSize)
-                    .animation(.easeInOut(duration: 0.25), value: artSize)
+                    .frame(maxWidth: .infinity, alignment: .center)
                 // Absorbs remaining room between the artwork and credits so the credits,
                 // lyric+scrubber, and transport blocks stay aligned with equal spacing.
                 Spacer(minLength: minGap)
                 PlayerCredits(song: song, model: model, pauseMarquee: model.isPaneTransitioning)
                     .padding(.horizontal, max(Self.portraitControlGutter - Self.portraitArtGutter, 0))
-                    .matchedGeometryEffect(id: "credits", in: namespace, properties: .position, anchor: .leading)
+                    .compositingGroup()
+                    .transition(.asymmetric(
+                        insertion: .opacity.animation(NowPlayingMotion.stagedIn),
+                        removal: .opacity.animation(NowPlayingMotion.fastOut)
+                    ))
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
         .contentShape(Rectangle())
         .gesture(artworkDrag)
-        // Keep the matched credits continuously visible (no delayed fade-in gap) while the artwork
-        // overlay smoothly scales between the small lyrics thumbnail and the full-size sleeve.
+        // Outer container reports `.card` slot immediately on frame 0; credits inside carry the
+        // mutually exclusive fast-out / delayed-in opacity transition.
         .transition(.identity)
     }
 
@@ -560,20 +574,23 @@ private struct PortraitPlayer: View {
                     .frame(width: NowPlayingLayout.thumbSize, height: NowPlayingLayout.thumbSize)
                     .artworkSlot(.thumb)
                     .contentShape(Rectangle())
-                    .onTapGesture { withAnimation(NowPlayingMotion.collapse) { model.panes.showMain() } }
+                    .onTapGesture { model.showMain() }
                     .accessibilityElement()
                     .accessibilityLabel(L10n.nowPlaying)
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { withAnimation(NowPlayingMotion.collapse) { model.panes.showMain() } }
+                    .accessibilityAction { model.showMain() }
                     .accessibilityIdentifier("nowPlaying.thumbnail")
                 PlayerCredits(song: song, model: model, compact: true, pauseMarquee: model.isPaneTransitioning)
-                    .matchedGeometryEffect(id: "credits", in: namespace, properties: .position, anchor: .leading)
+                    .compositingGroup()
+                    .transition(.asymmetric(
+                        insertion: .opacity.animation(NowPlayingMotion.stagedIn),
+                        removal: .opacity.animation(NowPlayingMotion.fastOut)
+                    ))
             }
             .frame(height: NowPlayingLayout.headerHeight)
             .padding(.top, 8)
             .contentShape(Rectangle())
             .gesture(dismissDrag)
-            .transition(.identity)
             Group {
                 if model.panes.lyricsOpen {
                     // Only the portrait player puts its deck away; the landscape one leaves the
@@ -592,8 +609,10 @@ private struct PortraitPlayer: View {
             // bleedHorizontally), and a clip at the column cut the lit line's glow — and any
             // letter reaching past the edge — off on the left.
             .mask { Rectangle().padding(.horizontal, -NowPlayingLayout.gutter) }
+            .compositingGroup()
             .transition(panelContentTransition)
         }
+        .transition(.identity)
     }
 
     private var panelContentTransition: AnyTransition {
@@ -603,16 +622,17 @@ private struct PortraitPlayer: View {
         if model.panes.lyricsOpen && model.lyricsOpenedFromStrip {
             return .asymmetric(
                 insertion: .opacity
-                    .combined(with: .scale(scale: 0.86, anchor: .leading))
-                    .combined(with: .offset(y: 48)),
-                removal: .opacity.animation(.easeIn(duration: 0.14))
+                    .combined(with: .scale(scale: 0.90, anchor: .leading))
+                    .combined(with: .offset(y: 32))
+                    .animation(.spring(response: 0.34, dampingFraction: 0.88)),
+                removal: .opacity.animation(NowPlayingMotion.fastOut)
             )
         }
         return .asymmetric(
             insertion: .opacity
-                .combined(with: .offset(y: 14))
-                .animation(.easeOut(duration: 0.22).delay(0.08)),
-            removal: .opacity.animation(.easeIn(duration: 0.12))
+                .combined(with: .offset(y: 10))
+                .animation(.easeOut(duration: 0.22).delay(0.10)),
+            removal: .opacity.animation(NowPlayingMotion.fastOut)
         )
     }
 
@@ -812,11 +832,13 @@ private struct PortraitBackdropView: View {
                 )
             }
             // The lyrics and the queue stand on one pre-blurred copy of the cover. Kept mounted
-            // inside the rasterized backdrop group; only its opacity crossfades cleanly.
+            // inside the rasterized backdrop group; only its opacity crossfades cleanly on the
+            // unified transition curve without recalculating blur radius or geometry.
             PlayerArtworkBlurBackdrop(url: url, palettes: palettes)
                 .opacity(main ? 0 : 1)
-                .animation(.easeInOut(duration: 0.34), value: main)
+                .animation(NowPlayingMotion.collapse, value: main)
         }
+        .compositingGroup()
         .drawingGroup()
     }
 }
@@ -859,7 +881,8 @@ private struct PortraitArtworkOverlay: View {
                             onCanvasFrame: onCanvasFrame
                         )
                         .docked(open: rect, shape: ArtworkShape(corner: main ? 12 : 6, castsShadow: image != nil), pose: pose)
-                        .animation(reduceAnimation ? nil : NowPlayingMotion.collapse, value: main)
+                        .animation(reduceAnimation || router.nowPlaying.isMoving ? nil : NowPlayingMotion.collapse, value: main)
+                        .animation(reduceAnimation || router.nowPlaying.isMoving ? nil : NowPlayingMotion.collapse, value: rect)
                         .animation(reduceAnimation ? nil : .spring(response: 0.55, dampingFraction: 0.62), value: player.playWhenReady)
                         .transition(.opacity)
                     }

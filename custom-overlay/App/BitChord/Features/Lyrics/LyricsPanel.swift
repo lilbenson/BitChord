@@ -281,8 +281,11 @@ struct LyricsPanelContent: View {
                     initialPositionMs: initialPositionMs,
                     centerOnInitialOpen: centerOnInitialOpen,
                     playing: isPlaying && chrome.active,
-                    blurEnabled: settings.lyricsBlur && !settings.reduceDynamicBlur && !chrome.transitioning,
-                    glowing: !reduceMotion && !settings.reduceDynamicBlur && settings.lyricsBlur && !chrome.transitioning,
+                    // Keep blurEnabled constant across Cover ↔ Lyrics transitions so bilingual
+                    // rows never fire a mass 400 ms blur-radius re-animation while the entire
+                    // composited panel fades out smoothly.
+                    blurEnabled: settings.lyricsBlur && !settings.reduceDynamicBlur,
+                    glowing: !reduceMotion && !settings.reduceDynamicBlur && settings.lyricsBlur,
                     rises: !systemReduceMotion,
                     reduceMotion: reduceMotion,
                     systemReduceMotion: systemReduceMotion,
@@ -300,7 +303,7 @@ struct LyricsPanelContent: View {
                 translation: translation,
                 hasLyrics: !lines.isEmpty,
                 hasOffset: settings.lyricsOffsetMs != 0,
-                shown: showsDiscs,
+                shown: showsDiscs && !chrome.transitioning,
                 statusBanner: statusBanner,
                 onOpenSourceMenu: onOpenSourceMenu
             )
@@ -1398,7 +1401,7 @@ private struct LyricsTranslationDiscs: View {
         }
         .animation(.easeOut(duration: 0.2), value: statusBanner)
         .opacity(shown ? 1 : 0)
-        .animation(.easeOut(duration: shown ? 0.22 : 0.16), value: shown)
+        .animation(shown ? .easeOut(duration: 0.18) : .easeOut(duration: 0.08), value: shown)
         .allowsHitTesting(shown)
         .onChange(of: readyCount) { old, new in
             if new > old { Haptics.shared.play(.toggleOn) }

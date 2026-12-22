@@ -839,31 +839,52 @@ struct PlayerMarqueeText: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .clipped()
                 .opacity(scrolls ? 1 : 0)
+                .transaction { if !enabled { $0.animation = nil } }
             }
             .overlay(alignment: .leading) {
                 if !scrolls {
-                    Text(text).font(font).foregroundStyle(color).lineLimit(1).truncationMode(.tail)
+                    Text(text)
+                        .font(font)
+                        .foregroundStyle(color)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .transaction { if !enabled { $0.animation = nil } }
                 }
             }
             .background {
                 GeometryReader { proxy in
                     Color.clear.onAppear { boxWidth = proxy.size.width }
-                        .onChange(of: proxy.size.width) { _, width in boxWidth = width }
+                        .onChange(of: proxy.size.width) { _, width in
+                            if enabled || boxWidth == 0 { boxWidth = width }
+                        }
                 }
             }
             .background {
                 Text(text).font(font).lineLimit(1).fixedSize().hidden()
                     .background(GeometryReader { proxy in
                         Color.clear.onAppear { textWidth = proxy.size.width }
-                            .onChange(of: proxy.size.width) { _, width in textWidth = width }
+                            .onChange(of: proxy.size.width) { _, width in
+                                if enabled || textWidth == 0 { textWidth = width }
+                            }
                     })
             }
             .clipped()
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(text)
             .onChange(of: overflowing, initial: true) { _, value in onOverflowChange(value) }
+            .onChange(of: enabled) { _, isEnabled in
+                if !isEnabled, offset != 0 {
+                    // Lock cleanly at leading origin without animated jump during pane transitions.
+                    var instant = Transaction()
+                    instant.disablesAnimations = true
+                    withTransaction(instant) { offset = 0 }
+                }
+            }
             .task(id: "\(text)|\(scrolls)|\(textWidth)|\(startDelay)") {
-                offset = 0
+                var reset = Transaction()
+                reset.disablesAnimations = true
+                withTransaction(reset) { offset = 0 }
                 guard scrolls else { return }
                 let travel = textWidth + Self.gap
                 let duration = max(Double(travel / Self.pointsPerSecond), 0.4)

@@ -120,6 +120,7 @@ final class NowPlayingModel {
     /// Opens the lyrics panel, tagging whether the tap originated from the single-line lyric strip
     /// above the scrubber so the panel plays the coordinated zoom-and-rise entrance.
     func openLyrics(fromStrip: Bool) {
+        beginPaneTransition()
         lyricsOpenedFromStrip = fromStrip
         withAnimation(fromStrip ? NowPlayingMotion.lyricZoom : NowPlayingMotion.collapse) {
             panes.openLyrics()
@@ -128,21 +129,46 @@ final class NowPlayingModel {
 
     /// Toggles the lyrics panel from the bottom action button.
     func toggleLyrics() {
+        beginPaneTransition()
         lyricsOpenedFromStrip = false
         withAnimation(NowPlayingMotion.collapse) {
             panes.toggleLyrics()
         }
     }
 
+    /// Returns to the main cover pane with the marquee locked on frame 0.
+    func showMain() {
+        beginPaneTransition()
+        lyricsOpenedFromStrip = false
+        withAnimation(NowPlayingMotion.collapse) {
+            panes.showMain()
+        }
+    }
+
+    /// Toggles the queue pane with the marquee locked on frame 0.
+    func toggleQueue() {
+        beginPaneTransition()
+        lyricsOpenedFromStrip = false
+        withAnimation(NowPlayingMotion.collapse) {
+            panes.toggleQueue()
+        }
+    }
+
     private func beginPaneTransition() {
         paneTransitionTask?.cancel()
         if !isPaneTransitioning {
-            isPaneTransitioning = true
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) {
+                isPaneTransitioning = true
+            }
         }
         paneTransitionTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(360))
+            try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled, let self else { return }
-            withAnimation(.easeOut(duration: 0.22)) {
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) {
                 self.isPaneTransitioning = false
             }
         }

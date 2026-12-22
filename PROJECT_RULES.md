@@ -15,10 +15,15 @@
 - **正則安全守則**：嚴禁使用 `try! NSRegularExpression` 或 `preconditionFailure` 初始化正則，亦不可在 Swift raw string 內寫 `\u{...}`；一律使用安全建構與合法 ICU 語法。
 
 ## 2. 嚴格禁區（絕對禁止更動）
-1. **核心音訊與播放引擎**：絕不改動核心音訊管線、緩衝區、DSP、`AudioPlayerEngine`、`PlaybackDeck`、`AudioPipeline`、`SourceResolver`、`PlaybackPolicy`，以及**播放頁空間音訊按鈕**。
-2. **識別資訊**：絕不改動 Bundle ID（`com.music.bitchord`）。
-3. **已穩定修正的佈局與功能**：絕不隨意重構或破壞 `RootTabView`／`MiniPlayer` 的硬體底欄 `safeAreaInset` 與鍵盤避讓邏輯、歌單直向搜尋框防遮擋 `scrollTo("search")`、搜尋收合動畫、設定頁空間音訊位置、Cover Flow、首頁節慶歌單與排行榜。
-4. **最小幅度修改與機密保護**：僅修改本次任務相關檔案；嚴禁提交或推送 `.env`、`.cm_last_build` 或任何 API Token。
+1. **核心音訊與播放引擎**：絕不改動等化器（EQ）、空間音訊 DSP 演算法、核心音訊引擎內部緩衝管線、`AudioPlayerEngine`、`PlaybackDeck`、`AudioPipeline`，以及**播放頁空間音訊按鈕**。
+2. **【預設凍結禁區】無損音質升級、來源啟動預熱、熔斷重試、交接與雙層持久化快取**：
+   - 目前版本的無損升級速度與穩定度已達最佳狀態（實測約 10–12 秒即完成 `AudioToolbox · FLAC 24-bit / 44.1 kHz` 位元精準交接）。
+   - **除非使用者在該輪對話中明確點名授權修改**，否則後續任何 UI、歌詞、動畫或一般功能修改**嚴格禁止觸碰、重構或順手調整**以下模組與檔案：
+     - 雙層持久化快取與快取層：`PersistentLosslessMatchStore.swift`、`LosslessAudioFileCache.swift`、`LosslessResolutionCache.swift`、`PlaybackSourceFactory.swift`
+     - 無損升級排程、來源預熱、第一順位深挖重試、次要來源熔斷與熱切換交接：`QualityUpgradeController.swift`、`SourceResolver.swift`、`SourceWarmupManager.swift`、`SourceEnvironment.swift`、`AddonClient.swift`、`AddonSource.swift`、`SharedCalls.swift`、`AudioPlayerEngine+Swap.swift`、`ManualLosslessMappingStore.swift`
+3. **識別資訊**：絕不改動 Bundle ID（`com.music.bitchord`）。
+4. **已穩定修正的佈局與功能**：絕不隨意重構或破壞 `RootTabView`／`MiniPlayer` 的硬體底欄 `safeAreaInset` 與鍵盤避讓邏輯、歌單直向搜尋框防遮擋 `scrollTo("search")`、搜尋收合動畫、設定頁空間音訊位置、Cover Flow、首頁節慶歌單與排行榜。
+5. **最小幅度修改與機密保護**：僅修改本次任務相關檔案；嚴禁提交或推送 `.env`、`.cm_last_build` 或任何 API Token。
 
 ## 3. SideStore 發布與 CI 規則
 - **繁體中文更新說明＋版號遞增**：
@@ -40,7 +45,10 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.57+ (即將打包)**
+- **v1.3.58+ (即將打包)**
+  - **永久凍結無損升級與雙層快取規則**：於 `PROJECT_RULES.md` 新增無損音質升級、來源預熱、熔斷重試、交接與雙層持久化快取之預設凍結禁區。
+  - **純 UI 層修復播放頁「封面 ↔ 歌詞」切換疊影與動畫不同步**：將直向 `PortraitPlayer` 內 `Group` 改為 `ZStack(alignment: .top)` 杜絕轉場期間垂直高度平分造成封面偏左縮放後跳回置中；移除 `credits` 互相碰撞的 `matchedGeometryEffect + .transition(.identity)` 改為互斥快速淡出（`0.08s`）＋延遲淡入（`0.20s`，延遲 `0.11s`）並補 `.clipped()`；轉場期間立即無動畫固定 `PlayerMarqueeText` 偏移於起點不裁切跳位；統一轉場彈簧為 `.spring(response: 0.34, dampingFraction: 0.88)` 讓封面、按鈕、底欄與歌詞同步進退；單行歌詞預覽與地球／`A文` 按鈕改為嚴格互斥淡出不穿插；歌詞列表改以 `.compositingGroup()` 整體淡出並保持 `blurEnabled` 穩定，消除雙語歌詞轉場逐行重算模糊掉幀。
+- **v1.3.57 (Build 77, `4006fae` → `aa72d21`)**
   - **徹底修復自動無損升級 30 秒卡頓、靜默放棄交接與勾選狀態不同步**：
     - `AudioPlayerEngine+Swap.swift` 調整 `swapLead = 2.5s`／`swapMinBuffer = 1.0s` 並恢復 8 秒無縫交接逾時後之 120ms 淡出＋`load(item, startingAt: position)` 可靠切軌退回機制；
     - `QualityUpgradeController.swift` 收斂 `swapTimeout = 10s`／`watchTimeout = 6s`／`proveTimeout = 9s`／`proveStall = 6s`／`proveCeiling = 25s`，修復 `watch` 盲轉 28 秒並延後 `LosslessAudioFileCache` 至確認無損穩定播放 2.5 秒後才下載；

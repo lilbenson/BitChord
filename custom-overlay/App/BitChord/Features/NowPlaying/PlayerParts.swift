@@ -150,6 +150,7 @@ struct PlayerCredits: View {
                     .accessibilityIdentifier("nowPlaying.artist")
             }
             .padding(.trailing, staticTitle ? 12 : 0)
+            .clipped()
             .animation(.easeInOut(duration: 0.25), value: "\(song.title)\u{1F}\(song.artist)")
             if app.accounts.isSignedIn && song.localUri == nil {
                 let liked = player.likeStatus(of: song) == .like
@@ -302,12 +303,15 @@ struct PlayerDeck: View {
                 PlayerLyricStrip(session: model.lyrics) {
                     model.openLyrics(fromStrip: true)
                 }
+                .clipped()
                 .transition(
                     .asymmetric(
-                        insertion: .opacity.animation(.easeOut(duration: 0.22).delay(0.10)),
-                        removal: .opacity
-                            .combined(with: .scale(scale: 1.18, anchor: .leading))
-                            .combined(with: .offset(y: -36))
+                        insertion: .opacity.animation(.easeOut(duration: 0.18).delay(0.12)),
+                        removal: model.lyricsOpenedFromStrip
+                            ? .opacity
+                                .combined(with: .offset(y: -10))
+                                .animation(.easeOut(duration: 0.09))
+                            : .opacity.animation(.easeOut(duration: 0.08))
                     )
                 )
             }
@@ -393,7 +397,7 @@ struct PlayerActions: View {
                 autoplayEnabled: player.isAutoplayEnabled,
                 party: model.party,
                 onToggleLyrics: { model.toggleLyrics() },
-                onToggleQueue: { withAnimation(NowPlayingMotion.collapse) { model.panes.toggleQueue() } },
+                onToggleQueue: { model.toggleQueue() },
                 onToggleShuffle: { player.toggleShuffle() },
                 onCycleRepeat: { player.cycleRepeatMode() },
                 onToggleAutoplay: { player.toggleAutoplay() },
@@ -522,9 +526,12 @@ enum PlayerQuality {
 }
 
 enum NowPlayingMotion {
-    /// Unified non-jittery spring across Cover ↔ Lyrics, Queue, and expand/collapse transitions.
-    static let collapseDuration = 0.38
-    static let collapse = Animation.spring(response: 0.38, dampingFraction: 0.88)
-    /// Dedicated zoom-and-rise spring when tapping the single-line lyric strip into full lyrics.
-    static let lyricZoom = Animation.spring(response: 0.42, dampingFraction: 0.88)
+    /// Unified non-jittery spring shared by artwork scaling, credits, deck reveal, and lyrics/queue panes.
+    static let collapseDuration = 0.34
+    static let collapse = Animation.spring(response: 0.34, dampingFraction: 0.88)
+    /// Coordinated spring when tapping the single-line lyric strip into full lyrics.
+    static let lyricZoom = Animation.spring(response: 0.34, dampingFraction: 0.88)
+    /// Fast exit / delayed entrance opacity transitions preventing double-title and overlay ghosting.
+    static let fastOut = Animation.easeOut(duration: 0.085)
+    static let stagedIn = Animation.easeOut(duration: 0.20).delay(0.11)
 }
