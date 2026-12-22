@@ -1,6 +1,8 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+
+## [1.3.63] - 2026-12-22
 - 修復首頁「最近播放」Cover Flow 遇 16:9 橫向 MV 卡片卡住滑不過去的問題（`HomeShelves.swift`）：將輪播每卡外框統一為一致的水平吸附槽位寬度（上限約 `268pt`，不再撐寬至 `336pt`）並啟用 `.scrollTargetBehavior(.viewAligned(limitBehavior: .never))`，1:1、16:9 MV 與直式封面於槽位內依真實比例置中完整呈現且陰影貼合圖片實邊，輕滑與快滑皆絲滑順暢
 - 修復主播放頁直式專輯封面（如周杰倫《心雨》／《依然范特西》）背後露出 1:1 灰色圓角鬼影底框的問題（`PlayerArtwork.swift`、`NowPlayingScreen.swift`）：`PlayerArtworkLoader.fittedSize` 依直式／非正方形官方專輯真實比例緊貼計算外框（標準 1:1 專輯與 16:9 MV 維持原滿版尺寸不動），`PlayerSleeve` 載入封面後移除底層 `Color.black.opacity(0.18)` 佔位背板，圓角裁切與陰影緊貼圖片實際邊界不露灰框
 - 修復歌單列表（`SongRow` 等全部歌曲列）與 `MiniPlayer` 將非 1:1 直式官方專輯硬裁成 1:1 的問題（`ArtworkImage.swift`、`MiniPlayer.swift`、`SongRow.swift`）：改以實際封面原圖真實比例呈現（1:1 正方形、16:9 橫式、3:4／9:16 直式），外框槽位維持固定寬高使歌名左邊界筆直對齊且左右不露灰底

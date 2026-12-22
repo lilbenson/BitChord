@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.62",
-      "versionDate": "2026-12-22T17:25:18Z",
-      "versionDescription": "- 首頁「立即收聽 → 最近播放」Cover Flow 輪播大卡同步套用真實封面比例與「優先播放純音樂版本」一致規則：\n  - 移除原本寫死 `0.92` 比例強制裁切造成 16:9 MV 與直式封面切邊／切人臉的問題；固定輪播區間高度（`210–268pt`），依圖片真實自然比例自適應寬度（支援 1:1 專輯、16:9 橫式 MV 與 9:16／3:4 等直式封面並設合理最小／最大寬高保護，4:3 退回縮圖僅去上下黑邊不切頭）\n  - 開關關閉一律顯示原圖真實比例；開關開啟時以獨立每卡觀測槽就地平滑更新已嚴格配對之 1:1 官方專輯封面，無專輯版則保留原圖真實比例；歌名與歌手資訊層依卡片寬度自適應並加上漸層遮罩確保白字可讀，完整保留既有 Cover Flow 3D 傾斜與置中吸附手感；同步對齊「最近播放」清單模式縮圖\n- 補充跨語系歌手匹配規則（解決 `Mariah Carey` ↔ `瑪麗亞凱莉` 等中英譯名無法配對問題）：\n  - `Song` 與 `InnerTubeParser` 保留所有歌手 `browseId`（`artistId`／`artistIds`），`TrackMatcher` 嚴格比對全員歌手時優先以 `browseId` 身分一致直接認定同一歌手（仍保留合唱全員檢核與 `Wham! -> DJ Wham Bam` 等修飾詞攔截）\n  - 若來源缺少 `browseId` 或中文語系檢索未命中，自動以 `hl=en`/`gl=US`（`canonicalMetadata`）補查一次候選專輯並比對英文標準歌手名與時長；遞增 `AudioVersionMatchCache.schemaVersion = 2` 自動刷新舊紀錄",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.62-82.ipa",
-      "size": 36196169,
+      "version": "1.3.63",
+      "versionDate": "2026-12-22T17:44:58Z",
+      "versionDescription": "- 修復首頁「最近播放」Cover Flow 遇 16:9 橫向 MV 卡片卡住滑不過去的問題（`HomeShelves.swift`）：將輪播每卡外框統一為一致的水平吸附槽位寬度（上限約 `268pt`，不再撐寬至 `336pt`）並啟用 `.scrollTargetBehavior(.viewAligned(limitBehavior: .never))`，1:1、16:9 MV 與直式封面於槽位內依真實比例置中完整呈現且陰影貼合圖片實邊，輕滑與快滑皆絲滑順暢\n- 修復主播放頁直式專輯封面（如周杰倫《心雨》／《依然范特西》）背後露出 1:1 灰色圓角鬼影底框的問題（`PlayerArtwork.swift`、`NowPlayingScreen.swift`）：`PlayerArtworkLoader.fittedSize` 依直式／非正方形官方專輯真實比例緊貼計算外框（標準 1:1 專輯與 16:9 MV 維持原滿版尺寸不動），`PlayerSleeve` 載入封面後移除底層 `Color.black.opacity(0.18)` 佔位背板，圓角裁切與陰影緊貼圖片實際邊界不露灰框\n- 修復歌單列表（`SongRow` 等全部歌曲列）與 `MiniPlayer` 將非 1:1 直式官方專輯硬裁成 1:1 的問題（`ArtworkImage.swift`、`MiniPlayer.swift`、`SongRow.swift`）：改以實際封面原圖真實比例呈現（1:1 正方形、16:9 橫式、3:4／9:16 直式），外框槽位維持固定寬高使歌名左邊界筆直對齊且左右不露灰底",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.63-83.ipa",
+      "size": 36196096,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.63",
+          "buildVersion": "83",
+          "date": "2026-12-22T17:44:58Z",
+          "localizedDescription": "- 修復首頁「最近播放」Cover Flow 遇 16:9 橫向 MV 卡片卡住滑不過去的問題（`HomeShelves.swift`）：將輪播每卡外框統一為一致的水平吸附槽位寬度（上限約 `268pt`，不再撐寬至 `336pt`）並啟用 `.scrollTargetBehavior(.viewAligned(limitBehavior: .never))`，1:1、16:9 MV 與直式封面於槽位內依真實比例置中完整呈現且陰影貼合圖片實邊，輕滑與快滑皆絲滑順暢\n- 修復主播放頁直式專輯封面（如周杰倫《心雨》／《依然范特西》）背後露出 1:1 灰色圓角鬼影底框的問題（`PlayerArtwork.swift`、`NowPlayingScreen.swift`）：`PlayerArtworkLoader.fittedSize` 依直式／非正方形官方專輯真實比例緊貼計算外框（標準 1:1 專輯與 16:9 MV 維持原滿版尺寸不動），`PlayerSleeve` 載入封面後移除底層 `Color.black.opacity(0.18)` 佔位背板，圓角裁切與陰影緊貼圖片實際邊界不露灰框\n- 修復歌單列表（`SongRow` 等全部歌曲列）與 `MiniPlayer` 將非 1:1 直式官方專輯硬裁成 1:1 的問題（`ArtworkImage.swift`、`MiniPlayer.swift`、`SongRow.swift`）：改以實際封面原圖真實比例呈現（1:1 正方形、16:9 橫式、3:4／9:16 直式），外框槽位維持固定寬高使歌名左邊界筆直對齊且左右不露灰底",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.63-83.ipa",
+          "size": 36196096,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.62",
           "buildVersion": "82",
