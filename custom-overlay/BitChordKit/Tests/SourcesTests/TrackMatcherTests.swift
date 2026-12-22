@@ -332,6 +332,40 @@ final class TrackMatcherTests: XCTestCase {
         XCTAssertTrue(Song.isHardNonStudioBlock(title: "All I Want For Christmas Is You (DJ Remix)", artist: "DJ Club"))
         XCTAssertFalse(Song.isHardNonStudioBlock(title: "Live Forever (Official Video)", artist: "Oasis"))
         XCTAssertNil(TrackMatcher.bestOfficialAudioForVideo([realWham], TrackMatcher.Target("Last Christmas (Live)", "Wham!", durationSec: 263, isVideo: true)))
+
+        // Cross-language artist matching: Mariah Carey <-> 瑪麗亞凱莉 matches via shared artist `browseId`
+        // AND via `hl=en` canonical metadata fallback when `browseId` is missing, while duet LIVE
+        // ("蔡依林 X 韋禮安") STILL rejects solo "蔡依林" even if primary `artistId` matches!
+        let mariahMV = TrackMatcher.Target(
+            "All I Want For Christmas Is You (Official Video)",
+            "Mariah Carey",
+            durationSec: 242,
+            isVideo: true,
+            videoId: "yXQViqx6GMY",
+            artistId: "UC_mariah_carey",
+            artistIds: ["UC_mariah_carey"]
+        )
+        var mariahLocalizedAlbum = song("All I Want For Christmas Is You", "瑪麗亞凱莉", "4:01")
+        mariahLocalizedAlbum.videoId = "mariah-album-track"
+        mariahLocalizedAlbum.albumId = "MPREb_merry_christmas"
+        mariahLocalizedAlbum.artistId = "UC_mariah_carey"
+        mariahLocalizedAlbum.artistIds = ["UC_mariah_carey"]
+        XCTAssertEqual(TrackMatcher.bestOfficialAudioForVideo([mariahLocalizedAlbum], mariahMV), mariahLocalizedAlbum)
+
+        // Same cross-language match when `artistId` is missing on the MV, resolved via `hl=en` canonical.
+        let mariahMVNoId = TrackMatcher.Target("All I Want For Christmas Is You", "Mariah Carey", durationSec: 242, isVideo: true, videoId: "yXQViqx6GMY")
+        var mariahLocalizedNoId = mariahLocalizedAlbum
+        mariahLocalizedNoId.artistId = nil
+        mariahLocalizedNoId.artistIds = nil
+        let candCanonicals = [mariahLocalizedNoId.videoId: CanonicalTrackInfo(title: "All I Want For Christmas Is You", artist: "Mariah Carey", durationSeconds: 241)]
+        XCTAssertEqual(TrackMatcher.bestOfficialAudioForVideo([mariahLocalizedNoId], mariahMVNoId, candidateCanonicals: candCanonicals), mariahLocalizedNoId)
+
+        // Duet safety with shared primary artistId: 2 singers still cannot match 1 solo artist.
+        let duetWithOneId = TrackMatcher.Target("玫瑰少年 (LIVE)", "蔡依林 X 韋禮安", durationSec: 240, isVideo: true, artistId: "UC_jolin", artistIds: ["UC_jolin"])
+        var soloLiveWithId = soloLive
+        soloLiveWithId.artistId = "UC_jolin"
+        soloLiveWithId.artistIds = ["UC_jolin"]
+        XCTAssertNil(TrackMatcher.bestOfficialAudioForVideo([soloLiveWithId], duetWithOneId))
     }
 
     func testHasNothingToOfferWhenNoCandidateIsTheRecording() {

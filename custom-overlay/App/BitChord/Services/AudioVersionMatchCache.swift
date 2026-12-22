@@ -35,7 +35,7 @@ final class AudioVersionMatchCache {
     static let shared = AudioVersionMatchCache()
 
     /// Bump whenever official-audio matching rules change to force clean re-verification.
-    nonisolated static let schemaVersion: Int = 1
+    nonisolated static let schemaVersion: Int = 2
     nonisolated static let matchedTTL: TimeInterval = 14 * 24 * 60 * 60
     nonisolated static let notFoundTTL: TimeInterval = 3 * 24 * 60 * 60
     nonisolated static let maxEntries: Int = 1_500

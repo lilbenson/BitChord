@@ -1,5 +1,7 @@
 import BitChordCore
+import InnerTube
 import SwiftUI
+import UIKit
 
 // Ports the shelf composables of ui/screens/HomeScreen.kt: SectionHeader, RecentShelf (with its
 // list / grid toggle), HeroShelf + HeroCard, Shelf + ShelfCard. Explore's mood pages reuse
@@ -249,44 +251,53 @@ private struct RecentCoverFlowRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let cardWidth = max(min(width * CoverFlowStyle.cardWidthRatio, CoverFlowStyle.maxCardWidth), 1)
-        let sideInset = max((width - cardWidth) / 2, BrowseMetrics.gutter)
+        let carouselHeight = min(max(width * 0.64, 210), 268)
+        let maxLandscapeWidth = min(width * 0.84, 336)
+        let minPortraitWidth = max(carouselHeight * 0.56, 136)
+        let sideInset = max((width - carouselHeight) / 2, BrowseMetrics.gutter)
         let disable3D = reduceMotion
 
         ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: CoverFlowStyle.cardSpacing) {
+            LazyHStack(alignment: .center, spacing: CoverFlowStyle.cardSpacing) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                    HeroCard(item: item, width: cardWidth)
-                        .shadow(
-                            color: .black.opacity(CoverFlowStyle.shadowOpacity),
-                            radius: CoverFlowStyle.shadowRadius,
-                            x: 0,
-                            y: CoverFlowStyle.shadowY
-                        )
-                        .shadow(color: .black.opacity(0.16), radius: 4, x: 0, y: 2)
-                        .cardGestures(item: item, onOpen: onOpen, onMenu: onMenu)
-                        .prefetchingCovers(after: index, in: items, ahead: 3, pixels: ArtworkSize.header) { [$0.thumbnailUrl] }
-                        .scrollTransition(.interactive, axis: .horizontal) { content, phase in
-                            let value = disable3D ? 0.0 : phase.value
-                            let distance = min(abs(value), 1.0)
-                            let scale = 1.0 - (1.0 - CoverFlowStyle.sideScale) * CGFloat(distance)
-                            let opacity = 1.0 - (1.0 - CoverFlowStyle.sideOpacity) * distance
-                            let brightness = CoverFlowStyle.sideBrightness * distance
-                            let angle = -value * CoverFlowStyle.maxRotationDegrees
-                            return content
-                                .scaleEffect(scale)
-                                .rotation3DEffect(
-                                    .degrees(angle),
-                                    axis: (x: 0, y: 1, z: 0),
-                                    perspective: CoverFlowStyle.perspective
-                                )
-                                .offset(
-                                    x: CGFloat(-value) * CoverFlowStyle.sideHorizontalPull,
-                                    y: CGFloat(distance) * CoverFlowStyle.sideVerticalOffset
-                                )
-                                .brightness(brightness)
-                                .opacity(opacity)
-                        }
+                    RecentCoverFlowCard(
+                        item: item,
+                        carouselHeight: carouselHeight,
+                        maxCardWidth: maxLandscapeWidth,
+                        minCardWidth: minPortraitWidth
+                    )
+                    .shadow(
+                        color: .black.opacity(CoverFlowStyle.shadowOpacity),
+                        radius: CoverFlowStyle.shadowRadius,
+                        x: 0,
+                        y: CoverFlowStyle.shadowY
+                    )
+                    .shadow(color: .black.opacity(0.16), radius: 4, x: 0, y: 2)
+                    .cardGestures(item: item, onOpen: onOpen, onMenu: onMenu)
+                    .prefetchingCovers(after: index, in: items, ahead: 3, pixels: ArtworkSize.header) {
+                        [Artwork.uncropped($0.thumbnailUrl, maxPixels: ArtworkSize.header, fallbackVideoId: $0.videoId)]
+                    }
+                    .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                        let value = disable3D ? 0.0 : phase.value
+                        let distance = min(abs(value), 1.0)
+                        let scale = 1.0 - (1.0 - CoverFlowStyle.sideScale) * CGFloat(distance)
+                        let opacity = 1.0 - (1.0 - CoverFlowStyle.sideOpacity) * distance
+                        let brightness = CoverFlowStyle.sideBrightness * distance
+                        let angle = -value * CoverFlowStyle.maxRotationDegrees
+                        return content
+                            .scaleEffect(scale)
+                            .rotation3DEffect(
+                                .degrees(angle),
+                                axis: (x: 0, y: 1, z: 0),
+                                perspective: CoverFlowStyle.perspective
+                            )
+                            .offset(
+                                x: CGFloat(-value) * CoverFlowStyle.sideHorizontalPull,
+                                y: CGFloat(distance) * CoverFlowStyle.sideVerticalOffset
+                            )
+                            .brightness(brightness)
+                            .opacity(opacity)
+                    }
                 }
             }
             .scrollTargetLayout()
@@ -296,6 +307,228 @@ private struct RecentCoverFlowRow: View {
         .contentMargins(.horizontal, sideInset, for: .scrollContent)
         .scrollTargetBehavior(.viewAligned)
         .scrollClipDisabled()
+    }
+}
+
+/// Cover Flow card for Listen Now → Recents obeying the exact same `preferMusicOnly` & true
+/// natural aspect-ratio rules as `SongRow`, `MiniPlayer`, and `FullPlayer`:
+/// - `preferMusicOnly == false`: renders the original YouTube artwork at its true aspect ratio.
+/// - `preferMusicOnly == true`: observes ONLY this track's isolated `TrackAudioMatchSlot` and
+///   flips smoothly in place to the verified 1:1 official album cover when matched; keeps the
+///   original artwork & true aspect ratio (16:9 MV, 1:1 album, or vertical portrait cover) otherwise.
+private struct RecentCoverFlowCard: View {
+    let item: ShelfItem
+    let carouselHeight: CGFloat
+    let maxCardWidth: CGFloat
+    let minCardWidth: CGFloat
+
+    @Environment(AppSettings.self) private var settings: AppSettings?
+    @Environment(AppModel.self) private var app: AppModel?
+
+    var body: some View {
+        let preferMusicOnly = settings?.preferMusicOnly ?? false
+        if preferMusicOnly, let song = item.shelfSong, song.needsOfficialAudioLookup {
+            ProgressiveCoverFlowCard(
+                item: item,
+                song: song,
+                slot: AudioVersionMatchCache.shared.slot(for: song.videoId),
+                repository: app?.repository,
+                carouselHeight: carouselHeight,
+                maxCardWidth: maxCardWidth,
+                minCardWidth: minCardWidth
+            )
+        } else {
+            AdaptiveCoverFlowArtworkCard(
+                title: item.title,
+                subtitle: item.subtitle,
+                rawThumbnailURL: item.thumbnailUrl,
+                fallbackVideoId: item.shelfSong?.officialYouTubeFallbackVideoId,
+                estimatedWidescreenMV: item.shelfSong?.isWidescreenMVCover ?? Artwork.isYouTubeVideoThumbnail(item.thumbnailUrl),
+                carouselHeight: carouselHeight,
+                maxCardWidth: maxCardWidth,
+                minCardWidth: minCardWidth
+            )
+        }
+    }
+}
+
+private struct ProgressiveCoverFlowCard: View {
+    let item: ShelfItem
+    let song: Song
+    let slot: TrackAudioMatchSlot
+    let repository: YTMusicRepository?
+    let carouselHeight: CGFloat
+    let maxCardWidth: CGFloat
+    let minCardWidth: CGFloat
+
+    var body: some View {
+        let matched = slot.resolvedSong
+        AdaptiveCoverFlowArtworkCard(
+            title: matched?.title ?? item.title,
+            subtitle: matched?.artist ?? item.subtitle,
+            rawThumbnailURL: matched?.thumbnailUrl ?? item.thumbnailUrl,
+            fallbackVideoId: (matched ?? song).officialYouTubeFallbackVideoId,
+            estimatedWidescreenMV: (matched ?? song).isWidescreenMVCover,
+            carouselHeight: carouselHeight,
+            maxCardWidth: maxCardWidth,
+            minCardWidth: minCardWidth
+        )
+        .animation(.spring(response: 0.42, dampingFraction: 0.86), value: matched?.videoId ?? song.videoId)
+        .onAppear {
+            if slot.resolvedSong == nil, let repository {
+                AudioVersionMatchCache.shared.enqueueVisible(song, repository: repository)
+            }
+        }
+        .onDisappear {
+            AudioVersionMatchCache.shared.markHidden(song.videoId)
+        }
+    }
+}
+
+/// Renders one Cover Flow card preserving the image's genuine natural aspect ratio (1:1 square
+/// album, 16:9 widescreen MV, or vertical portrait covers like 9:16 / 3:4) inside a fixed carousel
+/// height band with sensible min/max width clamps and a width-adaptive bottom caption scrim.
+private struct AdaptiveCoverFlowArtworkCard: View {
+    let title: String
+    let subtitle: String
+    let rawThumbnailURL: String?
+    let fallbackVideoId: String?
+    let estimatedWidescreenMV: Bool
+    let carouselHeight: CGFloat
+    let maxCardWidth: CGFloat
+    let minCardWidth: CGFloat
+
+    @State private var image: UIImage?
+    @State private var loadedURL: URL?
+
+    private var activeURL: URL? {
+        Artwork.uncropped(rawThumbnailURL, maxPixels: ArtworkSize.header, fallbackVideoId: fallbackVideoId)
+            .flatMap(URL.init(string:))
+    }
+
+    private func currentImage(for url: URL?) -> UIImage? {
+        if let image, loadedURL == url { return image }
+        guard let url else { return nil }
+        if let hit = ArtworkImageCache.shared.memoryImage(for: url, pixels: ArtworkSize.header) {
+            return hit
+        }
+        for fallback in Artwork.youtubeFallbackURLs(for: url) {
+            if let hit = ArtworkImageCache.shared.memoryImage(for: fallback, pixels: ArtworkSize.header) {
+                return hit
+            }
+        }
+        return nil
+    }
+
+    private func resolvedSize(for shown: UIImage?, url: URL?) -> CGSize {
+        let ratio: CGFloat
+        if let shown, shown.size.width > 0, shown.size.height > 0 {
+            if Artwork.isLetterboxedYouTube4x3(
+                width: Double(shown.size.width),
+                height: Double(shown.size.height),
+                urlString: url?.absoluteString ?? rawThumbnailURL
+            ) {
+                // 4:3 YouTube fallback frame (`sddefault`/`hqdefault`): snap container to 16:9 so
+                // `.fill` slices off ONLY baked-in top/bottom black bars without cropping faces.
+                ratio = 16.0 / 9.0
+            } else {
+                // Preserve genuine natural aspect ratio (portrait 9:16, 3:4, square 1:1, or 16:9).
+                ratio = min(max(shown.size.width / shown.size.height, 0.54), 1.85)
+            }
+        } else {
+            ratio = estimatedWidescreenMV ? (16.0 / 9.0) : 1.0
+        }
+
+        if ratio >= 0.92 && ratio <= 1.08 {
+            return CGSize(width: carouselHeight, height: carouselHeight)
+        } else if ratio > 1.08 {
+            let w = min(max(carouselHeight * ratio, minCardWidth), maxCardWidth)
+            let h = min(max(w / ratio, carouselHeight * 0.58), carouselHeight)
+            return CGSize(width: w.rounded(), height: h.rounded())
+        } else {
+            let h = carouselHeight
+            let w = min(max(h * ratio, minCardWidth), maxCardWidth)
+            return CGSize(width: w.rounded(), height: h.rounded())
+        }
+    }
+
+    var body: some View {
+        let url = activeURL
+        let shown = currentImage(for: url)
+        let cardSize = resolvedSize(for: shown, url: url)
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let compactCaption = cardSize.width < 175
+
+        Color(.secondarySystemFill)
+            .frame(width: cardSize.width, height: cardSize.height)
+            .overlay {
+                if let shown {
+                    Image(uiImage: shown)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .transition(.opacity)
+                } else {
+                    Image(systemName: AppSymbol.musicNote)
+                        .font(.system(size: 32, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .clipped()
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(compactCaption ? BrowseFont.title : BrowseFont.titleLarge)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.86)
+                    if !subtitle.trimmingCharacters(in: .whitespaces).isEmpty {
+                        Text(ShelfLocalization.cardSubtitle(subtitle))
+                            .font(BrowseFont.body)
+                            .foregroundStyle(.white.opacity(0.78))
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, compactCaption ? 12 : 16)
+                .padding(.top, compactCaption ? 26 : 34)
+                .padding(.bottom, compactCaption ? 11 : 14)
+                .background(
+                    LinearGradient(
+                        colors: [.clear, .black.opacity(0.42), .black.opacity(0.82)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
+            .contentShape(shape)
+            .frame(height: carouselHeight, alignment: .center)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier("heroCard")
+            .task(id: url) {
+                guard let url else {
+                    image = nil
+                    loadedURL = nil
+                    return
+                }
+                if loadedURL == url, image != nil { return }
+                var fetched = await ArtworkImageCache.shared.image(for: url, pixels: ArtworkSize.header)
+                if fetched == nil, !Task.isCancelled {
+                    for fallback in Artwork.youtubeFallbackURLs(for: url) {
+                        if let hit = await ArtworkImageCache.shared.image(for: fallback, pixels: ArtworkSize.header) {
+                            fetched = hit
+                            break
+                        }
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.22)) {
+                    image = fetched
+                    loadedURL = url
+                }
+            }
     }
 }
 
@@ -370,7 +603,11 @@ private struct RecentTrackRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            CroppedArtwork(raw: item.thumbnailUrl, pixels: ArtworkSize.row, width: 48, cornerRadius: 7)
+            if let song = item.shelfSong {
+                SongRowArtwork(song: song, side: 48, cornerRadius: 7)
+            } else {
+                CroppedArtwork(raw: item.thumbnailUrl, pixels: ArtworkSize.row, width: 48, cornerRadius: 7)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 Text(item.title)
                     .font(BrowseFont.title)

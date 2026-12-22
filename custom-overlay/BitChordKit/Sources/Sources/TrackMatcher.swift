@@ -38,6 +38,11 @@ public enum TrackMatcher {
         public var alternateTitle: String?
         /// Optional canonical (`hl=en` / original) artist paired with ``artist``.
         public var alternateArtist: String?
+        /// Optional YouTube Music artist channel `browseId` (e.g. `UC...`) for cross-language
+        /// artist identity matching (`Mariah Carey` <-> `瑪麗亞凱莉`).
+        public var artistId: String?
+        /// Optional list of all credited artist `browseId`s on multi-artist tracks.
+        public var artistIds: [String]
         /// Preferred lossless edition (Explicit vs Clean) when the source track does not carry an
         /// authoritative `[E]` badge or Clean marker.
         public var editionPreference: LosslessEditionPreference
@@ -52,6 +57,8 @@ public enum TrackMatcher {
             videoId: String? = nil,
             alternateTitle: String? = nil,
             alternateArtist: String? = nil,
+            artistId: String? = nil,
+            artistIds: [String] = [],
             editionPreference: LosslessEditionPreference = .explicitFirst
         ) {
             self.title = title
@@ -63,6 +70,8 @@ public enum TrackMatcher {
             self.videoId = videoId
             self.alternateTitle = alternateTitle
             self.alternateArtist = alternateArtist
+            self.artistId = artistId
+            self.artistIds = artistIds
             self.editionPreference = editionPreference
         }
 
@@ -96,7 +105,9 @@ public enum TrackMatcher {
             album: song.albumName,
             isExplicit: song.isExplicit,
             isVideo: song.isVideo,
-            videoId: song.videoId
+            videoId: song.videoId,
+            artistId: song.artistId,
+            artistIds: song.artistIds ?? (song.artistId.map { [$0] } ?? [])
         )
     }
 
@@ -330,14 +341,22 @@ public enum TrackMatcher {
     ///    with the EXACT same version tag set and complete artist lineup.
     /// 5. **Bidirectional duration guard**: strictly rejects missing duration, `< 45 s`, `< 65%` of
     ///    original duration, or `> 125%` AND `> expected + 30 s` (plus absolute `+90 s` ceiling).
-    public static func bestOfficialAudioForVideo(_ candidates: [Song], _ target: Target) -> Song? {
+    public static func bestOfficialAudioForVideo(
+        _ candidates: [Song],
+        _ target: Target,
+        candidateCanonicals: [String: CanonicalTrackInfo] = [:]
+    ) -> Song? {
         // Hard-blocked TV/variety/cover/amateur/DJ sources never convert.
         guard !Song.isHardNonStudioBlock(title: target.title, artist: target.artist) else { return nil }
         let targetTags = Song.recordingVersionTags(title: target.title, artist: target.artist)
         guard !targetTags.contains(.cover) else { return nil }
 
-        let wanted = parseTitle(target.title, artist: target.artist)
-        guard !wanted.core.isEmpty else { return nil }
+        var wantedVariants = [parseTitle(target.title, artist: target.artist)]
+        if let altTitle = target.alternateTitle, altTitle.nonBlank != nil {
+            wantedVariants.append(parseTitle(altTitle, artist: target.alternateArtist ?? target.artist))
+        }
+        wantedVariants = wantedVariants.filter { !$0.core.isEmpty }
+        guard !wantedVariants.isEmpty else { return nil }
         let isTaggedVersion = !targetTags.isEmpty
 
         let scored: [(Song, Int)] = candidates.compactMap { candidate in
@@ -356,19 +375,32 @@ public enum TrackMatcher {
             // Live / Instrumental / Acoustic / Remix MVs must match an official album release.
             if isTaggedVersion, candidate.albumId == nil { return nil }
 
-            let got = parseTitle(candidate.title, artist: candidate.artist)
-            guard wanted.core == got.core else { return nil }
-            // Keep TrackMatcher's own parsed versions aligned for standard studio cuts.
-            if !isTaggedVersion, (!wanted.versions.isEmpty || !got.versions.isEmpty) { return nil }
+            let candCanonical = candidateCanonicals[candidate.videoId]
+            var gotVariants = [parseTitle(candidate.title, artist: candidate.artist)]
+            if let altCandTitle = candCanonical?.title, altCandTitle.nonBlank != nil {
+                gotVariants.append(parseTitle(altCandTitle, artist: candCanonical?.artist ?? candidate.artist))
+            }
+            guard let matchedPair = firstMatchingTitlePair(wantedVariants, gotVariants, isTaggedVersion: isTaggedVersion) else {
+                return nil
+            }
+            _ = matchedPair
 
-            // Strict FULL artist lineup verification (every required singer must match).
-            guard let artistPoints = strictOfficialArtistScore(target, candidate.artist) else { return nil }
+            // Strict FULL artist lineup verification:
+            // Priority 1: YouTube Music artist `browseId` (`artistId` / `artistIds`) identity match
+            //   (solves cross-language "Mariah Carey" <-> "瑪麗亞凱莉" with zero false positives).
+            // Priority 2: Strict normalized text match across original & canonical (`hl=en`) names.
+            guard let artistPoints = strictOfficialArtistScore(
+                target,
+                candidate: candidate,
+                candidateAlternateArtist: candCanonical?.artist
+            ) else { return nil }
 
             // Bidirectional duration sanity guard:
             // - Reject missing runtime or < 45 s
             // - Reject < 65% of original duration (eliminates 2:30 -> 0:16)
             // - Reject > 125% AND > expected + 30 s (and hard > expected + 90 s cap)
-            guard let candSec = secondsOf(candidate.durationText), candSec >= 45 else { return nil }
+            let candSec = secondsOf(candidate.durationText) ?? candCanonical?.durationSeconds
+            guard let candSec, candSec >= 45 else { return nil }
             var durationScorePoints = 0
             if let expected = target.durationSec, expected > 0 {
                 let minAllowed = max(45.0, Double(expected) * 0.65)
@@ -387,6 +419,21 @@ public enum TrackMatcher {
             return (candidate, artistPoints * 1_000 + albumBonus + squareGoogleBonus + durationScorePoints)
         }
         return stableSortedDescending(scored).first?.0
+    }
+
+    private static func firstMatchingTitlePair(
+        _ wanted: [TitleParts],
+        _ got: [TitleParts],
+        isTaggedVersion: Bool
+    ) -> (TitleParts, TitleParts)? {
+        for w in wanted {
+            for g in got {
+                guard !g.core.isEmpty, w.core == g.core else { continue }
+                if !isTaggedVersion, (!w.versions.isEmpty || !g.versions.isEmpty) { continue }
+                return (w, g)
+            }
+        }
+        return nil
     }
 
     /// Every candidate that really is `target`, most confident first. The whole list rather than
@@ -717,23 +764,37 @@ public enum TrackMatcher {
     }
 
     /// Strict FULL artist lineup verification for MV -> Official Album Audio conversion:
-    /// - Extracts ALL credited artists from `target.artist` (including `X` / `×` / `&` / `,` / `、`
-    ///   duets such as `蔡依林 X 韋禮安`) plus any featured artists inside `target.title`.
-    /// - Requires the candidate to contain EVERY required artist via normalized exact equality
-    ///   (so a duet NEVER matches a solo studio album, and `"Wham!"` NEVER matches `"DJ Wham Bam"`).
-    /// - Rejects any added disqualifying DJ/cover/tribute/karaoke artist tokens.
-    private static func strictOfficialArtistScore(_ target: Target, _ gotRaw: String) -> Int? {
+    /// - **Priority 1 (Cross-language `browseId` identity)**: compares YouTube Music Artist Channel
+    ///   IDs (`artistId` / `artistIds`) first so localized names like `Mariah Carey` <-> `瑪麗亞凱莉`
+    ///   verify at 100% confidence when they share the exact same channel/artist `browseId`, while
+    ///   still requiring full lineup coverage on multi-artist duets (`蔡依林 X 韋禮安`).
+    /// - **Priority 2 (Normalized exact text)**: extracts ALL credited artists from `target.artist`
+    ///   (including `X` / `×` / `&` / `,` / `、` duets) plus featured artists inside `target.title`,
+    ///   and requires EVERY required artist to exact-match across localized or `hl=en` canonical
+    ///   artist names (never substring-matching `"Wham!"` -> `"DJ Wham Bam"`).
+    /// - Always rejects any added disqualifying DJ/cover/tribute/karaoke artist tokens.
+    private static func strictOfficialArtistScore(
+        _ target: Target,
+        candidate: Song,
+        candidateAlternateArtist: String? = nil
+    ) -> Int? {
         var wantedVariants = [target.artist]
         if let alt = target.alternateArtist, alt.nonBlank != nil {
             wantedVariants.append(alt)
         }
-        let gotList = normalizedArtistList(gotRaw, stripYouTubeChannelSuffix: false)
-        guard !gotList.isEmpty else { return nil }
+        var gotVariants = [candidate.artist]
+        if let altCand = candidateAlternateArtist, altCand.nonBlank != nil {
+            gotVariants.append(altCand)
+        }
+        let parsedGotVariants = gotVariants
+            .map { normalizedArtistList($0, stripYouTubeChannelSuffix: false) }
+            .filter { !$0.isEmpty }
+        guard !parsedGotVariants.isEmpty else { return nil }
 
         let titleFeatured = featuredArtistsFromTitle(target.title)
 
         // Reject if candidate artist carries any disqualifying DJ/cover/tribute/karaoke token.
-        let gotAllTokens = Set(gotList.flatMap { $0 })
+        let gotAllTokens = Set(parsedGotVariants.flatMap { $0.flatMap { $0 } })
         let wantedAllTokens = Set(
             (wantedVariants.flatMap { normalizedArtistList($0, stripYouTubeChannelSuffix: true) } + titleFeatured)
                 .flatMap { $0 }
@@ -742,6 +803,32 @@ public enum TrackMatcher {
             return nil
         }
 
+        // Priority 1: YouTube Music Artist `browseId` exact identity match.
+        let targetIds = normalizedArtistBrowseIds(primary: target.artistId, all: target.artistIds)
+        let candidateIds = normalizedArtistBrowseIds(primary: candidate.artistId, all: candidate.artistIds ?? [])
+        if !targetIds.isEmpty, !candidateIds.isEmpty {
+            let maxWantedCount = wantedVariants
+                .map { raw -> Int in
+                    var list = normalizedArtistList(raw, stripYouTubeChannelSuffix: true)
+                    for feat in titleFeatured where !list.contains(where: { exactArtistTokensMatch($0, feat) }) {
+                        list.append(feat)
+                    }
+                    return list.count
+                }
+                .max() ?? 1
+            if maxWantedCount <= 1 {
+                // Solo track: matching channel/artist `browseId` guarantees 100% same artist across
+                // any language (e.g. `Mariah Carey` <-> `瑪麗亞凱莉`).
+                if !targetIds.isDisjoint(with: candidateIds) {
+                    return artistExact + 5
+                }
+            } else if targetIds.count >= maxWantedCount && targetIds.isSubset(of: candidateIds) {
+                // Multi-artist track where ALL required singers carry verified matching `browseId`s.
+                return artistExact + 5
+            }
+        }
+
+        // Priority 2: Strict exact full-lineup text matching across original & `hl=en` names.
         var bestScore: Int?
         for wantedRaw in wantedVariants {
             var wantList = normalizedArtistList(wantedRaw, stripYouTubeChannelSuffix: true)
@@ -749,19 +836,35 @@ public enum TrackMatcher {
                 wantList.append(feat)
             }
             guard !wantList.isEmpty else { continue }
-            // EVERY credited artist in `wantList` must exact-match an artist in `gotList`.
-            let allWantedPresent = wantList.allSatisfy { wantedArtist in
-                gotList.contains { exactArtistTokensMatch(wantedArtist, $0) }
-            }
-            guard allWantedPresent else { continue }
 
-            let exactLineup = wantList.count == gotList.count
-                && gotList.allSatisfy { gotArtist in wantList.contains { exactArtistTokensMatch(gotArtist, $0) } }
-            let primaryExact = exactArtistTokensMatch(wantList[0], gotList[0])
-            let points = exactLineup ? artistExact : (primaryExact ? 18 : artistShared)
-            bestScore = max(bestScore ?? 0, points)
+            for gotList in parsedGotVariants {
+                // EVERY credited artist in `wantList` must exact-match an artist in `gotList`.
+                let allWantedPresent = wantList.allSatisfy { wantedArtist in
+                    gotList.contains { exactArtistTokensMatch(wantedArtist, $0) }
+                }
+                guard allWantedPresent else { continue }
+
+                let exactLineup = wantList.count == gotList.count
+                    && gotList.allSatisfy { gotArtist in wantList.contains { exactArtistTokensMatch(gotArtist, $0) } }
+                let primaryExact = exactArtistTokensMatch(wantList[0], gotList[0])
+                let points = exactLineup ? artistExact : (primaryExact ? 18 : artistShared)
+                bestScore = max(bestScore ?? 0, points)
+            }
         }
         return bestScore
+    }
+
+    private static func normalizedArtistBrowseIds(primary: String?, all: [String]) -> Set<String> {
+        var ids = Set<String>()
+        if let primary {
+            let trimmed = primary.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { ids.insert(trimmed) }
+        }
+        for id in all {
+            let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { ids.insert(trimmed) }
+        }
+        return ids
     }
 
     /// Extracts featured artists credited inside parentheses or after `feat.`/`ft.`/`合作演出` in a

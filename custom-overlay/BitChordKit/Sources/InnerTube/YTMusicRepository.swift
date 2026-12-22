@@ -16,11 +16,29 @@ public protocol SongVersionMatching: Sendable {
     /// The official catalogue audio for a music video when only runtime disagrees (videos carry
     /// visual intros and outros), or nil.
     func bestOfficialAudio(forVideo song: Song, among candidates: [Song]) -> Song?
+    /// Cross-language aware overload accepting optional `hl=en`/`gl=US` canonical metadata for
+    /// both the target MV and candidate album tracks so localized names (`Mariah Carey` <->
+    /// `瑪麗亞凱莉`) verify accurately even when a playlist row omitted `artistId`.
+    func bestOfficialAudio(
+        forVideo song: Song,
+        among candidates: [Song],
+        targetCanonical: CanonicalTrackInfo?,
+        candidateCanonicals: [String: CanonicalTrackInfo]
+    ) -> Song?
 }
 
 extension SongVersionMatching {
     public func bestOfficialAudio(forVideo song: Song, among candidates: [Song]) -> Song? {
         bestMatch(among: candidates, for: song)
+    }
+
+    public func bestOfficialAudio(
+        forVideo song: Song,
+        among candidates: [Song],
+        targetCanonical: CanonicalTrackInfo?,
+        candidateCanonicals: [String: CanonicalTrackInfo]
+    ) -> Song? {
+        bestOfficialAudio(forVideo: song, among: candidates)
     }
 }
 
@@ -310,16 +328,17 @@ public final class YTMusicRepository: Sendable {
             await caches.storeAudioVersion(song, for: song.videoId)
             return song
         }
-        for query in matcher.searchQueries(for: song) {
-            let rawCandidates = ((try? await search(query: query, filter: .songs)) ?? []).compactMap { result -> Song? in
+        var collectedCandidates: [Song] = []
+        var seenCandidateIds = Set<String>()
+        var searchedQueries = Set<String>()
+
+        func filterOfficialAudio(_ rows: [SearchResult]) -> [Song] {
+            let rawCandidates = rows.compactMap { result -> Song? in
                 switch result {
                 case .topTrack(let found), .track(let found): return found
                 case .browse: return nil
                 }
             }
-            // Gate 2 pre-filter: strictly official audio tracks (`!isVideo`, distinct videoId,
-            // hard non-studio excluded, and linked to an album or Google Music album cover — never
-            // disguised `i.ytimg.com` video uploads).
             let officialAudio = rawCandidates.filter { candidate in
                 guard !candidate.isVideo,
                       candidate.videoId != song.videoId,
@@ -333,19 +352,85 @@ public final class YTMusicRepository: Sendable {
                 }
                 return false
             }
-            let candidates = officialAudio.filter { $0.albumId != nil } + officialAudio.filter { $0.albumId == nil }
-            // Strictly use `bestOfficialAudio` (enforces exact primary artist, exact title, zero
-            // version mismatch, >= 45s & >= 65% runtime floor) — never bypass through loose matching.
+            return officialAudio.filter { $0.albumId != nil } + officialAudio.filter { $0.albumId == nil }
+        }
+
+        // Pass 1: Search in current locale (matches immediately via shared `artistId` browseId or
+        // exact artist/title text, including Mariah Carey <-> 瑪麗亞凱莉 when `artistId` is present).
+        for query in matcher.searchQueries(for: song) {
+            let normQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !normQuery.isEmpty, searchedQueries.insert(normQuery).inserted else { continue }
+            let rows = (try? await search(query: query, filter: .songs)) ?? []
+            let candidates = filterOfficialAudio(rows)
+            for c in candidates where seenCandidateIds.insert(c.videoId).inserted {
+                collectedCandidates.append(c)
+            }
             if let match = matcher.bestOfficialAudio(forVideo: song, among: candidates) {
                 DebugLog.d(Self.log, "audio switch: verified official audio '\(song.title)' -> '\(match.title)' by '\(match.artist)' (\(query))")
                 await caches.storeAudioVersion(match, for: song.videoId)
                 return match
             }
         }
+
+        // Pass 2 (Cross-language `en`/`US` fallback): handles localized artist names (e.g.
+        // `Mariah Carey` <-> `瑪麗亞凱莉`) when one side omitted `artistId` or the local search
+        // returned translated artist names.
+        let targetCanonical = await client.canonicalMetadata(for: song.videoId)
+        if let targetCanonical {
+            let enQuery = "\(targetCanonical.title) \(targetCanonical.artist)".trimmingCharacters(in: .whitespacesAndNewlines)
+            if !enQuery.isEmpty, searchedQueries.insert(enQuery.lowercased()).inserted {
+                let rows = (try? await search(query: enQuery, filter: .songs)) ?? []
+                let enCandidates = filterOfficialAudio(rows)
+                for c in enCandidates where seenCandidateIds.insert(c.videoId).inserted {
+                    collectedCandidates.append(c)
+                }
+            }
+            if let match = matcher.bestOfficialAudio(
+                forVideo: song,
+                among: collectedCandidates,
+                targetCanonical: targetCanonical,
+                candidateCanonicals: [:]
+            ) {
+                DebugLog.d(Self.log, "audio switch: verified via en/US target canonical '\(song.title)' -> '\(match.title)' by '\(match.artist)'")
+                await caches.storeAudioVersion(match, for: song.videoId)
+                return match
+            }
+        }
+
+        // If any collected official-album candidate carries non-ASCII (e.g. localized CJK artist
+        // like "瑪麗亞凱莉") while the MV is ASCII (or vice versa), resolve `hl=en` canonical metadata
+        // for up to the top 3 candidates and re-run strict artist + duration verification.
+        let crossScriptCandidates = collectedCandidates
+            .filter { $0.albumId != nil && (hasNonASCII($0.artist) != hasNonASCII(song.artist) || hasNonASCII($0.artist)) }
+            .prefix(3)
+        if !crossScriptCandidates.isEmpty {
+            var candidateCanonicals: [String: CanonicalTrackInfo] = [:]
+            for candidate in crossScriptCandidates {
+                if let info = await client.canonicalMetadata(for: candidate.videoId) {
+                    candidateCanonicals[candidate.videoId] = info
+                }
+            }
+            if !candidateCanonicals.isEmpty,
+               let match = matcher.bestOfficialAudio(
+                forVideo: song,
+                among: Array(crossScriptCandidates),
+                targetCanonical: targetCanonical,
+                candidateCanonicals: candidateCanonicals
+               ) {
+                DebugLog.d(Self.log, "audio switch: verified via en/US candidate canonical '\(song.title)' -> '\(match.title)' by '\(match.artist)'")
+                await caches.storeAudioVersion(match, for: song.videoId)
+                return match
+            }
+        }
+
         // Gate 3: No high-confidence official studio match -> keep original track & MV cover safely.
         DebugLog.w(Self.log, "audio switch: gate-3 kept original '\(song.title)' by '\(song.artist)'")
         await caches.storeAudioVersion(song, for: song.videoId)
         return song
+    }
+
+    private func hasNonASCII(_ text: String) -> Bool {
+        text.unicodeScalars.contains { !$0.isASCII }
     }
 
     /// The inverse of ``resolveAudio(for:using:)``: the music video of a catalogue track, or nil when

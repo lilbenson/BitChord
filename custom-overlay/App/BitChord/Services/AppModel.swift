@@ -818,6 +818,19 @@ struct TrackMatcherVersions: SongVersionMatching {
     func bestOfficialAudio(forVideo song: Song, among candidates: [Song]) -> Song? {
         TrackMatcher.bestOfficialAudioForVideo(candidates, TrackMatcher.targetOf(song))
     }
+
+    func bestOfficialAudio(
+        forVideo song: Song,
+        among candidates: [Song],
+        targetCanonical: CanonicalTrackInfo?,
+        candidateCanonicals: [String: CanonicalTrackInfo]
+    ) -> Song? {
+        var target = TrackMatcher.targetOf(song)
+        if let targetCanonical {
+            target = target.withCanonical(targetCanonical)
+        }
+        return TrackMatcher.bestOfficialAudioForVideo(candidates, target, candidateCanonicals: candidateCanonicals)
+    }
 }
 
 extension LyricsPreferences {

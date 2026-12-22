@@ -45,7 +45,10 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.61+ (即將打包)**
+- **v1.3.62+ (即將打包)**
+  - **首頁「立即收聽 → 最近播放」Cover Flow 真實比例自適應＋純音樂一致規則**：於 `HomeShelves.swift` 新增 `RecentCoverFlowCard`／`AdaptiveCoverFlowArtworkCard`，固定輪播區間高度並依圖片真實比例動態計算 1:1 專輯、16:9 MV 與直式（9:16／3:4）卡片寬度（含寬高保護與自適應底部漸層白字資訊層），完整保留 3D 滑動與置中吸附手感並與 `AudioVersionMatchCache` 同步就地翻牌。
+  - **跨語系歌手 `browseId` 優先比對＋`en`/`US` 備援檢索**：`Song`／`InnerTubeParser` 收集全部歌手 `artistIds`，`TrackMatcher.strictOfficialArtistScore` 優先比對 `browseId`（解決 `Mariah Carey` ↔ `瑪麗亞凱莉` 等跨語系匹配，同時保留合唱全員與 `DJ`/`Cover` 攔截），`YTMusicRepository.resolveAudio` 補上 `hl=en`/`gl=US` `canonicalMetadata` 二次查詢與候選正規化校驗，並升版 `AudioVersionMatchCache.schemaVersion = 2` 自動失效重驗。
+- **v1.3.61 (Build 81, `1c468be` → `d61e8ed`)**
   - **全介面封面比例一致化與高畫質單一來源**：以 `Song.isWidescreenMVCover`＋`SongRowArtwork` 統一歌單、排行榜、佇列、`MiniPlayer`（自適應 1:1／圓角 16:9 且固定高度不擠壓歌名）、歌詞頂部縮圖與主播放頁（保留 1:1 滿版大封面不動、MV 鎖定 16:9）的封面形狀；開關關閉時零轉換、完整還原原比例。
   - **嚴謹純音樂配對守門員（含合唱全員與 LIVE／伴奏版本鎖定）**：`TrackMatcher.bestOfficialAudioForVideo`＋`Song.recordingVersionTags` 剝離影劇宣傳後綴（如 `Netflix影集《影后》片尾曲`）、保留版本詞並要求 `LIVE`／伴奏僅配官方同版本專輯、全員歌手精準驗證（如 `蔡依林 X 韋禮安` 不得配單人版、`Wham!` 不得配 `DJ Wham Bam`）與片長雙向防呆（`< 45s`、`< 65%`、`> 125%` 且 `> +30s`）。
   - **清單可見優先漸進翻牌＋播放中不斷音熱切與 16:9→1:1 美感變形＋自動清理快取 `AudioVersionMatchCache`**：`AudioVersionMatchCache`（`Library/Caches/BitChord/AudioVersionMatchCache/matches.json`）採獨立每列觀測槽（零整頁重繪）、可見優先最多 3 併發、App 版本＋schema 連動失效、成功 14 天／查無 3 天 TTL、1,500 筆 LRU 並串接設定頁清除；播放中不暫停即播，背景驗證＋預熱 1:1 封面後於當下秒數熱切並以 `.spring(response: 0.42, dampingFraction: 0.86)` 平滑變形交叉淡入淡出。

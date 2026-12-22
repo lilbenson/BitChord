@@ -857,6 +857,7 @@ public enum InnerTubeParser {
             thumbnailUrl: officialThumbnail(from: thumbnails, fallbackVideoId: videoId),
             durationText: duration,
             artistId: credits.artistId ?? fallback.artistId,
+            artistIds: credits.artistIds.isEmpty ? (fallback.artistIds.isEmpty ? nil : fallback.artistIds) : credits.artistIds,
             albumId: credits.albumId ?? fallback.albumId,
             albumName: credits.albumName ?? fallback.albumName,
             // Authoritative `musicVideoType` first (ATV = 1:1 album audio track; OMV/UGC = video),
@@ -899,6 +900,7 @@ public enum InnerTubeParser {
             thumbnailUrl: officialThumbnail(from: thumbnails, fallbackVideoId: videoId),
             durationText: duration,
             artistId: credits.artistId,
+            artistIds: credits.artistIds.isEmpty ? nil : credits.artistIds,
             albumId: credits.albumId,
             albumName: credits.albumName,
             isVideo: isVideoRow(renderer: renderer, rowType: rowType, thumbnails: thumbnails),
@@ -924,7 +926,7 @@ public enum InnerTubeParser {
         if name.isBlankText { return nil }
         // Deliberately no album: the card says who the song is by and nothing about which release
         // it came off, and a guess there would show up as a wrong "go to album".
-        return Credits(artistId: endpoint.s("browseId"), artistName: name)
+        return Credits(artistId: endpoint.s("browseId"), artistIds: endpoint.s("browseId").map { [$0] } ?? [], artistName: name)
     }
 
     /// Artist, album and playlist cards use the same promoted-search container as a song.
@@ -969,6 +971,7 @@ public enum InnerTubeParser {
     /// The artist / album pages a run list links out to, and their names.
     struct Credits: Hashable, Sendable {
         var artistId: String?
+        var artistIds: [String] = []
         var artistName: String?
         var albumId: String?
         var albumName: String?
@@ -980,9 +983,14 @@ public enum InnerTubeParser {
             let browse = run.o("navigationEndpoint").o("browseEndpoint")
             guard let id = browse.s("browseId") else { continue }
             let pageType = pageTypeOf(browse)
-            if pageType.contains("ARTIST"), credits.artistId == nil {
-                credits.artistId = id
-                credits.artistName = run.s("text")
+            if pageType.contains("ARTIST") {
+                if !credits.artistIds.contains(id) {
+                    credits.artistIds.append(id)
+                }
+                if credits.artistId == nil {
+                    credits.artistId = id
+                    credits.artistName = run.s("text")
+                }
             } else if pageType.contains("ALBUM"), credits.albumId == nil {
                 credits.albumId = id
                 credits.albumName = run.s("text")
