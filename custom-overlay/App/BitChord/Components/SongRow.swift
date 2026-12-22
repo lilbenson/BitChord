@@ -124,8 +124,11 @@ private struct SongRowBody: View, Equatable {
             SongRowArtwork(song: song, side: 48, cornerRadius: AppTheme.artCorner)
                 .overlay {
                     if isCurrent {
-                        RoundedRectangle(cornerRadius: AppTheme.artCorner, style: .continuous).fill(.black.opacity(0.35))
+                        Circle()
+                            .fill(.black.opacity(0.52))
+                            .frame(width: 28, height: 28)
                         Image(systemName: "waveform")
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white)
                             .symbolEffect(.variableColor.iterative, isActive: isPlaying)
                     }

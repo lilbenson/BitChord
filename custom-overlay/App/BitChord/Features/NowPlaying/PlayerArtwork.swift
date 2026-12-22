@@ -60,8 +60,8 @@ final class PlayerArtworkLoader {
         // 2. Memory-only lookup of the list/MiniPlayer row thumbnail (plus same-videoId fallbacks)
         //    so frame 0 ALWAYS displays the exact same cover tapped in the list with zero disk I/O.
         let rowURLs: [URL] = [
-            Artwork.resized(song.thumbnailUrl, to: ArtworkSize.row, fallbackVideoId: fallbackId).flatMap(URL.init(string:)),
             Artwork.uncropped(song.thumbnailUrl, maxPixels: ArtworkSize.row, fallbackVideoId: fallbackId).flatMap(URL.init(string:)),
+            Artwork.resized(song.thumbnailUrl, to: ArtworkSize.row, fallbackVideoId: fallbackId).flatMap(URL.init(string:)),
         ].compactMap { $0 }
         for baseURL in rowURLs {
             for candidate in [baseURL] + Artwork.youtubeFallbackURLs(for: baseURL) {
@@ -125,13 +125,15 @@ final class PlayerArtworkLoader {
         return false
     }
 
-    /// Sizes the main Now Playing artwork container:
-    /// - **Official 1:1 album cover** (`!isWidescreenMVCover`): preserves the exact untouched full-width
-    ///   1:1 large square container (`side = min(maxWidth, maxHeight)`).
-    /// - **16:9 MV cover** (`isWidescreenMVCover`): locks immediately on frame 0 to an exact `16:9`
-    ///   container aligned with the controls width (`width = maxWidth, height = width * 9 / 16`), so
-    ///   the container never flattens into a narrow Vevo ribbon, never crops heads, and never jumps
-    ///   or morphs height when the high-res image arrives.
+    /// Sizes the main Now Playing artwork container so rounded corners and drop shadow hug the
+    /// ACTUAL rendered image bounds (eliminating any 1:1 gray ghost frame behind portrait covers):
+    /// - **16:9 MV cover** (`isWidescreenMVCover`): locks immediately on frame 0 to exact `16:9`
+    ///   aligned with the controls width (`width = maxWidth, height = width * 9 / 16`).
+    /// - **Standard 1:1 album cover** (`image == nil` or natural ratio within `0.90...1.12`):
+    ///   preserves the exact untouched full-width 1:1 large square container (`side = min(w, h)`).
+    /// - **Portrait / non-square official album cover** (e.g. Jay Chou vertical albums): fits the
+    ///   exact natural aspect ratio inside `(w, h)` so `.docked` clips and shadows tightly around
+    ///   the portrait edges with zero 1:1 side ghosting.
     static func fittedSize(
         for image: UIImage?,
         maxWidth: CGFloat,
@@ -150,7 +152,18 @@ final class PlayerArtworkLoader {
                 return CGSize(width: max(h * ratio, minSide), height: h)
             }
         }
-        // Official 1:1 album artwork: exact untouched full-width square.
+        if let image, image.size.width > 0, image.size.height > 0 {
+            let natural = image.size.width / image.size.height
+            if natural < 0.90 || natural > 1.12 {
+                let clamped = min(max(natural, 0.56), 1.80)
+                if clamped >= w / h {
+                    return CGSize(width: w, height: max(w / clamped, minSide))
+                } else {
+                    return CGSize(width: max(h * clamped, minSide), height: h)
+                }
+            }
+        }
+        // Standard 1:1 official album artwork: exact untouched full-width square.
         let side = min(w, h)
         return CGSize(width: side, height: side)
     }
@@ -286,25 +299,19 @@ struct PlayerSleeve: View {
     var onCanvasFrame: ((ArtworkPixels) -> Void)?
 
     var body: some View {
-        // Overlays of a flexible base, so a filled picture can't size the sleeve.
-        Color.black.opacity(0.18)
+        // Only show the dark placeholder backing while `image == nil`: once the cover is loaded,
+        // use `Color.clear` so no 1:1 gray ghost rectangle can ever peek out behind portrait or
+        // non-square covers during layout or transitions.
+        (image == nil ? Color.black.opacity(0.18) : Color.clear)
             .overlay {
                 if let image {
-                    // For locked 16:9 MV containers (both 16:9 `maxresdefault` and 4:3 letterboxed
-                    // `sddefault`/`hqdefault`), `.fill` fills the exact 16:9 card edge-to-edge and
-                    // slices off ONLY the baked-in top/bottom black bars. Official 1:1 album covers
-                    // fill their 1:1 container edge-to-edge without distortion.
-                    let isBarred4x3 = Artwork.isLetterboxedYouTube4x3(
-                        width: Double(image.size.width),
-                        height: Double(image.size.height),
-                        urlString: imageURL?.absoluteString
-                    )
-                    let useFit = preserveAspectRatio && canvas == nil && !isBarred4x3 && !isWidescreenMV
-                    // Keep a single Image identity across Cover ↔ Lyrics transitions so switching
-                    // `preserveAspectRatio` never tears down and fades the cover mid-flight.
+                    // `fittedSize` matches the slot's bounds tightly to the image's real aspect
+                    // ratio (1:1 album, portrait album, or 16:9 MV), so `.fill` fills the exact
+                    // clipped rounded card edge-to-edge (and trims ONLY baked-in top/bottom black
+                    // bars on 4:3 `sddefault`/`hqdefault` YouTube fallbacks).
                     Image(uiImage: image)
                         .resizable()
-                        .aspectRatio(contentMode: useFit ? .fit : .fill)
+                        .aspectRatio(contentMode: .fill)
                         .transition(.opacity)
                 } else {
                     Image(systemName: AppSymbol.musicNote)

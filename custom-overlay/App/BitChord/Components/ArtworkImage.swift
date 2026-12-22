@@ -620,16 +620,18 @@ private struct ConsistentThumbPlate: View {
     let cornerRadius: CGFloat
 
     var body: some View {
-        let isMV = song.isWidescreenMVCover
-        let height = isMV ? (side * 9.0 / 16.0).rounded() : side
-        let radius = isMV ? min(cornerRadius, 6) : cornerRadius
+        // Use the actual image's true natural aspect ratio inside a fixed `side × side` column
+        // (`Color.clear` backing — zero gray sidebars):
+        // - 1:1 album -> exact `side × side` rounded square
+        // - Portrait album (e.g. 3:4 / 9:16) -> centered rounded portrait with zero cropping
+        // - 16:9 MV (and 4:3 letterboxed `sddefault`/`hqdefault`) -> centered rounded 16:9
+        let radius = song.isWidescreenMVCover ? min(cornerRadius, 6) : cornerRadius
         ArtworkImage(
             song: song,
             pixels: ArtworkSize.row,
             cornerRadius: radius,
-            widescreen16x9: isMV
+            preserveAspectRatio: true
         )
-        .frame(width: side, height: height)
         .frame(width: side, height: side, alignment: .center)
     }
 }

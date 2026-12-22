@@ -45,7 +45,9 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.62+ (即將打包)**
+- **v1.3.63+ (即將打包)**
+  - **純 UI 修復 3 項封面真實比例與 Cover Flow 滑動 Bug**：`HomeShelves.swift` Cover Flow 統一水平吸附槽位寬度（上限 `268pt`）＋`.viewAligned(limitBehavior: .never)` 徹底解決 16:9 MV 卡片吸附卡住；`PlayerArtwork.swift`／`NowPlayingScreen.swift` 讓 `fittedSize` 貼合直式專輯真實比例並於載圖後移除 `PlayerSleeve` 底層 `Color.black.opacity(0.18)` 消除 1:1 灰框鬼影（標準 1:1 專輯滿版尺寸與轉場動畫不變）；`ArtworkImage.swift`／`MiniPlayer.swift`／`SongRow.swift` 依真實圖片比例呈現直式專輯、1:1 與 16:9（外框槽位對齊且零灰邊）。
+- **v1.3.62 (Build 82, `b50ef2a` → `eb2beb2`)**
   - **首頁「立即收聽 → 最近播放」Cover Flow 真實比例自適應＋純音樂一致規則**：於 `HomeShelves.swift` 新增 `RecentCoverFlowCard`／`AdaptiveCoverFlowArtworkCard`，固定輪播區間高度並依圖片真實比例動態計算 1:1 專輯、16:9 MV 與直式（9:16／3:4）卡片寬度（含寬高保護與自適應底部漸層白字資訊層），完整保留 3D 滑動與置中吸附手感並與 `AudioVersionMatchCache` 同步就地翻牌。
   - **跨語系歌手 `browseId` 優先比對＋`en`/`US` 備援檢索**：`Song`／`InnerTubeParser` 收集全部歌手 `artistIds`，`TrackMatcher.strictOfficialArtistScore` 優先比對 `browseId`（解決 `Mariah Carey` ↔ `瑪麗亞凱莉` 等跨語系匹配，同時保留合唱全員與 `DJ`/`Cover` 攔截），`YTMusicRepository.resolveAudio` 補上 `hl=en`/`gl=US` `canonicalMetadata` 二次查詢與候選正規化校驗，並升版 `AudioVersionMatchCache.schemaVersion = 2` 自動失效重驗。
 - **v1.3.61 (Build 81, `1c468be` → `d61e8ed`)**

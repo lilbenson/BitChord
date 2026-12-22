@@ -251,10 +251,12 @@ private struct RecentCoverFlowRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let carouselHeight = min(max(width * 0.64, 210), 268)
-        let maxLandscapeWidth = min(width * 0.84, 336)
-        let minPortraitWidth = max(carouselHeight * 0.56, 136)
-        let sideInset = max((width - carouselHeight) / 2, BrowseMetrics.gutter)
+        // Uniform horizontal snap-slot width across ALL cards (1:1, 16:9 MV, portrait) capped
+        // around 264 pt so `.viewAligned` calculates identical swipe thresholds on every item
+        // and never stalls/locks on a wide 16:9 card.
+        let slotWidth = min(max(width * 0.66, 210), 268)
+        let carouselHeight = slotWidth
+        let sideInset = max((width - slotWidth) / 2, BrowseMetrics.gutter)
         let disable3D = reduceMotion
 
         ScrollView(.horizontal, showsIndicators: false) {
@@ -262,17 +264,9 @@ private struct RecentCoverFlowRow: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     RecentCoverFlowCard(
                         item: item,
-                        carouselHeight: carouselHeight,
-                        maxCardWidth: maxLandscapeWidth,
-                        minCardWidth: minPortraitWidth
+                        slotWidth: slotWidth,
+                        carouselHeight: carouselHeight
                     )
-                    .shadow(
-                        color: .black.opacity(CoverFlowStyle.shadowOpacity),
-                        radius: CoverFlowStyle.shadowRadius,
-                        x: 0,
-                        y: CoverFlowStyle.shadowY
-                    )
-                    .shadow(color: .black.opacity(0.16), radius: 4, x: 0, y: 2)
                     .cardGestures(item: item, onOpen: onOpen, onMenu: onMenu)
                     .prefetchingCovers(after: index, in: items, ahead: 3, pixels: ArtworkSize.header) {
                         [Artwork.uncropped($0.thumbnailUrl, maxPixels: ArtworkSize.header, fallbackVideoId: $0.videoId)]
@@ -305,7 +299,7 @@ private struct RecentCoverFlowRow: View {
             .padding(.bottom, 22)
         }
         .contentMargins(.horizontal, sideInset, for: .scrollContent)
-        .scrollTargetBehavior(.viewAligned)
+        .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
         .scrollClipDisabled()
     }
 }
@@ -318,9 +312,8 @@ private struct RecentCoverFlowRow: View {
 ///   original artwork & true aspect ratio (16:9 MV, 1:1 album, or vertical portrait cover) otherwise.
 private struct RecentCoverFlowCard: View {
     let item: ShelfItem
+    let slotWidth: CGFloat
     let carouselHeight: CGFloat
-    let maxCardWidth: CGFloat
-    let minCardWidth: CGFloat
 
     @Environment(AppSettings.self) private var settings: AppSettings?
     @Environment(AppModel.self) private var app: AppModel?
@@ -333,9 +326,8 @@ private struct RecentCoverFlowCard: View {
                 song: song,
                 slot: AudioVersionMatchCache.shared.slot(for: song.videoId),
                 repository: app?.repository,
-                carouselHeight: carouselHeight,
-                maxCardWidth: maxCardWidth,
-                minCardWidth: minCardWidth
+                slotWidth: slotWidth,
+                carouselHeight: carouselHeight
             )
         } else {
             AdaptiveCoverFlowArtworkCard(
@@ -344,9 +336,8 @@ private struct RecentCoverFlowCard: View {
                 rawThumbnailURL: item.thumbnailUrl,
                 fallbackVideoId: item.shelfSong?.officialYouTubeFallbackVideoId,
                 estimatedWidescreenMV: item.shelfSong?.isWidescreenMVCover ?? Artwork.isYouTubeVideoThumbnail(item.thumbnailUrl),
-                carouselHeight: carouselHeight,
-                maxCardWidth: maxCardWidth,
-                minCardWidth: minCardWidth
+                slotWidth: slotWidth,
+                carouselHeight: carouselHeight
             )
         }
     }
@@ -357,9 +348,8 @@ private struct ProgressiveCoverFlowCard: View {
     let song: Song
     let slot: TrackAudioMatchSlot
     let repository: YTMusicRepository?
+    let slotWidth: CGFloat
     let carouselHeight: CGFloat
-    let maxCardWidth: CGFloat
-    let minCardWidth: CGFloat
 
     var body: some View {
         let matched = slot.resolvedSong
@@ -369,9 +359,8 @@ private struct ProgressiveCoverFlowCard: View {
             rawThumbnailURL: matched?.thumbnailUrl ?? item.thumbnailUrl,
             fallbackVideoId: (matched ?? song).officialYouTubeFallbackVideoId,
             estimatedWidescreenMV: (matched ?? song).isWidescreenMVCover,
-            carouselHeight: carouselHeight,
-            maxCardWidth: maxCardWidth,
-            minCardWidth: minCardWidth
+            slotWidth: slotWidth,
+            carouselHeight: carouselHeight
         )
         .animation(.spring(response: 0.42, dampingFraction: 0.86), value: matched?.videoId ?? song.videoId)
         .onAppear {
@@ -385,18 +374,18 @@ private struct ProgressiveCoverFlowCard: View {
     }
 }
 
-/// Renders one Cover Flow card preserving the image's genuine natural aspect ratio (1:1 square
-/// album, 16:9 widescreen MV, or vertical portrait covers like 9:16 / 3:4) inside a fixed carousel
-/// height band with sensible min/max width clamps and a width-adaptive bottom caption scrim.
+/// Renders one Cover Flow card centered inside a uniform `slotWidth × carouselHeight` scroll-snap
+/// cell, preserving the image's genuine natural aspect ratio (1:1 square album, 16:9 widescreen MV,
+/// or vertical portrait covers like 9:16 / 3:4) with shadow and rounded clip hugging ONLY the
+/// rendered artwork bounds.
 private struct AdaptiveCoverFlowArtworkCard: View {
     let title: String
     let subtitle: String
     let rawThumbnailURL: String?
     let fallbackVideoId: String?
     let estimatedWidescreenMV: Bool
+    let slotWidth: CGFloat
     let carouselHeight: CGFloat
-    let maxCardWidth: CGFloat
-    let minCardWidth: CGFloat
 
     @State private var image: UIImage?
     @State private var loadedURL: URL?
@@ -439,15 +428,20 @@ private struct AdaptiveCoverFlowArtworkCard: View {
             ratio = estimatedWidescreenMV ? (16.0 / 9.0) : 1.0
         }
 
+        let minPortraitWidth = max(carouselHeight * 0.56, 136)
         if ratio >= 0.92 && ratio <= 1.08 {
-            return CGSize(width: carouselHeight, height: carouselHeight)
+            return CGSize(width: slotWidth, height: carouselHeight)
         } else if ratio > 1.08 {
-            let w = min(max(carouselHeight * ratio, minCardWidth), maxCardWidth)
-            let h = min(max(w / ratio, carouselHeight * 0.58), carouselHeight)
+            // Landscape / 16:9 MV: fit within uniform `slotWidth`, scale height proportionally,
+            // and center vertically inside the carousel band (zero horizontal snap bloat).
+            let w = slotWidth
+            let h = min(max(w / ratio, carouselHeight * 0.54), carouselHeight)
             return CGSize(width: w.rounded(), height: h.rounded())
         } else {
+            // Portrait album (9:16 / 3:4): keep full `carouselHeight`, scale width proportionally,
+            // and center horizontally inside the uniform snap slot.
             let h = carouselHeight
-            let w = min(max(h * ratio, minCardWidth), maxCardWidth)
+            let w = min(max(h * ratio, minPortraitWidth), slotWidth)
             return CGSize(width: w.rounded(), height: h.rounded())
         }
     }
@@ -459,51 +453,64 @@ private struct AdaptiveCoverFlowArtworkCard: View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         let compactCaption = cardSize.width < 175
 
-        Color(.secondarySystemFill)
-            .frame(width: cardSize.width, height: cardSize.height)
-            .overlay {
-                if let shown {
-                    Image(uiImage: shown)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .transition(.opacity)
-                } else {
-                    Image(systemName: AppSymbol.musicNote)
-                        .font(.system(size: 32, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            .clipped()
-            .overlay(alignment: .bottomLeading) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(compactCaption ? BrowseFont.title : BrowseFont.titleLarge)
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.86)
-                    if !subtitle.trimmingCharacters(in: .whitespaces).isEmpty {
-                        Text(ShelfLocalization.cardSubtitle(subtitle))
-                            .font(BrowseFont.body)
-                            .foregroundStyle(.white.opacity(0.78))
-                            .lineLimit(1)
+        Color.clear
+            .frame(width: slotWidth, height: carouselHeight)
+            .overlay(alignment: .center) {
+                Group {
+                    if let shown {
+                        Image(uiImage: shown)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .transition(.opacity)
+                    } else {
+                        Color(.secondarySystemFill)
+                            .overlay {
+                                Image(systemName: AppSymbol.musicNote)
+                                    .font(.system(size: 32, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, compactCaption ? 12 : 16)
-                .padding(.top, compactCaption ? 26 : 34)
-                .padding(.bottom, compactCaption ? 11 : 14)
-                .background(
-                    LinearGradient(
-                        colors: [.clear, .black.opacity(0.42), .black.opacity(0.82)],
-                        startPoint: .top,
-                        endPoint: .bottom
+                .frame(width: cardSize.width, height: cardSize.height)
+                .clipped()
+                .overlay(alignment: .bottomLeading) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(compactCaption ? BrowseFont.title : BrowseFont.titleLarge)
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.86)
+                        if !subtitle.trimmingCharacters(in: .whitespaces).isEmpty {
+                            Text(ShelfLocalization.cardSubtitle(subtitle))
+                                .font(BrowseFont.body)
+                                .foregroundStyle(.white.opacity(0.78))
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, compactCaption ? 12 : 16)
+                    .padding(.top, compactCaption ? 24 : 32)
+                    .padding(.bottom, compactCaption ? 10 : 14)
+                    .background(
+                        LinearGradient(
+                            colors: [.clear, .black.opacity(0.42), .black.opacity(0.82)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
+                }
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
+                .shadow(
+                    color: .black.opacity(CoverFlowStyle.shadowOpacity),
+                    radius: CoverFlowStyle.shadowRadius,
+                    x: 0,
+                    y: CoverFlowStyle.shadowY
                 )
+                .shadow(color: .black.opacity(0.16), radius: 4, x: 0, y: 2)
+                .contentShape(shape)
             }
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
-            .contentShape(shape)
-            .frame(height: carouselHeight, alignment: .center)
+            .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("heroCard")

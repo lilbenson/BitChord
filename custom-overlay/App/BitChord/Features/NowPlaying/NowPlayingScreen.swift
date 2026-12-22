@@ -528,7 +528,7 @@ private struct PortraitPlayer: View {
                     ))
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
-            .animation(reduceAnimation || router.nowPlaying.isMoving ? nil : NowPlayingMotion.aspectMorph, value: isMV)
+            .animation(reduceAnimation || router.nowPlaying.isMoving ? nil : NowPlayingMotion.aspectMorph, value: artSize)
         }
         .contentShape(Rectangle())
         .gesture(artworkDrag)
@@ -574,12 +574,25 @@ private struct PortraitPlayer: View {
 
     private var panelBlock: some View {
         let thumbIsMV = song.isWidescreenMVCover
-        let thumbWidth = thumbIsMV ? (NowPlayingLayout.thumbSize * 1.38).rounded() : NowPlayingLayout.thumbSize
-        let thumbHeight = thumbIsMV ? (thumbWidth * 9.0 / 16.0).rounded() : NowPlayingLayout.thumbSize
+        let thumbSize: CGSize = {
+            if thumbIsMV {
+                let w = (NowPlayingLayout.thumbSize * 1.38).rounded()
+                return CGSize(width: w, height: (w * 9.0 / 16.0).rounded())
+            }
+            if let img = artworkImage, img.size.width > 0, img.size.height > 0 {
+                let natural = img.size.width / img.size.height
+                if natural < 0.90 {
+                    let h = NowPlayingLayout.thumbSize
+                    let w = max((h * min(max(natural, 0.56), 0.90)).rounded(), 28)
+                    return CGSize(width: w, height: h)
+                }
+            }
+            return CGSize(width: NowPlayingLayout.thumbSize, height: NowPlayingLayout.thumbSize)
+        }()
         return VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Color.clear
-                    .frame(width: thumbWidth, height: thumbHeight)
+                    .frame(width: thumbSize.width, height: thumbSize.height)
                     .artworkSlot(.thumb)
                     .contentShape(Rectangle())
                     .onTapGesture { model.showMain() }
@@ -588,7 +601,7 @@ private struct PortraitPlayer: View {
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { model.showMain() }
                     .accessibilityIdentifier("nowPlaying.thumbnail")
-                    .animation(reduceAnimation ? nil : NowPlayingMotion.aspectMorph, value: thumbIsMV)
+                    .animation(reduceAnimation ? nil : NowPlayingMotion.aspectMorph, value: thumbSize)
                 PlayerCredits(song: song, model: model, compact: true, pauseMarquee: model.isPaneTransitioning)
                     .compositingGroup()
                     .transition(.asymmetric(
