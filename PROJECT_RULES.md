@@ -40,7 +40,12 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.56+ (即將打包)**
+- **v1.3.57+ (即將打包)**
+  - **徹底修復自動無損升級 30 秒卡頓、靜默放棄交接與勾選狀態不同步**：
+    - `AudioPlayerEngine+Swap.swift` 調整 `swapLead = 2.5s`／`swapMinBuffer = 1.0s` 並恢復 8 秒無縫交接逾時後之 120ms 淡出＋`load(item, startingAt: position)` 可靠切軌退回機制；
+    - `QualityUpgradeController.swift` 收斂 `swapTimeout = 10s`／`watchTimeout = 6s`／`proveTimeout = 9s`／`proveStall = 6s`／`proveCeiling = 25s`，修復 `watch` 盲轉 28 秒並延後 `LosslessAudioFileCache` 至確認無損穩定播放 2.5 秒後才下載；
+    - `ManualLosslessMappingStore`＋`SourceResolver`＋`LosslessVersionPickerSheet` 拆分 `pending` 與 `active`，僅於音訊管線實際切為無損後才打勾，失敗立即清除且允許手動重套同版本。
+- **v1.3.56 (Build 76, `ceafed4` → `a1231d1`)**
   - **雙層持久化無損快取（配對表＋本機音檔 2 GB LRU）**：新增 `PersistentLosslessMatchStore`（`Application Support/LosslessMatchCache/matches.json`，只存成功配對，跨重啟與 SideStore 更新，過期後一步直取 `/stream/<externalTrackID>` 跳過搜尋）與 `LosslessAudioFileCache`（`Application Support/LosslessAudioCache/`，2 GB LRU＋檔案完整性校驗，回傳本地 `file://` 0 ms 秒播無損），並一次性將預設 `audioCacheLimitBytes` 由 512 MB 放寬至 2 GB。
   - **根治新歌自動升級卡 30 秒但手動秒過瓶頸**：為無損升級建立獨立高優先級 `SourceEnvironment.losslessSession` 與封面／歌詞隔離；修復 `SharedCalls` 僵屍連線死鎖（10 秒自動淘汰＋`clearAllTrackCalls`）；將搜尋／取網址／首字節／Proof 逾時分別收斂為 5.5s／6s／5–6s／12s，遇逾時或斷線立刻中止僵屍 Socket 並以 `Connection: close` 自動重連 1 次。
   - **佇列下一首輕量背景預解析**：目前曲目穩定播放 ≥ 4 秒且無損就緒後，於 `.utility` 背景預先解析下一首寫入第一層配對與網址快取（零音訊下載、不搶頻寬）。

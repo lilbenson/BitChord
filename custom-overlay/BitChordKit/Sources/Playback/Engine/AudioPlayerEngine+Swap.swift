@@ -2,15 +2,15 @@ import AVFoundation
 import BitChordCore
 
 extension AudioPlayerEngine {
-    /// How far ahead of the playhead a copy being swapped in is cued: room to open it and buffer
-    /// there while the playing copy carries on. Doubled each time the playhead gets there first.
-    static let swapLead: TimeInterval = 2
-    /// The longest a swap holds the standby deck waiting for `.readyToPlay` before silently
-    /// abandoning the swap and keeping the original audio uninterrupted.
+    /// How far ahead of the playhead a copy being swapped in is cued: 2.5 s gives remote Hi-Res
+    /// FLAC enough runway to seek, preroll, and buffer on the first cue without thrashing seeks.
+    static let swapLead: TimeInterval = 2.5
+    /// The longest a swap holds the standby deck waiting for `.readyToPlay` before gracefully
+    /// fading down and cutting over at the preserved playhead (instead of silently abandoning).
     static let swapDeadline: Duration = .seconds(8)
     /// Minimum continuous audio (in seconds) that must be buffered past the pre-seek cue before
-    /// executing a lossless hot-swap, preventing post-swap stalls.
-    static let swapMinBuffer: TimeInterval = 1.8
+    /// executing a lossless hot-swap (paired with `isPlaybackLikelyToKeepUp` and 4 s forward buffer).
+    static let swapMinBuffer: TimeInterval = 1.0
     /// Pre-seek / switch lead time (~150 ms) compensating for start latency when aligning the
     /// incoming lossless item to the current playhead.
     static let swapPreSeekLead: TimeInterval = 0.15
@@ -77,11 +77,34 @@ extension AudioPlayerEngine {
                                  about: item.trackID)
                 return
             }
-            // Timed out (8 s) or failed to reach `.readyToPlay`: silently abandon the swap and
-            // keep the currently playing audio uninterrupted instead of stalling on a forced cut.
+            // Seamless standby crossover didn't settle within 8 s: retire the stalled standby deck,
+            // apply a brief 120 ms fade-out on the outgoing deck, and cut over via the reliable
+            // direct `load(item, startingAt: position)` path so the lossless track actually enters
+            // the audio pipeline at the preserved playhead instead of silently staying lossy.
             if deck === self.standby { deck.retire(rate: self.rate) }
-            PlaybackLog.warning("\(item.id) wasn't ready within \(Self.swapDeadline) (\(TrackLog.ms(since: started))ms); keeping current audio",
+            guard self.currentItem?.id == replacing else { return }
+            PlaybackLog.warning("\(item.id) wasn't ready for seamless crossover within \(Self.swapDeadline) (\(TrackLog.ms(since: started))ms); cutting over at \(String(format: "%.1f", self.position))s",
                                 about: item.trackID)
+            let cutSteps = 6
+            for step in 1...cutSteps {
+                guard !Task.isCancelled, self.swapGeneration == generation, self.playbackGeneration == expectedPlaybackGen,
+                      self.currentItem?.id == replacing else {
+                    self.active.volume = 1
+                    return
+                }
+                self.active.volume = Float(cutSteps - step) / Float(cutSteps)
+                try? await Task.sleep(for: .seconds(Self.swapCutFade / Double(cutSteps)))
+            }
+            guard !Task.isCancelled, self.swapGeneration == generation, self.playbackGeneration == expectedPlaybackGen,
+                  self.currentItem?.id == replacing else {
+                self.active.volume = 1
+                return
+            }
+            let resumeAt = self.position
+            self.swapTask = nil
+            self.isSwappingCurrent = false
+            self.active.volume = 1
+            self.load(item, startingAt: resumeAt, playWhenReady: nil)
         }
     }
 

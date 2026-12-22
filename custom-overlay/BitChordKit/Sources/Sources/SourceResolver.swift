@@ -1445,7 +1445,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                 if let unwrapped = fetched, var stream = unwrapped {
                     stream.sourceConfigId = configId
                     if let videoId, !videoId.isEmpty {
-                        ManualLosslessMappingStore.shared.recordActive(
+                        ManualLosslessMappingStore.shared.recordCandidate(
                             videoId: videoId,
                             sourceConfigId: configId,
                             trackId: trackId
@@ -1511,7 +1511,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
             SourcesLog.w("manual lossless mapping \(source.displayName)/\(mapping.trackId) failed reachability for '\(target.title)'; falling back")
             return nil
         }
-        ManualLosslessMappingStore.shared.recordActive(videoId: videoId, sourceConfigId: source.configId, trackId: mapping.trackId)
+        ManualLosslessMappingStore.shared.recordCandidate(videoId: videoId, sourceConfigId: source.configId, trackId: mapping.trackId)
         let spec: String = LosslessCandidate.formatSpecLabel(from: stream.format)
         if !spec.isEmpty {
             ManualLosslessMappingStore.shared.updateFormatLabel(spec, for: videoId, sourceConfigId: source.configId, trackId: mapping.trackId)
@@ -1596,7 +1596,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         )
         LosslessUpgradeDiagnostics.shared.recordSuccess(videoId: target.videoId, plugin: source.displayName)
         if let videoId = target.videoId?.nonBlank {
-            ManualLosslessMappingStore.shared.recordActive(videoId: videoId, sourceConfigId: source.configId, trackId: match.externalTrackID)
+            ManualLosslessMappingStore.shared.recordCandidate(videoId: videoId, sourceConfigId: source.configId, trackId: match.externalTrackID)
             PersistentLosslessMatchStore.shared.touch(
                 trackID: videoId,
                 qualityInfo: stream.format.summary,
@@ -2000,7 +2000,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
             if !wantsLossless || served.isLossless == true || served.isDolbyAtmos || Self.statesNothingLossy(served) {
                 SourcesLog.d("\(source.displayName) matched \(row) → \(served.summary)")
                 if let videoId = target.videoId?.nonBlank, SourceRegistry.parseTrackKey(videoId) == nil, source.kind != .youtube {
-                    ManualLosslessMappingStore.shared.recordActive(videoId: videoId, sourceConfigId: source.configId, trackId: trackId)
+                    ManualLosslessMappingStore.shared.recordCandidate(videoId: videoId, sourceConfigId: source.configId, trackId: trackId)
                     if wantsLossless && (served.isLossless == true || served.isDolbyAtmos) {
                         PersistentLosslessMatchStore.shared.save(
                             PersistentLosslessMatch(

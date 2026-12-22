@@ -1,6 +1,11 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+- 徹底修復自動無損升級「卡滿約 30 秒不升級，但『切換無損版本』已提前打勾、音訊管線仍停在有損 AAC」Bug：
+  - 修復 `AudioPlayerEngine+Swap.swift` 在 8 秒無縫預載（`crossOver`）未就緒時直接靜默放棄交接、未退回可靠切軌的致命缺陷：調整初始 cue 前導（`2.5s`）與最小緩衝門檻（`1.0s`）提升一次交接成功率，若 8 秒仍未完成無縫切換則以 120ms 淡出並自動退回與手動切換一致的 `load(item, startingAt: position)` 可靠切軌路徑，保留當前播放秒數將無損音軌確實送入音訊管線
+  - 修復 `QualityUpgradeController.watch` 未偵測交換已中止而盲轉 `swapTimeout (18s) + watchTimeout (10s) = 28s` 的 30 秒卡頓，收斂交接逾時為 `swapTimeout = 10s`／`watchTimeout = 6s`／`proveTimeout = 9s`／`proveStall = 6s`／`proveCeiling = 25s` 並加入 1.5 秒異常中止快檢，手動切換亦改為確認管線實際切換成功才標記 `.upgraded`
+  - 延後 `LosslessAudioFileCache` 第二層本機無損檔背景下載時機：新增 `scheduleDelayedLosslessFileCache`，必須等待音訊管線實際確認切為無損並穩定播放滿 `2.5 秒`（非緩衝、非交接中）後才啟動下載，杜絕與播放器搶頻寬與連線池
+  - 統一「切換無損版本」勾選狀態與音訊管線真實狀態：`SourceResolver` 查到候選改記為 `pending`（`recordCandidate`），僅在音訊管線確認成功切換無損後才升格為 `active`（`confirmCandidateAsActive`）；交接失敗或回退立即清除勾選；`LosslessVersionPickerSheet` 嚴格比對 `PlayerQuality.isCurrentlyLossless` 且允許點擊已匹配版本強制重新套用進管線
 
 ## [1.3.56] - 2026-12-22
 - 建立「雙層持久化無損快取」讓聽過的歌曲免重複搜尋比對、秒切無損且不重複消耗外掛次數：

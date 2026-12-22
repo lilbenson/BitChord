@@ -169,7 +169,11 @@ public final class ManualLosslessMappingStore: @unchecked Sendable {
     private let store: JSONFileStore
     private let lock = NSLock()
     private var mappings: [String: ManualLosslessMapping] = [:]
+    /// Confirmed tracks actually playing in the audio pipeline right now (drives picker checkmarks).
     private var activeTracks: [String: ActiveLosslessTrack] = [:]
+    /// Resolved candidates awaiting audio pipeline confirmation (promoted to `activeTracks` only
+    /// once playback actually switches to the lossless rendition).
+    private var pendingTracks: [String: ActiveLosslessTrack] = [:]
 
     public init(store: JSONFileStore = .applicationSupport("ManualLossless", excludedFromBackup: false)) {
         self.store = store
@@ -220,9 +224,38 @@ public final class ManualLosslessMappingStore: @unchecked Sendable {
         if let snapshot { persist(snapshot) }
     }
 
+    /// Records a matched candidate prior to audio pipeline handoff; call
+    /// ``confirmCandidateAsActive(videoId:)`` only after the audio pipeline actually switches.
+    public func recordCandidate(videoId: String, sourceConfigId: String, trackId: String) {
+        guard !videoId.isEmpty, !sourceConfigId.isEmpty, !trackId.isEmpty else { return }
+        lock.withLock {
+            if pendingTracks.count > 256 { pendingTracks.removeAll() }
+            pendingTracks[videoId] = ActiveLosslessTrack(sourceConfigId: sourceConfigId, trackId: trackId)
+        }
+    }
+
+    /// Promotes the most recent pending candidate for `videoId` into ``activeTracks`` once the
+    /// audio pipeline has confirmed lossless playback. Returns true if promoted.
+    @discardableResult
+    public func confirmCandidateAsActive(videoId: String) -> Bool {
+        guard !videoId.isEmpty else { return false }
+        return lock.withLock {
+            guard let pending = pendingTracks.removeValue(forKey: videoId) else { return false }
+            if activeTracks.count > 256 { activeTracks.removeAll() }
+            activeTracks[videoId] = pending
+            return true
+        }
+    }
+
+    public func clearPending(videoId: String) {
+        guard !videoId.isEmpty else { return }
+        _ = lock.withLock { pendingTracks.removeValue(forKey: videoId) }
+    }
+
     public func recordActive(videoId: String, sourceConfigId: String, trackId: String) {
         guard !videoId.isEmpty, !sourceConfigId.isEmpty, !trackId.isEmpty else { return }
         lock.withLock {
+            pendingTracks.removeValue(forKey: videoId)
             if activeTracks.count > 256 { activeTracks.removeAll() }
             activeTracks[videoId] = ActiveLosslessTrack(sourceConfigId: sourceConfigId, trackId: trackId)
         }
@@ -235,7 +268,10 @@ public final class ManualLosslessMappingStore: @unchecked Sendable {
 
     public func clearActive(videoId: String) {
         guard !videoId.isEmpty else { return }
-        _ = lock.withLock { activeTracks.removeValue(forKey: videoId) }
+        lock.withLock {
+            activeTracks.removeValue(forKey: videoId)
+            pendingTracks.removeValue(forKey: videoId)
+        }
     }
 
     private func persist(_ snapshot: [String: ManualLosslessMapping]) {

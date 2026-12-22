@@ -60,6 +60,15 @@ struct LosslessVersionPickerSheet: View {
             activeTrack = ManualLosslessMappingStore.shared.activeTrack(for: song.videoId)
             runSearch(isInitial: true)
         }
+        .onChange(of: player.qualityUpgrade) { _, _ in
+            activeTrack = ManualLosslessMappingStore.shared.activeTrack(for: song.videoId)
+        }
+        .onChange(of: player.currentStream?.sourceConfigId) { _, _ in
+            activeTrack = ManualLosslessMappingStore.shared.activeTrack(for: song.videoId)
+        }
+        .onChange(of: player.engine.isSwappingCurrent) { _, _ in
+            activeTrack = ManualLosslessMappingStore.shared.activeTrack(for: song.videoId)
+        }
         .onDisappear {
             searchTask?.cancel()
         }
@@ -296,17 +305,32 @@ struct LosslessVersionPickerSheet: View {
     }
 
     private func isCandidateActive(_ candidate: LosslessCandidate) -> Bool {
-        if let active = activeTrack,
-           active.sourceConfigId == candidate.sourceConfigId,
-           active.trackId == candidate.trackId {
-            return true
+        if isCurrentSong {
+            // For the currently playing song, ONLY show a checkmark when the audio pipeline has
+            // actually switched to a lossless/Atmos rendition and is no longer mid-swap.
+            guard !player.engine.isSwappingCurrent,
+                  player.qualityUpgrade?.isUpgrading != true,
+                  PlayerQuality.isCurrentlyLossless(player: player) else {
+                return false
+            }
+            let liveActive = ManualLosslessMappingStore.shared.activeTrack(for: song.videoId) ?? activeTrack
+            if let active = liveActive,
+               active.sourceConfigId == candidate.sourceConfigId,
+               active.trackId == candidate.trackId {
+                return true
+            }
+            if let pinned = savedMapping,
+               pinned.sourceConfigId == candidate.sourceConfigId,
+               pinned.trackId == candidate.trackId,
+               player.currentStream?.sourceConfigId == pinned.sourceConfigId {
+                return true
+            }
+            return false
         }
         if let pinned = savedMapping,
            pinned.sourceConfigId == candidate.sourceConfigId,
            pinned.trackId == candidate.trackId {
-            if !isCurrentSong { return true }
-            if player.currentStream?.sourceConfigId == pinned.sourceConfigId { return true }
-            if player.qualityUpgrade?.isUpgrading == false, case .upgraded? = player.qualityUpgrade?.phase { return true }
+            return true
         }
         return false
     }
@@ -390,7 +414,7 @@ struct LosslessVersionPickerSheet: View {
                 )
             }
             savedMapping = ManualLosslessMappingStore.shared.mapping(for: targetSong.videoId)
-            activeTrack = ActiveLosslessTrack(sourceConfigId: candidate.sourceConfigId, trackId: candidate.trackId)
+            activeTrack = ManualLosslessMappingStore.shared.activeTrack(for: targetSong.videoId)
             onChanged?()
             Haptics.shared.play(.select)
             let msg: String = isCurrentSong

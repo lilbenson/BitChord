@@ -224,22 +224,24 @@ final class QualityUpgradeController {
     @ObservationIgnored private var nextTrackPreresolveTask: Task<Void, Never>?
     /// Track `videoId` for which next-track pre-resolution has already been scheduled this play.
     @ObservationIgnored private var nextTrackPreresolvedForVideoId: String?
+    /// Delayed Layer-2 background file cache task: starts only after the audio pipeline has
+    /// confirmed lossless playback and played stably for ≥ 2.5 s so it never competes with hot-swap.
+    @ObservationIgnored private var losslessFileCacheTask: Task<Void, Never>?
 
     /// How long the current track must play stably before pre-resolving the next queued track.
     static let nextTrackPreresolveDelaySeconds: TimeInterval = 4.0
+    /// How long confirmed lossless playback must run stably before starting Layer-2 disk download.
+    static let losslessFileCacheDelaySeconds: TimeInterval = 2.5
 
-    /// How long a proof may take before the upgrade is let go (tightened from 20 s to 12 s so a
-    /// stalled server fails fast instead of hanging upgrades for half a minute).
-    static let proveTimeout: Duration = .seconds(12)
+    /// How long a proof may take before the upgrade is let go (tightened to 9 s so a stalled
+    /// server fails fast instead of hanging upgrades).
+    static let proveTimeout: Duration = .seconds(9)
     /// How often a proof past ``proveTimeout`` looks at how much of its copy has arrived.
     static let proveCheck: Duration = .seconds(1)
-    /// How long a proof past ``proveTimeout`` goes on with nothing new arriving: longer than a
-    /// segment takes at the rate it plays, so only a fetch that has stopped (a dropped connection
-    /// whose retry never lands) trips it.
-    static let proveStall: Duration = .seconds(10)
-    /// The longest any proof runs, however its copy is arriving: past it the track has mostly
-    /// played without the copy.
-    static let proveCeiling: Duration = .seconds(120)
+    /// How long a proof past ``proveTimeout`` goes on with nothing new arriving before failing fast.
+    static let proveStall: Duration = .seconds(6)
+    /// The longest any proof runs, however its copy is arriving.
+    static let proveCeiling: Duration = .seconds(25)
 
     /// The proof's clock: ``proveTimeout``, ``proveCheck``, ``proveStall`` and ``proveCeiling``. A test
     /// runs the same rules on a shorter one rather than waiting out real minutes.
@@ -262,14 +264,13 @@ final class QualityUpgradeController {
     /// The longest anything waits for the decoder's length: a cached row's adoption, and the proof.
     static let decoderWait: Duration = .seconds(10)
     /// How long the swapped-in copy has to report a length that agrees (Android `UPGRADE_PROVE_MS`).
-    static let watchTimeout: Duration = .seconds(10)
+    static let watchTimeout: Duration = .seconds(6)
     /// Minimum continuous playback duration before automatically launching lossless plugin lookups
     /// and background pre-buffering: short enough (0.8 s) to upgrade quickly while still filtering
     /// rapid track skips via `playbackGeneration`.
     static let losslessUpgradeCooldown: TimeInterval = 0.8
-    /// How long the engine's crossover may take to land: generous enough (18 s) for cold Hi-Res
-    /// FLAC pre-buffering and handoff without cutting off valid upgrades.
-    static let swapTimeout: Duration = .seconds(18)
+    /// How long the engine's crossover + fallback cut-over may take to land (8 s crossover + 2 s cut).
+    static let swapTimeout: Duration = .seconds(10)
     /// The longest a swap waits on a crossfade in flight (Android `UPGRADE_CROSSFADE_WAIT_TIMEOUT_MS`):
     /// well past any transition the engine plans, so it only ever binds on something stuck.
     static let crossfadeWait: Duration = .seconds(20)
@@ -336,10 +337,13 @@ final class QualityUpgradeController {
             // needs none.
             forget(song)
             if !song.isVideo, stream.format.isLossless == true || stream.format.isDolbyAtmos {
+                confirmPipelineLosslessActive(for: song, stream: stream)
                 if !stream.url.isFileURL {
-                    LosslessAudioFileCache.shared.cacheInBackgroundIfEligible(videoId: song.videoId, stream: stream)
+                    scheduleDelayedLosslessFileCache(for: song, stream: stream)
                 }
                 scheduleNextTrackPreresolve(for: song)
+            } else if !song.isVideo {
+                ManualLosslessMappingStore.shared.clearActive(videoId: song.videoId)
             }
             return
         }
@@ -415,7 +419,7 @@ final class QualityUpgradeController {
         }
 
         activateSingleTrackLossless(for: videoId)
-        ManualLosslessMappingStore.shared.recordActive(
+        ManualLosslessMappingStore.shared.recordCandidate(
             videoId: videoId,
             sourceConfigId: selected.sourceConfigId,
             trackId: selected.trackId
@@ -428,31 +432,45 @@ final class QualityUpgradeController {
         let newFormat: StreamFormat = stream.format
         jobVideoId = videoId
         job = Task { @MainActor [weak self] in
-            let deadline: ContinuousClock.Instant = ContinuousClock.now + .seconds(15)
+            let deadline: ContinuousClock.Instant = ContinuousClock.now + .seconds(12)
+            var landed = false
             while ContinuousClock.now < deadline, !Task.isCancelled {
                 guard let self, let currentPlayer = self.player, currentPlayer.currentSong?.videoId == videoId else { return }
-                if currentPlayer.engine.currentItem?.id == expectedItemID {
+                if currentPlayer.engine.currentItem?.id == expectedItemID && !currentPlayer.engine.isSwappingCurrent {
+                    landed = true
                     break
                 }
-                try? await Task.sleep(for: .milliseconds(120))
+                try? await Task.sleep(for: .milliseconds(100))
             }
             guard !Task.isCancelled, let self else { return }
             if self.jobVideoId == videoId {
                 self.jobVideoId = nil
                 self.job = nil
             }
-            if self.player?.currentSong?.videoId == videoId, self.status?.videoId == videoId {
-                self.status = QualityUpgradeStatus(videoId: videoId, phase: .upgraded(from: previousFormat, to: newFormat))
-            }
-            if !stream.url.isFileURL, (newFormat.isLossless == true || newFormat.isDolbyAtmos) {
-                LosslessAudioFileCache.shared.cacheInBackgroundIfEligible(
+            if landed, self.player?.currentSong?.videoId == videoId {
+                ManualLosslessMappingStore.shared.recordActive(
                     videoId: videoId,
-                    stream: stream,
-                    sourceDisplayName: selected.sourceDisplayName
+                    sourceConfigId: selected.sourceConfigId,
+                    trackId: selected.trackId
                 )
+                if self.status?.videoId == videoId {
+                    self.status = QualityUpgradeStatus(videoId: videoId, phase: .upgraded(from: previousFormat, to: newFormat))
+                }
+                if !stream.url.isFileURL, (newFormat.isLossless == true || newFormat.isDolbyAtmos) {
+                    self.scheduleDelayedLosslessFileCache(
+                        for: song,
+                        stream: stream,
+                        sourceDisplayName: selected.sourceDisplayName
+                    )
+                }
+                self.scheduleNextTrackPreresolve(for: song)
+                await sources.discardUpgradeRenditions(for: videoId, keepingTag: tag)
+            } else {
+                ManualLosslessMappingStore.shared.clearActive(videoId: videoId)
+                if self.status?.videoId == videoId {
+                    self.status = QualityUpgradeStatus(videoId: videoId, phase: .unavailable)
+                }
             }
-            self.scheduleNextTrackPreresolve(for: song)
-            await sources.discardUpgradeRenditions(for: videoId, keepingTag: tag)
         }
     }
 
@@ -501,6 +519,10 @@ final class QualityUpgradeController {
             setAside(previous)
         }
         cancelNextTrackPreresolve()
+        cancelDelayedLosslessFileCache()
+        if let player, !PlayerQuality.isCurrentlyLossless(player: player) {
+            ManualLosslessMappingStore.shared.clearActive(videoId: song.videoId)
+        }
         if singleTrackLosslessOverrideID != nil && singleTrackLosslessOverrideID != song.videoId {
             clearSingleTrackLosslessOverride()
         }
@@ -586,6 +608,7 @@ final class QualityUpgradeController {
     /// nothing, so without this the row came back on its old copy for good.
     private func setAside(_ song: Song) {
         cancelNextTrackPreresolve()
+        cancelDelayedLosslessFileCache()
         if singleTrackLosslessOverrideID == song.videoId {
             clearSingleTrackLosslessOverride()
         }
@@ -606,6 +629,7 @@ final class QualityUpgradeController {
     /// Stops anything running for `song` (it stopped playing, or the listener pinned it).
     func forget(_ song: Song) {
         cancelNextTrackPreresolve()
+        cancelDelayedLosslessFileCache()
         if singleTrackLosslessOverrideID == song.videoId {
             clearSingleTrackLosslessOverride()
         }
@@ -623,6 +647,7 @@ final class QualityUpgradeController {
     /// obsolete network/plugin queries never finish or touch player state).
     func cancelActiveUpgrade() {
         cancelNextTrackPreresolve()
+        cancelDelayedLosslessFileCache()
         if let activeJob = job {
             activeJob.cancel()
             job = nil
@@ -1307,6 +1332,7 @@ final class QualityUpgradeController {
         guard await watch(song, previousSeconds: reference) else {
             guard !Task.isCancelled else { return }
             TrackLog.w("PlaybackPolicy", "upgrade reverted: the replacement failed or disagreed on length", about: song.videoId)
+            ManualLosslessMappingStore.shared.clearActive(videoId: song.videoId)
             upgrade.forget(song.videoId)
             upgrade.refuseUpgrades(song.videoId)
             if isStillPlaying(song) { player.reopenCurrent(onRendition: previousTag, stream: previousStream) }
@@ -1315,18 +1341,94 @@ final class QualityUpgradeController {
         }
         guard !Task.isCancelled, isStillPlaying(song) else { return }
         nerdStats.onLosslessRaceEnd(song.videoId)
+        // Promote candidate to active checkmark ONLY now that the audio pipeline is confirmed on it.
+        confirmPipelineLosslessActive(for: song, stream: found)
         status = QualityUpgradeStatus(videoId: song.videoId, phase: .upgraded(from: floor, to: found.format))
         TrackLog.d("PlaybackPolicy", "upgraded '\(song.title)' to \(found.format.summary)", about: song.videoId)
-        // Layer-2 background file cache + lightweight next-track Layer-1 pre-resolve once current
-        // song's lossless upgrade has safely landed.
+        // Wait 2.5 s of stable lossless playback before launching Layer-2 background file download
+        // so it never competes with AVPlayer for per-host connections or bandwidth.
         if !found.url.isFileURL, (found.format.isLossless == true || found.format.isDolbyAtmos) {
-            LosslessAudioFileCache.shared.cacheInBackgroundIfEligible(videoId: song.videoId, stream: found)
+            scheduleDelayedLosslessFileCache(for: song, stream: found)
         }
         // A lossy win while lossless was asked for: one more look, with this stream as the floor.
         if generation < 2, upgrade.continueAfterLossySwap(song.videoId) {
             await lookForBetterCopy(song, playing: found.format, generation: generation + 1, adoptCached: false)
         } else {
             scheduleNextTrackPreresolve(for: song)
+        }
+    }
+
+    // MARK: Confirmed pipeline active-state & delayed Layer-2 file cache
+
+    private func confirmPipelineLosslessActive(for song: Song, stream: ResolvedStream) {
+        if ManualLosslessMappingStore.shared.confirmCandidateAsActive(videoId: song.videoId) {
+            return
+        }
+        if let pinned = ManualLosslessMappingStore.shared.mapping(for: song.videoId),
+           stream.sourceConfigId == nil || stream.sourceConfigId == pinned.sourceConfigId {
+            ManualLosslessMappingStore.shared.recordActive(
+                videoId: song.videoId,
+                sourceConfigId: pinned.sourceConfigId,
+                trackId: pinned.trackId
+            )
+            return
+        }
+        if let cached = PersistentLosslessMatchStore.shared.match(forVideoId: song.videoId),
+           stream.sourceConfigId == nil || stream.sourceConfigId == cached.matchedSourceID {
+            ManualLosslessMappingStore.shared.recordActive(
+                videoId: song.videoId,
+                sourceConfigId: cached.matchedSourceID,
+                trackId: cached.externalTrackID
+            )
+        }
+    }
+
+    private func cancelDelayedLosslessFileCache() {
+        losslessFileCacheTask?.cancel()
+        losslessFileCacheTask = nil
+    }
+
+    /// Delays Layer-2 background file download until the audio pipeline has confirmed lossless
+    /// playback and played stably without buffering for `losslessFileCacheDelaySeconds` (2.5 s),
+    /// preventing bandwidth or per-host connection contention during hot-swap.
+    private func scheduleDelayedLosslessFileCache(for song: Song, stream: ResolvedStream, sourceDisplayName: String? = nil) {
+        guard !stream.url.isFileURL,
+              stream.format.isLossless == true || stream.format.isDolbyAtmos else { return }
+        losslessFileCacheTask?.cancel()
+        let videoId = song.videoId
+        let expectedPlaybackGen = player?.playbackGeneration ?? 0
+        losslessFileCacheTask = Task(priority: .utility) { @MainActor [weak self] in
+            var stableSeconds: TimeInterval = 0
+            while stableSeconds < Self.losslessFileCacheDelaySeconds {
+                guard !Task.isCancelled,
+                      let self,
+                      let player = self.player,
+                      player.playbackGeneration == expectedPlaybackGen,
+                      player.currentSong?.videoId == videoId else { return }
+                if player.isPlaying,
+                   !player.engine.isSwappingCurrent,
+                   !player.engine.isBuffering,
+                   PlayerQuality.isCurrentlyLossless(player: player) {
+                    stableSeconds += 0.25
+                }
+                do {
+                    try await Task.sleep(for: .milliseconds(250))
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled,
+                  let self,
+                  let player = self.player,
+                  player.playbackGeneration == expectedPlaybackGen,
+                  player.currentSong?.videoId == videoId,
+                  !player.engine.isSwappingCurrent,
+                  PlayerQuality.isCurrentlyLossless(player: player) else { return }
+            LosslessAudioFileCache.shared.cacheInBackgroundIfEligible(
+                videoId: videoId,
+                stream: stream,
+                sourceDisplayName: sourceDisplayName
+            )
         }
     }
 
@@ -1416,6 +1518,11 @@ final class QualityUpgradeController {
 
     private func finishUnavailable(_ song: Song, restoring fallback: QualityUpgradeStatus.Phase?) {
         upgrade.unshelve(song.videoId)
+        if fallback == nil {
+            ManualLosslessMappingStore.shared.clearActive(videoId: song.videoId)
+        } else {
+            ManualLosslessMappingStore.shared.clearPending(videoId: song.videoId)
+        }
         finish(song, phase: fallback ?? .unavailable)
     }
 
@@ -1676,11 +1783,12 @@ final class QualityUpgradeController {
     /// has published decoder stats so the quality badge transitions directly from "Upgrading quality"
     /// to "Lossless" / "Hi-Res Lossless" without a blank gap. False if it disagrees, fails, or times out.
     private func watch(_ song: Song, previousSeconds: TimeInterval?) async -> Bool {
-        // The copy becomes current when the engine's crossover lands, seconds after the request
+        // The copy becomes current when the engine's crossover (or fallback cut-over) lands
         // (``AudioPlayerEngine/replaceCurrent(with:)``): its ``watchTimeout`` starts then.
         var deadline = ContinuousClock.now + Self.swapTimeout + Self.watchTimeout
         var landed = false
         var statsGraceDeadline: ContinuousClock.Instant?
+        var abandonedGraceDeadline: ContinuousClock.Instant?
         let hasReference = (previousSeconds ?? 0) > 0
         while ContinuousClock.now < deadline {
             guard let player, isStillPlaying(song) else { return true }
@@ -1691,9 +1799,22 @@ final class QualityUpgradeController {
                 return false
             }
             let current = player.engine.currentItem?.id == expectedItemID && !player.engine.isSwappingCurrent
-            if current, !landed {
-                landed = true
-                deadline = ContinuousClock.now + Self.watchTimeout
+            if current {
+                abandonedGraceDeadline = nil
+                if !landed {
+                    landed = true
+                    deadline = ContinuousClock.now + Self.watchTimeout
+                }
+            } else if !landed && !player.engine.isSwappingCurrent && !player.engine.isLoadingItem {
+                // Swap finished/aborted without loading `expectedItemID`: fail fast (1.5 s grace)
+                // instead of spinning blindly until the full swapTimeout + watchTimeout expires.
+                if abandonedGraceDeadline == nil {
+                    abandonedGraceDeadline = ContinuousClock.now + .milliseconds(1_500)
+                } else if let grace = abandonedGraceDeadline, ContinuousClock.now >= grace {
+                    return false
+                }
+            } else {
+                abandonedGraceDeadline = nil
             }
             if current, !player.engine.isBuffering, (player.engine.isPlaying || !player.engine.playWhenReady) {
                 let decoded = player.engine.decodedDuration
