@@ -395,10 +395,13 @@ final class PlayerController {
     func play(_ songs: [Song], startAt index: Int = 0, source: QueueSource? = nil) -> QueueEditResult {
         qualityUpgrades?.refreshNetworkNow(reason: "play-list")
         let effectiveSongs: [Song]
-        if settings.preferMusicOnly, !isInParty, !resolvedAudioCache.isEmpty {
+        if settings.preferMusicOnly, !isInParty {
             effectiveSongs = songs.map { song in
-                guard song.needsOfficialAudioLookup, let cached = resolvedAudioCache[song.videoId] else { return song }
-                return cached
+                guard song.needsOfficialAudioLookup else { return song }
+                if let cached = resolvedAudioCache[song.videoId] ?? AudioVersionMatchCache.shared.matchedSong(for: song.videoId) {
+                    return cached
+                }
+                return song
             }
         } else {
             effectiveSongs = songs
@@ -420,7 +423,7 @@ final class PlayerController {
         qualityUpgrades?.refreshNetworkNow(reason: "play-song")
         let effectiveSong: Song
         if settings.preferMusicOnly, !isInParty, song.needsOfficialAudioLookup,
-           let cached = resolvedAudioCache[song.videoId] {
+           let cached = resolvedAudioCache[song.videoId] ?? AudioVersionMatchCache.shared.matchedSong(for: song.videoId) {
             effectiveSong = cached
         } else {
             effectiveSong = song
@@ -754,7 +757,9 @@ final class PlayerController {
 
     private func otherVersion(of song: Song) async -> Song? {
         guard let versionFinder else { return nil }
-        if song.needsOfficialAudioLookup, let cached = resolvedAudioCache[song.videoId] {
+        if song.needsOfficialAudioLookup,
+           let cached = resolvedAudioCache[song.videoId] ?? AudioVersionMatchCache.shared.matchedSong(for: song.videoId) {
+            resolvedAudioCache[song.videoId] = cached
             return cached
         }
         if let running = versionLookups[song.videoId] { return await running.value }
@@ -843,13 +848,9 @@ final class PlayerController {
             if automatic { musicOnlyWaitingForMix = true }
             return
         }
-        // Android's pauseWhileResolving: the automatic preference holds playback through the
-        // lookup; a manual switch lets the current cut keep playing meanwhile.
-        if automatic {
-            if engine.playWhenReady { musicOnlyHold = song }
-            engine.pause()
-        }
-        let fromTheTop = automatic && engine.position < Self.musicOnlyFromTheTopSeconds
+        // Play-First: let the original MV audio & 16:9 cover continue playing uninterrupted while
+        // the official album match resolves in the background, then seamlessly hot-swap at the
+        // live playback timestamp once verified.
         isSwappingVersion = true
         defer {
             isSwappingVersion = false
@@ -867,12 +868,17 @@ final class PlayerController {
         guard let other = found, other.videoId != song.videoId else {
             if automatic {
                 DebugLog.w("Player", "music-only switch found no distinct song")
-                if musicOnlyHold != nil { play() }
             } else {
                 notice = QueueNotice(message: L10n.couldntFind(song.title), symbol: AppSymbol.error)
             }
             return
         }
+        // Pre-warm the verified 1:1 album artwork into memory while the MV plays on so the
+        // 16:9 -> 1:1 morph crossfades directly to the sharp album cover with zero placeholder blink.
+        if let highResAlbumURL = PlayerArtworkLoader.url(for: other) {
+            _ = await ArtworkImageCache.shared.image(for: highResAlbumURL)
+        }
+        let fromTheTop = automatic && engine.position < 1.5
         var offsetMs: Int64 = 0
         if !fromTheTop, settings.smartVersionAlignment, let versionAligner {
             // No transition may start while the two cuts are being measured: the swap owns the
@@ -888,18 +894,15 @@ final class PlayerController {
         let stillCurrent = currentSong?.queueEntryId == song.queueEntryId && currentSong?.videoId == song.videoId
         guard stillCurrent, !isInParty, !engine.isTransitioning else {
             if automatic, stillCurrent, engine.isTransitioning { musicOnlyWaitingForMix = true }
-            // A listener who moved on took playback with them; the same track left held resumes.
-            if stillCurrent, musicOnlyHold != nil { play() }
             return
         }
         // A manual switch back onto a video: the music-only preference leaves it alone until the
         // song changes (Android's `keepVideoId = original.videoId`).
         if !song.isVideo, other.isVideo { keepVideoId = other.videoId }
-        // The playhead as it is now, not as it was before the measurement: the track played on.
+        // Continue right at the live playhead (not rewound) once the album version takes over.
         let positionMs = fromTheTop ? 0 : Self.alignedPosition(sourceMs: Int64(engine.position * 1_000), offsetMs: offsetMs,
                                                                targetDurationMs: Int64(other.durationMillis))
         swapCurrent(to: other, atMs: positionMs)
-        if musicOnlyHold != nil { play() }
     }
 
     /// Where the other version picks up: the aligner's offset applied, never before the start

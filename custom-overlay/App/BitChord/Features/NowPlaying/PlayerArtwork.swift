@@ -109,29 +109,16 @@ final class PlayerArtworkLoader {
     }
 
     /// Deterministic frame-0 check for whether `song` uses a 16:9 widescreen MV cover versus a
-    /// standard 1:1 official album cover. Decided from `song`'s own metadata/URL before the high-res
-    /// bitmap even finishes downloading so the main Now Playing frame NEVER changes height or jumps
-    /// mid-playback.
+    /// standard 1:1 official album cover — delegates to ``Song/isWidescreenMVCover`` so SongRow,
+    /// MiniPlayer, Lyrics thumb, PortraitPlayer, and LandscapePlayer agree 100% on every frame.
     static func isWidescreenMVCover(song: Song?, urlString: String? = nil, image: UIImage? = nil) -> Bool {
-        let rawThumb = song?.thumbnailUrl
-        // If Google explicitly served a square `w == h` cover (e.g. `=w120-h120` / `=w544-h544`),
-        // `Artwork.uncropped` upgrades it to `=w1200-h1200`, keeping a crisp 1:1 square cover.
-        if Artwork.hasSquareGoogleHint(rawThumb) {
-            return false
+        if let song {
+            if song.isWidescreenMVCover { return true }
+            if Artwork.hasSquareGoogleHint(song.thumbnailUrl) { return false }
         }
-        // Any YouTube `i.ytimg.com` / `img.youtube.com` video thumbnail is a 16:9 MV cover.
-        if Artwork.isYouTubeVideoThumbnail(rawThumb) || Artwork.isYouTubeVideoThumbnail(urlString) {
+        if Artwork.isYouTubeVideoThumbnail(urlString) || Artwork.hasWidescreenGoogleHint(urlString) {
             return true
         }
-        // Explicitly widescreen Google thumbnail hint (e.g. `=w226-h127`, `=w544-h306`).
-        if Artwork.hasWidescreenGoogleHint(rawThumb) || Artwork.hasWidescreenGoogleHint(urlString) {
-            return true
-        }
-        // Video track with no thumbnail (falls back to `i.ytimg.com/vi/<id>/maxresdefault.jpg`).
-        if let song, song.isVideo {
-            return true
-        }
-        // Fallback once decoded for un-albumed widescreen images (never shrinks official 1:1 albums).
         if song?.albumId == nil, let image, image.size.width > 0, image.size.height > 0 {
             return (image.size.width / image.size.height) > 1.22
         }
@@ -338,6 +325,7 @@ struct PlayerSleeve: View {
             }
             .clipped()
             .animation(.easeOut(duration: 0.25), value: image == nil)
+            .animation(.easeInOut(duration: 0.28), value: imageURL)
     }
 }
 

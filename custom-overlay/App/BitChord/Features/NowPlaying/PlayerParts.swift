@@ -531,6 +531,8 @@ enum NowPlayingMotion {
     static let collapse = Animation.spring(response: 0.34, dampingFraction: 0.88)
     /// Coordinated spring when tapping the single-line lyric strip into full lyrics.
     static let lyricZoom = Animation.spring(response: 0.34, dampingFraction: 0.88)
+    /// Graceful spring for mid-playback 16:9 MV -> 1:1 official album artwork morphing.
+    static let aspectMorph = Animation.spring(response: 0.42, dampingFraction: 0.86)
     /// Fast exit / delayed entrance opacity transitions preventing double-title and overlay ghosting.
     static let fastOut = Animation.easeOut(duration: 0.085)
     static let stagedIn = Animation.easeOut(duration: 0.20).delay(0.11)

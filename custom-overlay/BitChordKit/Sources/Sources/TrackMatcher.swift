@@ -204,10 +204,11 @@ public enum TrackMatcher {
 
     private static let retryNoiseMarkers: [String] = [
         "合作演出", "合唱", "feat.", "feat ", "ft.", "ft ", "featuring", "with ",
-        "from ", "電影", "电影", "主題曲", "主题曲", "插曲", "片尾曲", "片頭曲",
+        "from ", "netflix", "disney+", "hbo", "影集", "劇集", "剧集", "電視劇", "电视剧",
+        "偶像劇", "偶像剧", "電影", "电影", "主題曲", "主题曲", "插曲", "片尾曲", "片頭曲", "片头曲",
         "remaster", "deluxe", "explicit", "clean", "official", "audio", "video",
-        "mv", "m/v", "音樂錄影帶", "完整版", "高音質", "動態歌詞", "純享", "官方",
-        "lyric", "visualizer", "version", "ver.", "bonus", "edition", "anniversary",
+        "mv", "m/v", "音樂錄影帶", "完整版", "高音質", "動態歌詞", "歌詞版", "歌词版", "官方",
+        "hd", "4k", "lyric", "visualizer", "version", "ver.", "bonus", "edition", "anniversary",
         "single", "album", "ost", "soundtrack", "original motion picture"
     ]
 
@@ -313,50 +314,71 @@ public enum TrackMatcher {
         ranked(candidates, target).first
     }
 
-    /// Three-gate strict matcher for MV -> Official Studio Audio conversion (`preferMusicOnly`):
+    /// Strict multi-gate matcher for MV -> Official Album Audio conversion (`preferMusicOnly`):
     ///
-    /// - **Gate 1 (Non-studio interceptor)**: Immediately returns `nil` if the source MV is a
-    ///   Live / Cover / Acoustic / Unplugged / Remix / DJ / Karaoke / TV variety recording.
-    /// - **Gate 2 (Strict Artist + Title + Duration triple verification)**:
-    ///   - Exact core title & zero studio-mismatch version markers.
-    ///   - Strict primary artist equality after punctuation/case/channel-suffix normalization
-    ///     (no loose substring containment: `"Wham!"` NEVER matches `"DJ Wham Bam"` or covers/tributes).
-    ///   - Strict duration sanity guard: rejects candidates without duration, `< 45 s`, `< 65%` of
-    ///     original MV runtime (eliminates 2:30 -> 0:16 teasers), or implausibly longer than the MV
-    ///     (`> expected + 45 s` or `> 1.30x`).
-    ///   - Rejects video rows, non-studio candidates, and un-albumed `i.ytimg.com` disguised videos.
-    /// - **Gate 3 (Safe fallback)**: Returns `nil` whenever no high-confidence studio match exists
-    ///   so the caller keeps the original audio and original MV cover.
+    /// 1. **Title normalization**: strips promo/video/drama suffixes (`Official MV`, `HD`, `4K`,
+    ///    `Lyrics`, `Netflix影集《...》片尾曲`, `電視劇《...》主題曲`) while preserving & tagging
+    ///    version markers (`LIVE` / `現場` / `純享` / `伴奏` / `Instrumental` / `Acoustic` / `Remix`).
+    /// 2. **Hard non-studio block**: immediately returns `nil` for TV/variety broadcast channels,
+    ///    amateur covers, tributes, fan edits, or DJ edits.
+    /// 3. **Full artist lineup verification (including duets/collabs)**: parses ALL credited singers
+    ///    (e.g. `蔡依林 X 韋禮安` -> both artists required) and requires the candidate album track to
+    ///    contain EVERY credited artist via normalized exact match (never solo-matching a duet, and
+    ///    never substring-matching `Wham!` -> `DJ Wham Bam` or accepting added DJ/Cover/Tribute).
+    /// 4. **Strict version-tag parity**: studio MVs only match studio album tracks; `LIVE`/`現場`/
+    ///    `純享`/`伴奏`/`Acoustic`/`Remix` MVs ONLY match an official album track (`albumId != nil`)
+    ///    with the EXACT same version tag set and complete artist lineup.
+    /// 5. **Bidirectional duration guard**: strictly rejects missing duration, `< 45 s`, `< 65%` of
+    ///    original duration, or `> 125%` AND `> expected + 30 s` (plus absolute `+90 s` ceiling).
     public static func bestOfficialAudioForVideo(_ candidates: [Song], _ target: Target) -> Song? {
-        // Gate 1: Non-studio performances never convert to studio album tracks.
-        guard !Song.isNonStudioRecording(title: target.title, artist: target.artist) else { return nil }
+        // Hard-blocked TV/variety/cover/amateur/DJ sources never convert.
+        guard !Song.isHardNonStudioBlock(title: target.title, artist: target.artist) else { return nil }
+        let targetTags = Song.recordingVersionTags(title: target.title, artist: target.artist)
+        guard !targetTags.contains(.cover) else { return nil }
+
         let wanted = parseTitle(target.title, artist: target.artist)
-        guard !wanted.core.isEmpty, wanted.versions.isEmpty else { return nil }
+        guard !wanted.core.isEmpty else { return nil }
+        let isTaggedVersion = !targetTags.isEmpty
 
         let scored: [(Song, Int)] = candidates.compactMap { candidate in
             guard !candidate.isVideo else { return nil }
             if let targetId = target.videoId, !targetId.isEmpty, candidate.videoId == targetId { return nil }
-            // Reject non-studio candidates (DJ / Remix / Cover / Tribute / Karaoke / Live / Acoustic).
-            guard !Song.isNonStudioRecording(title: candidate.title, artist: candidate.artist) else { return nil }
+            guard !Song.isHardNonStudioBlock(title: candidate.title, artist: candidate.artist) else { return nil }
             // Reject disguised video uploads carrying an i.ytimg.com video frame and no album link.
             if candidate.albumId == nil, Artwork.isYouTubeVideoThumbnail(candidate.thumbnailUrl) {
                 return nil
             }
 
-            let got = parseTitle(candidate.title, artist: candidate.artist)
-            guard wanted.core == got.core, got.versions.isEmpty else { return nil }
+            let candidateTags = Song.recordingVersionTags(title: candidate.title, artist: candidate.artist)
+            guard !candidateTags.contains(.cover) else { return nil }
+            // Strict version-tag parity: studio <-> studio, live <-> official live album, etc.
+            guard candidateTags == targetTags else { return nil }
+            // Live / Instrumental / Acoustic / Remix MVs must match an official album release.
+            if isTaggedVersion, candidate.albumId == nil { return nil }
 
-            // Gate 2a: Strict primary artist verification (zero loose substring false matches).
+            let got = parseTitle(candidate.title, artist: candidate.artist)
+            guard wanted.core == got.core else { return nil }
+            // Keep TrackMatcher's own parsed versions aligned for standard studio cuts.
+            if !isTaggedVersion, (!wanted.versions.isEmpty || !got.versions.isEmpty) { return nil }
+
+            // Strict FULL artist lineup verification (every required singer must match).
             guard let artistPoints = strictOfficialArtistScore(target, candidate.artist) else { return nil }
 
-            // Gate 2b: Strict duration floor (>= 45 s) & ratio guard (>= 65% of original, not vastly longer).
+            // Bidirectional duration sanity guard:
+            // - Reject missing runtime or < 45 s
+            // - Reject < 65% of original duration (eliminates 2:30 -> 0:16)
+            // - Reject > 125% AND > expected + 30 s (and hard > expected + 90 s cap)
             guard let candSec = secondsOf(candidate.durationText), candSec >= 45 else { return nil }
             var durationScorePoints = 0
             if let expected = target.durationSec, expected > 0 {
                 let minAllowed = max(45.0, Double(expected) * 0.65)
                 guard Double(candSec) >= minAllowed else { return nil }
-                let maxAllowed = min(Double(expected) + 45.0, Double(expected) * 1.30)
-                guard Double(candSec) <= maxAllowed else { return nil }
+                if Double(candSec) > Double(expected) * 1.25 && candSec > expected + 30 {
+                    return nil
+                }
+                if candSec > expected + 90 {
+                    return nil
+                }
                 durationScorePoints = -abs(expected - candSec)
             }
 
@@ -694,41 +716,74 @@ public enum TrackMatcher {
         return runOf(a, b) || runOf(b, a)
     }
 
-    /// Strict artist verification for MV -> Official Studio Audio conversion:
-    /// requires normalized exact equality on the primary credited artist (no loose substring
-    /// `runOf` match), rejects any added DJ/cover/tribute/karaoke artist tokens, and strips only
-    /// harmless YouTube uploader suffixes (`- Topic`, `VEVO`, `Official`) from the source MV side.
+    /// Strict FULL artist lineup verification for MV -> Official Album Audio conversion:
+    /// - Extracts ALL credited artists from `target.artist` (including `X` / `×` / `&` / `,` / `、`
+    ///   duets such as `蔡依林 X 韋禮安`) plus any featured artists inside `target.title`.
+    /// - Requires the candidate to contain EVERY required artist via normalized exact equality
+    ///   (so a duet NEVER matches a solo studio album, and `"Wham!"` NEVER matches `"DJ Wham Bam"`).
+    /// - Rejects any added disqualifying DJ/cover/tribute/karaoke artist tokens.
     private static func strictOfficialArtistScore(_ target: Target, _ gotRaw: String) -> Int? {
         var wantedVariants = [target.artist]
         if let alt = target.alternateArtist, alt.nonBlank != nil {
             wantedVariants.append(alt)
         }
         let gotList = normalizedArtistList(gotRaw, stripYouTubeChannelSuffix: false)
-        guard let gotPrimary = gotList.first else { return nil }
+        guard !gotList.isEmpty else { return nil }
+
+        let titleFeatured = featuredArtistsFromTitle(target.title)
 
         // Reject if candidate artist carries any disqualifying DJ/cover/tribute/karaoke token.
         let gotAllTokens = Set(gotList.flatMap { $0 })
-        let wantedAllTokens = Set(wantedVariants.flatMap { normalizedArtistList($0, stripYouTubeChannelSuffix: true).flatMap { $0 } })
+        let wantedAllTokens = Set(
+            (wantedVariants.flatMap { normalizedArtistList($0, stripYouTubeChannelSuffix: true) } + titleFeatured)
+                .flatMap { $0 }
+        )
         if !gotAllTokens.intersection(disqualifyingArtistTokens).subtracting(wantedAllTokens).isEmpty {
             return nil
         }
 
         var bestScore: Int?
         for wantedRaw in wantedVariants {
-            let wantList = normalizedArtistList(wantedRaw, stripYouTubeChannelSuffix: true)
-            guard let wantPrimary = wantList.first else { continue }
-            let primaryExact = exactArtistTokensMatch(wantPrimary, gotPrimary)
-            let mutualCollabExact = !primaryExact
-                && wantList.count > 1
-                && gotList.contains(where: { exactArtistTokensMatch(wantPrimary, $0) })
-                && wantList.contains(where: { exactArtistTokensMatch(gotPrimary, $0) })
-            guard primaryExact || mutualCollabExact else { continue }
-            let allMatch = wantList.count == gotList.count
-                && wantList.allSatisfy { w in gotList.contains { exactArtistTokensMatch(w, $0) } }
-            let points = allMatch ? artistExact : (primaryExact ? 18 : artistShared)
+            var wantList = normalizedArtistList(wantedRaw, stripYouTubeChannelSuffix: true)
+            for feat in titleFeatured where !wantList.contains(where: { exactArtistTokensMatch($0, feat) }) {
+                wantList.append(feat)
+            }
+            guard !wantList.isEmpty else { continue }
+            // EVERY credited artist in `wantList` must exact-match an artist in `gotList`.
+            let allWantedPresent = wantList.allSatisfy { wantedArtist in
+                gotList.contains { exactArtistTokensMatch(wantedArtist, $0) }
+            }
+            guard allWantedPresent else { continue }
+
+            let exactLineup = wantList.count == gotList.count
+                && gotList.allSatisfy { gotArtist in wantList.contains { exactArtistTokensMatch(gotArtist, $0) } }
+            let primaryExact = exactArtistTokensMatch(wantList[0], gotList[0])
+            let points = exactLineup ? artistExact : (primaryExact ? 18 : artistShared)
             bestScore = max(bestScore ?? 0, points)
         }
         return bestScore
+    }
+
+    /// Extracts featured artists credited inside parentheses or after `feat.`/`ft.`/`合作演出` in a
+    /// title (e.g. `Song (feat. Swae Lee)` or `Song (合作演出：韋禮安)`).
+    private static func featuredArtistsFromTitle(_ title: String) -> [[String]] {
+        let lower = title.lowercased()
+        let markers = ["feat.", "feat ", "ft.", "ft ", "featuring ", "合作演出：", "合作演出:", "合作演出 "]
+        var found: [[String]] = []
+        for marker in markers {
+            guard let range = lower.range(of: marker) else { continue }
+            let tail = title[range.upperBound...]
+            let clipped = tail.prefix { !["(", ")", "[", "]", "（", "）", "【", "】", "|", "—", "–"].contains($0) }
+            let cleaned = String(clipped).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty {
+                for artist in normalizedArtistList(cleaned, stripYouTubeChannelSuffix: false) {
+                    if !found.contains(where: { exactArtistTokensMatch($0, artist) }) {
+                        found.append(artist)
+                    }
+                }
+            }
+        }
+        return found
     }
 
     private static func exactArtistTokensMatch(_ a: [String], _ b: [String]) -> Bool {
@@ -746,6 +801,13 @@ public enum TrackMatcher {
                 }
             }
         }
+        // Normalize collaboration "×" and "合作演出" into a comma separator before splitting.
+        cleaned = cleaned
+            .replacingOccurrences(of: "×", with: ",")
+            .replacingOccurrences(of: "合作演出：", with: ",")
+            .replacingOccurrences(of: "合作演出:", with: ",")
+            .replacingOccurrences(of: "合作演出", with: ",")
+            .replacingOccurrences(of: "合唱", with: ",")
         return artistSeparators.split(cleaned)
             .map { segment -> [String] in
                 var tokens = wordSplit.split(segment)
@@ -888,7 +950,7 @@ public enum TrackMatcher {
     /// Multi-word & CJK YouTube MV / lyric-video / movie-drama theme-song labels stripped from
     /// titles and bracketed asides so addon matching always queries the clean track title.
     private static let mvNoise = Pattern(
-        #"(?:\bofficial\s+(?:music\s+video|lyrics?\s+video|m/?v|video|audio|visualizer)(?:\s+version)?\b|\b(?:music\s+video|lyrics?\s+video|m/v)\b|\bfrom\s+the\s+(?:motion\s+picture|film|movie|netflix\s+series|original\s+series)[^()\[\]]*|\boriginal\s+motion\s+picture\s+soundtrack\b|《[^》]*》\s*(?:電影|电影|電視劇|电视剧|偶像劇|偶像剧|動畫|动画|影集|劇集|剧集|網路劇|网剧|遊戲|游戏)?\s*(?:中文|華語|华语|國語|国语|全球|官方|電影|电影)?\s*(?:主題曲|主题曲|片尾曲|片頭曲|片头曲|插曲|宣傳曲|宣传曲|推廣曲|推广曲|印象曲|概念曲|原聲帶|原声带)?|(?:電影|电影|電視劇|电视剧|偶像劇|偶像剧|動畫|动画|影集|遊戲|游戏)\s*(?:中文|華語|华语|官方)?\s*(?:主題曲|主题曲|片尾曲|片頭曲|片头曲|插曲|宣傳曲|宣传曲|推廣曲|推广曲|印象曲|原聲帶|原声带)|官方\s*(?:完整版\s*(?:m/?v)?|音樂錄影帶|音乐录影带|高畫質\s*(?:m/?v)?|高清\s*(?:m/?v)?|歌詞版|歌词版|音訊|音频|中字|試聽|试听|m/?v|版)|完整版\s*m/?v|動態歌詞版?|动态歌词版?|歌詞版|歌词版|純享版|纯享版|高畫質版?|高清版?|中文字幕|中日字幕|中韓字幕|韓中字幕|繁中歌詞|字幕版|無損音質|无损音质|高音質|高音质)"#,
+        #"(?:\bofficial\s+(?:music\s+video|lyrics?\s+video|m/?v|video|audio|visualizer)(?:\s+version)?\b|\b(?:music\s+video|lyrics?\s+video|m/v)\b|\bfrom\s+the\s+(?:motion\s+picture|film|movie|netflix\s+series|original\s+series)[^()\[\]]*|\boriginal\s+motion\s+picture\s+soundtrack\b|(?:netflix|disney\+?|hbo)?\s*(?:影集|劇集|剧集|電視劇|电视剧|偶像劇|偶像剧|電影|电影|動畫|动画)?\s*《[^》]*》\s*(?:電影|电影|電視劇|电视剧|偶像劇|偶像剧|動畫|动画|影集|劇集|剧集|網路劇|网剧|遊戲|游戏)?\s*(?:中文|華語|华语|國語|国语|全球|官方|電影|电影)?\s*(?:主題曲|主题曲|片尾曲|片頭曲|片头曲|插曲|宣傳曲|宣传曲|推廣曲|推广曲|印象曲|概念曲|原聲帶|原声带)?|(?:電影|电影|電視劇|电视剧|偶像劇|偶像剧|動畫|动画|影集|遊戲|游戏)\s*(?:中文|華語|华语|官方)?\s*(?:主題曲|主题曲|片尾曲|片頭曲|片头曲|插曲|宣傳曲|宣传曲|推廣曲|推广曲|印象曲|原聲帶|原声带)|官方\s*(?:完整版\s*(?:m/?v)?|音樂錄影帶|音乐录影带|高畫質\s*(?:m/?v)?|高清\s*(?:m/?v)?|歌詞版|歌词版|音訊|音频|中字|試聽|试听|m/?v|版)|完整版\s*m/?v|動態歌詞版?|动态歌词版?|歌詞版|歌词版|高畫質版?|高清版?|中文字幕|中日字幕|中韓字幕|韓中字幕|繁中歌詞|字幕版|無損音質|无损音质|高音質|高音质)"#,
         caseInsensitive: true,
         fallback: #"\bofficial\s+(?:music\s+video|mv|video|audio)\b"#
     )
@@ -936,7 +998,7 @@ public enum TrackMatcher {
         "deluxeversion", "originaltrack", "officialmusicvideo", "officialmv",
         "officialvideo", "officialvideoversion", "musicvideo", "musicvideoversion",
         "lyricsvideo", "lyricvideo", "officiallyricsvideo", "officiallyricvideo",
-        "官方完整版", "官方完整版mv", "官方mv", "官方版", "动态歌词", "动态歌词版", "歌词版", "纯享版",
+        "官方完整版", "官方完整版mv", "官方mv", "官方版", "动态歌词", "动态歌词版", "歌词版",
     ]
 
     /// Packaging words, worth nothing as a tie-break because everything has them.
@@ -947,7 +1009,7 @@ public enum TrackMatcher {
         "remastered", "explicit", "clean", "edited", "censored", "uncensored",
         "bonus", "track", "deluxe", "original",
         "album", "single", "hd", "hq", "4k", "mp3", "mv", "pv",
-        "官方", "完整版", "高画质", "高清", "动态歌词", "歌词版", "纯享版", "字幕版", "无损", "高音质",
+        "官方", "完整版", "高画质", "高清", "动态歌词", "歌词版", "字幕版", "无损", "高音质",
     ]
 
     private static let albumNoiseWords: Set<String> = [
@@ -959,7 +1021,7 @@ public enum TrackMatcher {
     private static let trailingNoise: Set<String> = [
         "song", "songs", "video", "audio", "lyrics", "lyric", "lyrical", "visualizer",
         "official", "full", "hd", "hq", "4k", "mp3", "mv", "pv", "ost", "soundtrack",
-        "官方", "完整版", "高画质", "高清", "动态歌词", "歌词版", "纯享版", "字幕版", "无损", "高音质",
+        "官方", "完整版", "高画质", "高清", "动态歌词", "歌词版", "字幕版", "无损", "高音质",
         "主题曲", "片尾曲", "片头曲", "插曲", "宣传曲", "推广曲", "中文主题曲", "电影主题曲",
     ]
 

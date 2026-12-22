@@ -488,6 +488,7 @@ final class AppModel {
             }
         }
         Self.atmosSetting.value = settings.dolbyAtmos
+        _ = AudioVersionMatchCache.shared
         trackers.append(ChangeTracker.track({ [settings] in settings.dolbyAtmos }) { on in Self.atmosSetting.value = on })
         if let audioCache { _ = audioCache.followLimit(of: settings) }
         // The settings switch: off deletes the log file, on starts a fresh one.
@@ -727,12 +728,15 @@ final class AppModel {
     // MARK: - Versions
 
     /// The music video for a song, or the song for a music video (InnerTube's resolveAudio /
-    /// resolveVideo with Sources' track matcher). When `preferMusicOnly` is enabled, also resolves
-    /// playlist/chart tracks disguised as songs whose title/thumbnail indicates an MV upload.
+    /// resolveVideo with Sources' track matcher). Routes audio lookups through
+    /// ``AudioVersionMatchCache`` so lists, charts, and playback share one persistent single-flight
+    /// cache with automatic TTL/version cleanup.
     private func otherVersion(of song: Song) async -> Song? {
         if song.isVideo || (settings.preferMusicOnly && song.needsOfficialAudioLookup) {
-            let audio = await repository.resolveAudio(for: song, using: TrackMatcherVersions(), force: true)
-            return audio.videoId == song.videoId ? nil : audio
+            if let cachedOrResolved = await AudioVersionMatchCache.shared.resolve(song, repository: repository) {
+                return cachedOrResolved.videoId == song.videoId ? nil : cachedOrResolved
+            }
+            return nil
         }
         return await repository.resolveVideo(for: song, using: TrackMatcherVersions())
     }

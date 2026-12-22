@@ -298,14 +298,40 @@ final class TrackMatcherTests: XCTestCase {
         XCTAssertNil(TrackMatcher.bestOfficialAudioForVideo([teaser, tooShort], laufeyTarget))
         XCTAssertEqual(TrackMatcher.bestOfficialAudioForVideo([teaser, tooShort, fullStudio], laufeyTarget), fullStudio)
 
-        // Gate 1: Non-studio performances (Live / 純享 / Cover / Acoustic / Remix / DJ / TV channels) skip conversion.
-        XCTAssertTrue(Song.isNonStudioRecording(title: "Last Christmas (Live at Wembley)", artist: "Wham!"))
-        XCTAssertTrue(Song.isNonStudioRecording(title: "泡沫 純享版", artist: "湖南衛視芒果TV官方頻道"))
-        XCTAssertTrue(Song.isNonStudioRecording(title: "Winter Wonderland (Acoustic Cover)", artist: "Someone"))
-        XCTAssertTrue(Song.isNonStudioRecording(title: "All I Want For Christmas Is You (DJ Remix)", artist: "DJ Club"))
-        XCTAssertFalse(Song.isNonStudioRecording(title: "Live Forever (Official Video)", artist: "Oasis"))
-        let liveTarget = TrackMatcher.Target("Last Christmas (Live)", "Wham!", durationSec: 263, isVideo: true)
-        XCTAssertNil(TrackMatcher.bestOfficialAudioForVideo([realWham], liveTarget))
+        // Gate 1 & 2: Drama/MV promo suffix strips cleanly ("Hey Girl (Netflix影集《影后》片尾曲)" -> "Hey Girl").
+        let heyGirlMV = TrackMatcher.Target("Hey Girl (Netflix影集《影后》片尾曲) Official MV [4K]", "9m88", durationSec: 218, isVideo: true)
+        var heyGirlSingle = song("Hey Girl", "9m88", "3:36")
+        heyGirlSingle.videoId = "hey-girl-single"
+        heyGirlSingle.albumId = "MPREb_heygirl"
+        XCTAssertEqual(TrackMatcher.bestOfficialAudioForVideo([heyGirlSingle], heyGirlMV), heyGirlSingle)
+
+        // Full artist lineup + LIVE parity: duet LIVE ("蔡依林 X 韋禮安") MUST reject solo studio/live,
+        // and ONLY match an official duet LIVE album release with both singers.
+        let duetLiveTarget = TrackMatcher.Target("玫瑰少年 (LIVE)", "蔡依林 X 韋禮安", durationSec: 240, isVideo: true)
+        var soloStudio = song("玫瑰少年", "蔡依林", "3:55")
+        soloStudio.videoId = "jolin-solo-studio"
+        soloStudio.albumId = "MPREb_jolin"
+        var soloLive = song("玫瑰少年 (Live)", "蔡依林", "4:02")
+        soloLive.videoId = "jolin-solo-live"
+        soloLive.albumId = "MPREb_jolin_live"
+        var duetOfficialLive = song("玫瑰少年 (Live)", "蔡依林, 韋禮安", "4:01")
+        duetOfficialLive.videoId = "jolin-weibird-live"
+        duetOfficialLive.albumId = "MPREb_duet_live"
+        XCTAssertNil(TrackMatcher.bestOfficialAudioForVideo([soloStudio, soloLive], duetLiveTarget))
+        XCTAssertEqual(TrackMatcher.bestOfficialAudioForVideo([soloStudio, soloLive, duetOfficialLive], duetLiveTarget), duetOfficialLive)
+
+        // Upper duration guard (> 125% AND > +30 s rejected).
+        var wayTooLong = song("Winter Wonderland", "Laufey", "3:25") // 205 s > 150*1.25 (187.5) & > 180
+        wayTooLong.videoId = "laufey-long"
+        wayTooLong.albumId = "MPREb_long"
+        XCTAssertNil(TrackMatcher.bestOfficialAudioForVideo([wayTooLong], laufeyTarget))
+
+        // Hard-blocked TV/variety/cover/DJ channels skip conversion.
+        XCTAssertTrue(Song.isHardNonStudioBlock(title: "泡沫 純享版", artist: "湖南衛視芒果TV官方頻道"))
+        XCTAssertTrue(Song.isHardNonStudioBlock(title: "Winter Wonderland (Acoustic Cover)", artist: "Someone"))
+        XCTAssertTrue(Song.isHardNonStudioBlock(title: "All I Want For Christmas Is You (DJ Remix)", artist: "DJ Club"))
+        XCTAssertFalse(Song.isHardNonStudioBlock(title: "Live Forever (Official Video)", artist: "Oasis"))
+        XCTAssertNil(TrackMatcher.bestOfficialAudioForVideo([realWham], TrackMatcher.Target("Last Christmas (Live)", "Wham!", durationSec: 263, isVideo: true)))
     }
 
     func testHasNothingToOfferWhenNoCandidateIsTheRecording() {

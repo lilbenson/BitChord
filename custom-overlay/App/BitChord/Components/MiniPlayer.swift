@@ -76,9 +76,16 @@ struct MiniPlayer: View {
         let playDim: CGFloat = isInline ? 32 : 36
         let nextDim: CGFloat = 34
 
+        let isMV = song.isWidescreenMVCover
+        let artHeight: CGFloat = isMV ? (isInline ? 26 : 32) : artworkSize
+        let artWidth: CGFloat = isMV ? (isInline ? 46 : 56) : artworkSize
+        let effectiveCorner: CGFloat = isMV ? min(artworkCorner, 6) : artworkCorner
+
         let bar = HStack(spacing: isInline ? 8 : 10) {
-            ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: artworkCorner)
-                .frame(width: artworkSize, height: artworkSize)
+            ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: effectiveCorner, widescreen16x9: isMV)
+                .frame(width: artWidth, height: artHeight)
+                .frame(height: artworkSize, alignment: .center)
+                .animation(.spring(response: 0.42, dampingFraction: 0.86), value: isMV)
                 .opacity(router.nowPlaying.coversMiniArt ? 0 : 1)
                 .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { rect in
                     guard rect.width > 0, rect.height > 0 else { return }

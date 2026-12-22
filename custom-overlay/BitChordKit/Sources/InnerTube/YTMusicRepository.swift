@@ -302,10 +302,11 @@ public final class YTMusicRepository: Sendable {
     public func resolveAudio(for song: Song, using matcher: some SongVersionMatching, force: Bool = false) async -> Song {
         guard song.isVideo || force else { return song }
         if let cached = await caches.audioVersion(song.videoId) { return cached }
-        // Gate 1: Non-studio performances (Live / Cover / Remix / Acoustic / DJ / Karaoke / TV
-        // variety channels) immediately skip conversion and keep their original audio & MV cover.
-        if Song.isNonStudioRecording(title: song.title, artist: song.artist) {
-            DebugLog.d(Self.log, "audio switch: gate-1 skipped non-studio '\(song.title)' by '\(song.artist)'")
+        // Gate 1: Hard-blocked non-studio channels/covers/tributes/DJ edits immediately skip
+        // conversion and keep their original audio & 16:9 MV cover. Live/Instrumental MVs proceed
+        // into Gate 2 where strict version-tag & full-artist-lineup parity is enforced.
+        if Song.isHardNonStudioBlock(title: song.title, artist: song.artist) {
+            DebugLog.d(Self.log, "audio switch: gate-1 skipped hard non-studio '\(song.title)' by '\(song.artist)'")
             await caches.storeAudioVersion(song, for: song.videoId)
             return song
         }
@@ -317,12 +318,12 @@ public final class YTMusicRepository: Sendable {
                 }
             }
             // Gate 2 pre-filter: strictly official audio tracks (`!isVideo`, distinct videoId,
-            // non-studio excluded, and linked to an album or Google Music album cover — never
+            // hard non-studio excluded, and linked to an album or Google Music album cover — never
             // disguised `i.ytimg.com` video uploads).
             let officialAudio = rawCandidates.filter { candidate in
                 guard !candidate.isVideo,
                       candidate.videoId != song.videoId,
-                      !Song.isNonStudioRecording(title: candidate.title, artist: candidate.artist) else {
+                      !Song.isHardNonStudioBlock(title: candidate.title, artist: candidate.artist) else {
                     return false
                 }
                 if candidate.albumId != nil { return true }

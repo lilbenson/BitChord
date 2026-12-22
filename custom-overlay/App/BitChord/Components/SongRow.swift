@@ -121,8 +121,7 @@ private struct SongRowBody: View, Equatable {
             }
             .frame(width: 28)
         } else {
-            ArtworkImage(song: song, pixels: ArtworkSize.row)
-                .frame(width: 48, height: 48)
+            SongRowArtwork(song: song, side: 48, cornerRadius: AppTheme.artCorner)
                 .overlay {
                     if isCurrent {
                         RoundedRectangle(cornerRadius: AppTheme.artCorner, style: .continuous).fill(.black.opacity(0.35))

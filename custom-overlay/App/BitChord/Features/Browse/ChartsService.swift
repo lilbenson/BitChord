@@ -391,8 +391,8 @@ final class ChartsStore {
     }
 
     /// Resolves any MV rows (`song.needsOfficialAudioLookup`) in `tracks` to their official
-    /// YouTube Music ATV audio tracks (with 1:1 album covers & `!isVideo`) in bounded parallel
-    /// batches off the main thread.
+    /// YouTube Music ATV audio tracks via the shared persistent ``AudioVersionMatchCache`` in
+    /// low-concurrency batches (3 concurrent) to avoid rate-limiting and reuse prior matches.
     private nonisolated static func resolveOfficialAudioTracks(
         _ tracks: [InnerTubeParser.RankedChartTrack],
         repository: YTMusicRepository
@@ -401,24 +401,23 @@ final class ChartsStore {
         guard !mvIndices.isEmpty else { return tracks }
 
         var updated = tracks
-        let matcher = TrackMatcherVersions()
-        let batchSize = 6
+        let batchSize = 3
         var cursor = 0
         while cursor < mvIndices.count {
             if Task.isCancelled { break }
             let slice = Array(mvIndices[cursor..<min(cursor + batchSize, mvIndices.count)])
             cursor += batchSize
 
-            await withTaskGroup(of: (Int, Song).self) { group in
+            await withTaskGroup(of: (Int, Song?).self) { group in
                 for idx in slice {
                     let original = tracks[idx].song
                     group.addTask(priority: .userInitiated) {
-                        let resolved = await repository.resolveAudio(for: original, using: matcher, force: true)
+                        let resolved = await AudioVersionMatchCache.shared.resolve(original, repository: repository)
                         return (idx, resolved)
                     }
                 }
                 for await (idx, resolved) in group {
-                    if resolved.videoId != updated[idx].song.videoId, !resolved.isVideo {
+                    if let resolved, resolved.videoId != updated[idx].song.videoId, !resolved.isVideo {
                         updated[idx] = InnerTubeParser.RankedChartTrack(rank: updated[idx].rank, song: resolved)
                     }
                 }

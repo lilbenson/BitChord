@@ -1,6 +1,7 @@
 import BitChordCore
 import CryptoKit
 import ImageIO
+import InnerTube
 import os
 import SwiftUI
 import Theming
@@ -355,17 +356,20 @@ struct ArtworkImage: View {
     var placeholderSymbol: String = AppSymbol.musicNote
     var contentMode: ContentMode = .fill
     /// When true, fetches the uncropped cover (`Artwork.uncropped`) and renders it at its true
-    /// natural aspect ratio inside the caller's bounding box (1:1 stays 1:1, rectangular album
-    /// artwork stays intact without violent zoom chopping; 4:3 letterboxed YouTube fallback frames
-    /// trim ONLY their top/bottom black bars to clean 16:9 while preserving the full subject).
+    /// natural aspect ratio inside the caller's bounding box.
     var preserveAspectRatio: Bool = false
+    /// When true, the caller's frame is already a locked 16:9 MV container: fetches the exact same
+    /// uncropped single source (`Artwork.uncropped`) and renders with `.fill` at 1.0x scale so
+    /// 1280×720 `maxresdefault.jpg` fits 100% edge-to-edge and 4:3 letterboxed `sddefault`/`hqdefault`
+    /// trims ONLY the baked-in top/bottom black bars without zooming or chopping heads.
+    var widescreen16x9: Bool = false
 
     @State private var image: UIImage?
     @State private var loadedURL: URL?
 
     /// A raw artwork string, resized to `pixels` on its long edge.
     init(_ raw: String?, pixels: Int, cornerRadius: CGFloat = AppTheme.artCorner, placeholderSymbol: String = AppSymbol.musicNote,
-         contentMode: ContentMode = .fill, preserveAspectRatio: Bool = false, fallbackVideoId: String? = nil) {
+         contentMode: ContentMode = .fill, preserveAspectRatio: Bool = false, widescreen16x9: Bool = false, fallbackVideoId: String? = nil) {
         self.rawString = raw
         self.fallbackVideoId = fallbackVideoId
         self.directURL = nil
@@ -374,19 +378,21 @@ struct ArtworkImage: View {
         self.placeholderSymbol = placeholderSymbol
         self.contentMode = contentMode
         self.preserveAspectRatio = preserveAspectRatio
+        self.widescreen16x9 = widescreen16x9
     }
 
     /// A song's cover, resized to `pixels`. Automatically falls back to the MV's official custom
     /// start thumbnail (`maxresdefault.jpg` -> `sddefault.jpg` -> `hqdefault.jpg` -> `0.jpg`) when
     /// a song has no official album cover or returned a random mid-video frame.
     init(song: Song?, pixels: Int, cornerRadius: CGFloat = AppTheme.artCorner, contentMode: ContentMode = .fill,
-         preserveAspectRatio: Bool = false) {
+         preserveAspectRatio: Bool = false, widescreen16x9: Bool = false) {
         self.init(
             song?.thumbnailUrl,
             pixels: pixels,
             cornerRadius: cornerRadius,
             contentMode: contentMode,
             preserveAspectRatio: preserveAspectRatio,
+            widescreen16x9: widescreen16x9,
             fallbackVideoId: song?.officialYouTubeFallbackVideoId
         )
     }
@@ -430,7 +436,7 @@ struct ArtworkImage: View {
             return directURL
         }
         guard let pixels else { return nil }
-        let resolved: String? = preserveAspectRatio
+        let resolved: String? = (preserveAspectRatio || widescreen16x9)
             ? Artwork.uncropped(rawString, maxPixels: pixels, fallbackVideoId: fallbackVideoId)
             : Artwork.resized(rawString, to: pixels, fallbackVideoId: fallbackVideoId)
         return resolved.flatMap(URL.init(string:))
@@ -490,11 +496,13 @@ struct ArtworkImage: View {
                     .fill(Color(.secondarySystemFill))
                     .overlay {
                         if let shown = currentImage(for: resolvedURL) {
-                            let cropScale = CGFloat(Artwork.letterboxCropScale(
-                                width: Double(shown.size.width),
-                                height: Double(shown.size.height),
-                                urlString: resolvedURL?.absoluteString ?? rawString
-                            ))
+                            let cropScale: CGFloat = widescreen16x9
+                                ? 1.0
+                                : CGFloat(Artwork.letterboxCropScale(
+                                    width: Double(shown.size.width),
+                                    height: Double(shown.size.height),
+                                    urlString: resolvedURL?.absoluteString ?? rawString
+                                ))
                             Image(uiImage: shown)
                                 .resizable()
                                 .aspectRatio(contentMode: contentMode)
@@ -537,6 +545,91 @@ struct ArtworkImage: View {
     /// The loaded image, or one already in memory so a reused row never flashes its placeholder.
     private func currentImage(for resolvedURL: URL?) -> UIImage? {
         if let image, loadedURL == resolvedURL { return image }
-        return resolvedURL.flatMap { ArtworkImageCache.shared.memoryImage(for: $0, pixels: pixels) }
+        guard let resolvedURL else { return nil }
+        if let hit = ArtworkImageCache.shared.memoryImage(for: resolvedURL, pixels: pixels) {
+            return hit
+        }
+        for fallback in Artwork.youtubeFallbackURLs(for: resolvedURL) {
+            if let hit = ArtworkImageCache.shared.memoryImage(for: fallback, pixels: pixels) {
+                return hit
+            }
+        }
+        return nil
+    }
+}
+
+/// Consistent song-row thumbnail shared across playlists, charts, search, queue, and pickers:
+/// - Keeps a fixed `side × side` outer column so row titles align straight and progressive flips
+///   NEVER cause horizontal text shifting or vertical list jumping.
+/// - Displays 1:1 album artwork as a `side × side` rounded square and 16:9 MV artwork as a crisp
+///   `side × (side * 9 / 16)` rounded 16:9 rectangle — matching MiniPlayer and Full Player 1:1.
+/// - When `preferMusicOnly` is ON, observes ONLY this single track's isolated `TrackAudioMatchSlot`
+///   and lazily enqueues visible uncached MV rows into `AudioVersionMatchCache` (max 3 concurrent)
+///   so resolved rows smoothly flip in place from 16:9 MV -> 1:1 album with zero whole-list redraws.
+/// - When `preferMusicOnly` is OFF, immediately displays the raw YouTube original shape with zero lookups.
+struct SongRowArtwork: View {
+    let song: Song
+    var side: CGFloat = 48
+    var cornerRadius: CGFloat = AppTheme.artCorner
+    var allowsProgressiveResolve: Bool = true
+
+    @Environment(AppSettings.self) private var settings: AppSettings?
+    @Environment(AppModel.self) private var app: AppModel?
+
+    var body: some View {
+        let preferMusicOnly = settings?.preferMusicOnly ?? false
+        if preferMusicOnly && allowsProgressiveResolve && song.needsOfficialAudioLookup {
+            ProgressiveSongRowArtwork(
+                song: song,
+                slot: AudioVersionMatchCache.shared.slot(for: song.videoId),
+                side: side,
+                cornerRadius: cornerRadius,
+                repository: app?.repository
+            )
+        } else {
+            ConsistentThumbPlate(song: song, side: side, cornerRadius: cornerRadius)
+        }
+    }
+}
+
+private struct ProgressiveSongRowArtwork: View {
+    let song: Song
+    let slot: TrackAudioMatchSlot
+    let side: CGFloat
+    let cornerRadius: CGFloat
+    let repository: YTMusicRepository?
+
+    var body: some View {
+        let displayed = slot.resolvedSong ?? song
+        ConsistentThumbPlate(song: displayed, side: side, cornerRadius: cornerRadius)
+            .animation(.easeInOut(duration: 0.25), value: displayed.videoId)
+            .onAppear {
+                if slot.resolvedSong == nil, let repository {
+                    AudioVersionMatchCache.shared.enqueueVisible(song, repository: repository)
+                }
+            }
+            .onDisappear {
+                AudioVersionMatchCache.shared.markHidden(song.videoId)
+            }
+    }
+}
+
+private struct ConsistentThumbPlate: View {
+    let song: Song
+    let side: CGFloat
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        let isMV = song.isWidescreenMVCover
+        let height = isMV ? (side * 9.0 / 16.0).rounded() : side
+        let radius = isMV ? min(cornerRadius, 6) : cornerRadius
+        ArtworkImage(
+            song: song,
+            pixels: ArtworkSize.row,
+            cornerRadius: radius,
+            widescreen16x9: isMV
+        )
+        .frame(width: side, height: height)
+        .frame(width: side, height: side, alignment: .center)
     }
 }

@@ -45,7 +45,11 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.60+ (即將打包)**
+- **v1.3.61+ (即將打包)**
+  - **全介面封面比例一致化與高畫質單一來源**：以 `Song.isWidescreenMVCover`＋`SongRowArtwork` 統一歌單、排行榜、佇列、`MiniPlayer`（自適應 1:1／圓角 16:9 且固定高度不擠壓歌名）、歌詞頂部縮圖與主播放頁（保留 1:1 滿版大封面不動、MV 鎖定 16:9）的封面形狀；開關關閉時零轉換、完整還原原比例。
+  - **嚴謹純音樂配對守門員（含合唱全員與 LIVE／伴奏版本鎖定）**：`TrackMatcher.bestOfficialAudioForVideo`＋`Song.recordingVersionTags` 剝離影劇宣傳後綴（如 `Netflix影集《影后》片尾曲`）、保留版本詞並要求 `LIVE`／伴奏僅配官方同版本專輯、全員歌手精準驗證（如 `蔡依林 X 韋禮安` 不得配單人版、`Wham!` 不得配 `DJ Wham Bam`）與片長雙向防呆（`< 45s`、`< 65%`、`> 125%` 且 `> +30s`）。
+  - **清單可見優先漸進翻牌＋播放中不斷音熱切與 16:9→1:1 美感變形＋自動清理快取 `AudioVersionMatchCache`**：`AudioVersionMatchCache`（`Library/Caches/BitChord/AudioVersionMatchCache/matches.json`）採獨立每列觀測槽（零整頁重繪）、可見優先最多 3 併發、App 版本＋schema 連動失效、成功 14 天／查無 3 天 TTL、1,500 筆 LRU 並串接設定頁清除；播放中不暫停即播，背景驗證＋預熱 1:1 封面後於當下秒數熱切並以 `.spring(response: 0.42, dampingFraction: 0.86)` 平滑變形交叉淡入淡出。
+- **v1.3.60 (Build 80, `3c407c1` → `5553899`)**
   - **強化「優先播放純音樂版本」三分流守門員**：`Song.isNonStudioRecording` 攔截 `LIVE`／現場／純享／Cover／Acoustic／Remix／DJ／伴奏／Karaoke／綜藝電視台頻道；`TrackMatcher.bestOfficialAudioForVideo` 與 `YTMusicRepository.resolveAudio` 強制主歌手正規化精準一致（修正 `Wham! -> DJ Wham Bam`）與片長防呆（嚴格淘汰 `< 45s`、`< 65%` 原長或異常過長，修正 `Laufey 2:30 -> 0:16`），未過關直接安全保留原曲與原封面。
   - **MV 封面所見即所得高畫質升級＋固定 16:9 鎖定容器＋列表／MiniPlayer 統一 1:1 縮圖**：`Artwork.uncropped` 保留 `lh3.googleusercontent.com` 原正方形比例升級至 `=w1200-h1200`、對 `i.ytimg.com` 同 `videoId` 依序抓 `maxresdefault -> sddefault -> hqdefault -> 0.jpg`（含過濾 120×90 假佔位圖）；MV 曲目停用 Canvas 覆蓋並於首幀鎖定與控制列左右切齊之 16:9 圓角容器（不影響 1:1 官方專輯滿版大封面）；`SongRow`、`MiniPlayer` 與全部歌曲列統一固定 1:1 圓角正方形去黑邊填滿。
 - **v1.3.59 (Build 79, `0954f6e` → `cd2f450`)**

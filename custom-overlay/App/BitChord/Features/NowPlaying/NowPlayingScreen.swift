@@ -528,6 +528,7 @@ private struct PortraitPlayer: View {
                     ))
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+            .animation(reduceAnimation || router.nowPlaying.isMoving ? nil : NowPlayingMotion.aspectMorph, value: isMV)
         }
         .contentShape(Rectangle())
         .gesture(artworkDrag)
@@ -572,10 +573,13 @@ private struct PortraitPlayer: View {
     // MARK: Panel block
 
     private var panelBlock: some View {
-        VStack(spacing: 0) {
+        let thumbIsMV = song.isWidescreenMVCover
+        let thumbWidth = thumbIsMV ? (NowPlayingLayout.thumbSize * 1.38).rounded() : NowPlayingLayout.thumbSize
+        let thumbHeight = thumbIsMV ? (thumbWidth * 9.0 / 16.0).rounded() : NowPlayingLayout.thumbSize
+        return VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Color.clear
-                    .frame(width: NowPlayingLayout.thumbSize, height: NowPlayingLayout.thumbSize)
+                    .frame(width: thumbWidth, height: thumbHeight)
                     .artworkSlot(.thumb)
                     .contentShape(Rectangle())
                     .onTapGesture { model.showMain() }
@@ -584,6 +588,7 @@ private struct PortraitPlayer: View {
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { model.showMain() }
                     .accessibilityIdentifier("nowPlaying.thumbnail")
+                    .animation(reduceAnimation ? nil : NowPlayingMotion.aspectMorph, value: thumbIsMV)
                 PlayerCredits(song: song, model: model, compact: true, pauseMarquee: model.isPaneTransitioning)
                     .compositingGroup()
                     .transition(.asymmetric(
@@ -868,7 +873,7 @@ private struct PortraitArtworkOverlay: View {
             if let slot = slots.last(where: { $0.surface == surface }) {
                 let rect = proxy[slot.bounds]
                 let image = model.artwork.sharedImage(for: song)
-                let isWidescreenMV = main && PlayerArtworkLoader.isWidescreenMVCover(
+                let isWidescreenMV = PlayerArtworkLoader.isWidescreenMVCover(
                     song: song,
                     urlString: model.artwork.url?.absoluteString ?? song.thumbnailUrl,
                     image: image
@@ -877,6 +882,9 @@ private struct PortraitArtworkOverlay: View {
                     scale: PlayerArtworkPose.portraitScale(isPlaying: player.playWhenReady),
                     offset: CGSize(width: PlayerSkipSwipe.artworkOffset(translation: model.swipeTranslation), height: -model.queuePull * 36)
                 ) : .rest
+                let rectAnimation: Animation? = (reduceAnimation || router.nowPlaying.isMoving)
+                    ? nil
+                    : (model.isPaneTransitioning ? NowPlayingMotion.collapse : NowPlayingMotion.aspectMorph)
                 ZStack {
                     if !(main && hero) {
                         PlayerSleeve(
@@ -892,7 +900,7 @@ private struct PortraitArtworkOverlay: View {
                         )
                         .docked(open: rect, shape: ArtworkShape(corner: main ? 12 : 6, castsShadow: image != nil), pose: pose)
                         .animation(reduceAnimation || router.nowPlaying.isMoving ? nil : NowPlayingMotion.collapse, value: main)
-                        .animation(reduceAnimation || router.nowPlaying.isMoving ? nil : NowPlayingMotion.collapse, value: rect)
+                        .animation(rectAnimation, value: rect)
                         .animation(reduceAnimation ? nil : .spring(response: 0.55, dampingFraction: 0.62), value: player.playWhenReady)
                         .transition(.opacity)
                     }

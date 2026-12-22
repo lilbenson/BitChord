@@ -326,6 +326,7 @@ struct SettingsScreen: View {
                 Task {
                     await SettingsStorage.clearSongCache(app.audioCache)
                     LosslessAudioFileCache.shared.clearAll()
+                    AudioVersionMatchCache.shared.clearAll()
                     player.notice = QueueNotice(message: L10n.songCacheCleared, symbol: "trash")
                 }
             }
@@ -333,6 +334,7 @@ struct SettingsScreen: View {
             SettingsRow(symbol: "trash", title: L10n.clearImageCache, subtitle: L10n.clearImageCacheSubtitle) {
                 Task {
                     await SettingsStorage.clearImageCache(ArtworkImageCache.shared)
+                    AudioVersionMatchCache.shared.clearAll()
                     player.notice = QueueNotice(message: L10n.imageCacheCleared, symbol: "trash")
                 }
             }

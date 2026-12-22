@@ -201,9 +201,8 @@ private struct QueueRowView: View {
                     .padding(.leading, -4)
                     .accessibilityHidden(true)
             }
-            // Fixed 1:1 rounded square thumbnail (cleanly center-fills and strips 4:3 MV letterbox bars).
-            ArtworkImage(song: row.song, pixels: ArtworkSize.row, cornerRadius: 6)
-                .frame(width: 44, height: 44)
+            // Consistent 1:1 album square / 16:9 MV thumbnail inside a fixed 44×44 slot.
+            SongRowArtwork(song: row.song, side: 44, cornerRadius: 6)
             VStack(alignment: .leading, spacing: 2) {
                 ExplicitSongTitle(song: row.song, font: .body.weight(.semibold), color: .white.opacity(isCurrent ? 1 : 0.92))
                 Text(row.song.artist)

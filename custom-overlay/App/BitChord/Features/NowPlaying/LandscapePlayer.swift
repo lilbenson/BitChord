@@ -54,7 +54,7 @@ struct LandscapePlayer: View {
                         song: song
                     )
                     sleeve(size: artSize)
-                        .animation(.easeInOut(duration: 0.25), value: artSize)
+                        .animation(NowPlayingMotion.aspectMorph, value: artSize)
                         .frame(width: geo.size.width, height: geo.size.height, alignment: .center)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

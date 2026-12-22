@@ -592,8 +592,7 @@ private struct CollectionsSongRowBody: View, Equatable {
             }
             .frame(width: 52, height: 52)
         } else {
-            ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: AppTheme.artCorner)
-                .frame(width: 52, height: 52)
+            SongRowArtwork(song: song, side: 52, cornerRadius: AppTheme.artCorner)
         }
     }
 
@@ -616,8 +615,7 @@ struct CompactSongRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: 7)
-                .frame(width: 48, height: 48)
+            SongRowArtwork(song: song, side: 48, cornerRadius: 7)
             VStack(alignment: .leading, spacing: 0) {
                 ExplicitSongTitle(song: song, font: CollectionsType.title, color: palette.onBackgroundColor)
                 Text(song.artist)
@@ -684,8 +682,7 @@ struct SuggestedSongRow: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: AppTheme.artCorner)
-                .frame(width: 52, height: 52)
+            SongRowArtwork(song: song, side: 52, cornerRadius: AppTheme.artCorner)
             VStack(alignment: .leading, spacing: 2) {
                 ExplicitSongTitle(song: song, font: CollectionsType.title, color: palette.onBackgroundColor)
                 Text(song.artist)

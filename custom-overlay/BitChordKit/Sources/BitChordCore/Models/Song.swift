@@ -210,33 +210,25 @@ public struct Song: Codable, Hashable, Sendable, Identifiable {
         return videoId
     }
 
-    /// Gate 1 (Non-Studio Interceptor): true when `title` or `artist` (uploader/channel) signals a
-    /// live performance, variety/TV broadcast, cover, acoustic/unplugged take, remix, DJ mix,
-    /// karaoke/instrumental, or backing track that must NEVER be converted to a studio album cut.
-    public static func isNonStudioRecording(title: String, artist: String) -> Bool {
+    /// Canonical recording-version tags extracted from a track's title/artist so MV -> Official
+    /// Album matching can enforce strict version parity (e.g. Live MV only matches an official
+    /// Live album cut, Instrumental MV only matches an official Instrumental album cut).
+    public enum RecordingVersionTag: String, Hashable, Sendable, CaseIterable {
+        case live
+        case instrumental
+        case acoustic
+        case remix
+        case cover
+    }
+
+    /// Hard-blocked non-studio sources that NEVER have a clean studio/live album counterpart to
+    /// swap to: TV/broadcast/variety official channels, amateur covers, tributes, parodies,
+    /// nightcore/8D/sped-up/slowed/fancam/DJ mashups.
+    public static func isHardNonStudioBlock(title: String, artist: String) -> Bool {
         let lowerTitle = title.lowercased()
         let lowerArtist = artist.lowercased()
 
-        // CJK non-studio markers (Traditional + Simplified) in title or channel/artist.
-        let cjkMarkers = [
-            "現場", "现场", "純享", "纯享", "翻唱", "伴奏", "純音樂", "纯音乐",
-            "消音", "去人聲", "去人声", "卡拉ok", "演唱會", "演唱会", "音樂節", "音乐节",
-            "舞台", "直拍", "飯拍", "饭拍", "打歌", "綜藝", "综艺",
-            "不插電", "不插电", "木吉他版", "鋼琴版", "钢琴版", "純鋼琴", "纯钢琴",
-            "串燒", "串烧", "dj版", "dj舞曲", "慢搖", "慢摇", "改編版", "改编版",
-            "二創", "二创", "巡演",
-            "我是歌手", "聲生不息", "声生不息", "天賜的聲音", "天赐的声音",
-            "中國好聲音", "中国好声音", "蒙面唱將", "蒙面歌王", "我們的歌", "我们的歌",
-            "時光音樂會", "时光音乐会", "樂隊的夏天", "乐队的夏天",
-            "超級星光大道", "金曲獎", "金曲奖", "春晚", "紅白", "红白"
-        ]
-        for marker in cjkMarkers {
-            if lowerTitle.contains(marker) || lowerArtist.contains(marker) {
-                return true
-            }
-        }
-
-        // TV / Broadcast / Variety / Live-session channels (checked on artist/channel name).
+        // TV / Broadcast / Variety / Live-session channels (artist/channel).
         let cjkChannelMarkers = [
             "湖南衛視", "湖南卫视", "芒果tv", "浙江衛視", "浙江卫视", "江蘇衛視", "江苏卫视",
             "東方衛視", "东方卫视", "央視", "央视", "cctv", "北京衛視", "北京卫视",
@@ -245,29 +237,10 @@ public struct Song: Codable, Hashable, Sendable, Identifiable {
             "東森", "东森", "tvb", "viu", "娛樂百分百", "聲林之王", "超級偶像",
             "星光大道", "歌手官方", "好聲音", "好声音", "夢想的聲音", "梦想的声音"
         ]
-        for channel in cjkChannelMarkers {
-            if lowerArtist.contains(channel) {
-                return true
-            }
+        for channel in cjkChannelMarkers where lowerArtist.contains(channel) {
+            return true
         }
 
-        // English non-studio whole-word / phrase markers in title or artist/channel.
-        let englishNonStudioPhrases = [
-            "unplugged", "acoustic", "remix", "remixes", "rmx", "mashup", "bootleg",
-            "karaoke", "ktv", "instrumental", "backing track", "minus one",
-            "cover", "tribute", "parody", "sped up", "slowed", "nightcore",
-            "8d audio", "8d", "lofi", "lo-fi", "acapella", "acappella", "a cappella",
-            "vocals only", "vocal only", "fancam", "dj",
-            "tiny desk", "first take", "killing voice", "colors show", "live lounge",
-            "vevo live", "mtv unplugged", "it's live", "its live", "in concert", "concert"
-        ]
-        for phrase in englishNonStudioPhrases {
-            if containsASCIIWordOrPhrase(phrase, in: lowerTitle) || containsASCIIWordOrPhrase(phrase, in: lowerArtist) {
-                return true
-            }
-        }
-
-        // English broadcast / variety / live-session channel markers (artist/channel only).
         let englishChannelMarkers = [
             "kbs", "mbc", "sbs", "mnet", "m2", "jtbc", "tvn", "dingo", "npr",
             "bbc", "mtv", "snl", "kexp", "audiotree", "boiler room", "cercle",
@@ -275,17 +248,93 @@ public struct Song: Codable, Hashable, Sendable, Identifiable {
             "jimmy fallon", "jimmy kimmel", "stephen colbert", "graham norton",
             "jools holland", "the first take", "a colors show", "saturday night live"
         ]
-        for channel in englishChannelMarkers {
-            if containsASCIIWordOrPhrase(channel, in: lowerArtist) {
+        for channel in englishChannelMarkers where containsASCIIWordOrPhrase(channel, in: lowerArtist) {
+            return true
+        }
+
+        // Variety show titles, amateur covers, fan edits, DJ edits, vocal removals.
+        let cjkHardMarkers = [
+            "翻唱", "消音", "去人聲", "去人声", "直拍", "飯拍", "饭拍", "打歌",
+            "綜藝", "综艺", "串燒", "串烧", "dj版", "dj舞曲", "慢搖", "慢摇",
+            "二創", "二创", "我是歌手", "聲生不息", "声生不息", "天賜的聲音", "天赐的声音",
+            "中國好聲音", "中国好声音", "蒙面唱將", "蒙面歌王", "我們的歌", "我们的歌",
+            "時光音樂會", "时光音乐会", "樂隊的夏天", "乐队的夏天",
+            "超級星光大道", "金曲獎", "金曲奖", "春晚", "紅白", "红白"
+        ]
+        for marker in cjkHardMarkers {
+            if lowerTitle.contains(marker) || lowerArtist.contains(marker) {
                 return true
             }
         }
 
-        // Live-performance detection in title (careful not to false-match titles like "Live Forever").
-        if hasLivePerformanceMarker(rawTitle: title, lowerTitle: lowerTitle) {
-            return true
+        let englishHardMarkers = [
+            "cover", "tribute", "parody", "sped up", "slowed", "nightcore",
+            "8d audio", "8d", "lofi", "lo-fi", "acapella", "acappella", "a cappella",
+            "vocals only", "vocal only", "fancam", "mashup", "bootleg", "dj",
+            "tiny desk", "first take", "killing voice", "colors show", "live lounge",
+            "vevo live", "mtv unplugged", "it's live", "its live"
+        ]
+        for phrase in englishHardMarkers {
+            if containsASCIIWordOrPhrase(phrase, in: lowerTitle) || containsASCIIWordOrPhrase(phrase, in: lowerArtist) {
+                return true
+            }
         }
         return false
+    }
+
+    /// Extracts canonical recording-version tags (`live`, `instrumental`, `acoustic`, `remix`,
+    /// `cover`) from `title` and `artist` so the strict official-audio matcher enforces exact
+    /// version agreement (e.g. Live MV only matches an official Live album release, never a studio
+    /// cut; Instrumental MV only matches an official Instrumental album release).
+    public static func recordingVersionTags(title: String, artist: String = "") -> Set<RecordingVersionTag> {
+        let lowerTitle = title.lowercased()
+        let lowerArtist = artist.lowercased()
+        var tags = Set<RecordingVersionTag>()
+
+        let cjkLive = ["現場", "现场", "純享", "纯享", "演唱會", "演唱会", "音樂節", "音乐节", "舞台", "巡演"]
+        if hasLivePerformanceMarker(rawTitle: title, lowerTitle: lowerTitle)
+            || cjkLive.contains(where: { lowerTitle.contains($0) || lowerArtist.contains($0) })
+            || containsASCIIWordOrPhrase("in concert", in: lowerTitle)
+            || containsASCIIWordOrPhrase("concert", in: lowerTitle) {
+            tags.insert(.live)
+        }
+
+        let cjkInst = ["伴奏", "純音樂", "纯音乐", "卡拉ok", "鋼琴版", "钢琴版", "純鋼琴", "纯钢琴"]
+        let engInst = ["instrumental", "karaoke", "ktv", "backing track", "minus one"]
+        if cjkInst.contains(where: { lowerTitle.contains($0) || lowerArtist.contains($0) })
+            || engInst.contains(where: { containsASCIIWordOrPhrase($0, in: lowerTitle) || containsASCIIWordOrPhrase($0, in: lowerArtist) }) {
+            tags.insert(.instrumental)
+        }
+
+        let cjkAcoustic = ["不插電", "不插电", "木吉他版"]
+        let engAcoustic = ["acoustic", "unplugged"]
+        if cjkAcoustic.contains(where: { lowerTitle.contains($0) })
+            || engAcoustic.contains(where: { containsASCIIWordOrPhrase($0, in: lowerTitle) }) {
+            tags.insert(.acoustic)
+        }
+
+        let engRemix = ["remix", "remixes", "rmx"]
+        if engRemix.contains(where: { containsASCIIWordOrPhrase($0, in: lowerTitle) })
+            || lowerTitle.contains("改編版") || lowerTitle.contains("改编版") {
+            tags.insert(.remix)
+        }
+
+        if lowerTitle.contains("翻唱") || lowerArtist.contains("翻唱")
+            || containsASCIIWordOrPhrase("cover", in: lowerTitle)
+            || containsASCIIWordOrPhrase("cover", in: lowerArtist)
+            || containsASCIIWordOrPhrase("tribute", in: lowerTitle)
+            || containsASCIIWordOrPhrase("tribute", in: lowerArtist) {
+            tags.insert(.cover)
+        }
+
+        return tags
+    }
+
+    /// True when `title` or `artist` signals any non-studio recording (hard-blocked broadcast/cover
+    /// OR version-tagged Live/Instrumental/Acoustic/Remix/Cover).
+    public static func isNonStudioRecording(title: String, artist: String) -> Bool {
+        isHardNonStudioBlock(title: title, artist: artist)
+            || !recordingVersionTags(title: title, artist: artist).isEmpty
     }
 
     private static func isASCIIAlnum(_ ch: Character) -> Bool {
@@ -356,14 +405,30 @@ public struct Song: Codable, Hashable, Sendable, Identifiable {
         return false
     }
 
-    /// True when this YouTube row is a studio music video (or a playlist/chart entry disguised as a
-    /// song with an explicit MV/video title or `i.ytimg.com` video thumbnail and no linked album)
-    /// that should be resolved to its official Official Audio / ATV album counterpart when
-    /// `preferMusicOnly` is enabled. Non-studio recordings (Live / Cover / Remix / Acoustic / DJ /
-    /// Karaoke / TV variety channels) are intercepted at Gate 1 and return `false`.
+    /// Single source of truth across SongRow, MiniPlayer, QueuePanel, Charts, Lyrics header, and
+    /// Full Player for whether this song displays as a 16:9 widescreen MV cover versus a 1:1 album
+    /// square. Guarantees identical cover shape for the same track on every surface in the app.
+    public var isWidescreenMVCover: Bool {
+        if Artwork.hasSquareGoogleHint(thumbnailUrl) {
+            return false
+        }
+        if Artwork.isYouTubeVideoThumbnail(thumbnailUrl) {
+            return true
+        }
+        if Artwork.hasWidescreenGoogleHint(thumbnailUrl) {
+            return true
+        }
+        return isVideo
+    }
+
+    /// True when this YouTube row is a music video (or a playlist/chart entry disguised as a song
+    /// with an explicit MV/video title or `i.ytimg.com` video thumbnail and no linked album) that
+    /// is eligible for strict official-album matching when `preferMusicOnly` is enabled.
+    /// Hard-blocked TV/variety/cover/amateur uploads are skipped immediately; Live/Instrumental/
+    /// Acoustic/Remix MVs proceed only to strict version-locked official album matching.
     public var needsOfficialAudioLookup: Bool {
         if localUri != nil || videoId.hasPrefix("src:") { return false }
-        if Self.isNonStudioRecording(title: title, artist: artist) { return false }
+        if Self.isHardNonStudioBlock(title: title, artist: artist) { return false }
         if isVideo { return true }
         // Official album-linked YouTube Music ATV tracks already carry an albumId and 1:1 art.
         guard albumId == nil else { return false }
