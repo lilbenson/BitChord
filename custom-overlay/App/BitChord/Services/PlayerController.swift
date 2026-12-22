@@ -467,12 +467,11 @@ final class PlayerController {
         return result
     }
 
-    /// A swipe on a song row: play next or add to queue, per the swipe setting.
+    /// Legacy swipe entry point kept for callers that pass a single swipe action (defaults to
+    /// Play Next now that list rows provide fixed two-way swipe gestures).
     @discardableResult
     func queueFromSwipe(_ song: Song) -> QueueEditResult {
-        let result = queue.queueFromSwipe(song)
-        announce(result, next: settings.swipeToPlayNext)
-        return result
+        playNext([song])
     }
 
     @discardableResult

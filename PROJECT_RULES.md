@@ -40,7 +40,9 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.54+ (即將打包)**
+- **v1.3.55+ (即將打包)**
+  - **移除設定頁「其他」兩項過時開關**：移除「滑動歌曲時下一首播放（`swipeToPlayNext` / `playNextOnSwipe`）」與「隱藏歌曲來源狀態（`hideSongStatus`）」，同步將 `LocalMusicRows` 改用雙向 `SwipeToQueue` 並清理 `AppSettings`、`AppSettingsKeys`、`AppSettingsTests`、`SettingsSearch`、`L10n`、`LanguageBundle` 與 `Localizable.xcstrings` 殘留鍵值（保留 `queueFromSwipe` 相容入口預設下一首播放以相容基底 `LocalMusicView.swift`）。
+- **v1.3.54 (Build 74, `bb3628d` → `dfa8d9e`)**
   - **首頁「節慶與季節應景歌單」編輯精選質感海報封面**：於 `SeasonalPlaylistService.swift` 新增可重用 `SeasonalEditorialPosterView`（12 節慶／季節 × 4 組暗調多層漸層色盤＋光暈＋幾何紋理＋13% 模糊氛圍底圖＋SF Symbol＋繁中／英文標題），套用於首頁節慶卡片與 `AlbumPlaylistScreen`／`DetailComponents` 節慶歌單頂部封面，不影響一般專輯、立即收聽與自訂歌單。
   - **「優先播放純音樂版本」智慧封面比例＋MV 官方起始封面退回與隨機影格過濾**：於 `Song.swift`（`Artwork`）與 `InnerTubeParser.swift` 嚴格過濾 `/1.jpg`–`/3.jpg`、`/hq1`–`/sd3` 等影片中段隨機截圖，強制採用 `maxresdefault.jpg` → `sddefault.jpg` → `hqdefault.jpg` → `0.jpg` 官方起始封面退回鏈；`ArtworkImage`、`PlayerArtwork`、`NowPlayingScreen`、`LandscapePlayer` 與 `DetailComponents` 依官方封面真實比例完整呈現（長方形專輯封面保留原始比例不硬切），4:3 帶黑邊縮圖僅輕度裁除上下黑邊至 16:9 保留完整主畫面。
 - **v1.3.53 (Build 73, `b63352a` → `c63452a`)**

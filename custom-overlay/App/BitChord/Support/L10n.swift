@@ -584,10 +584,6 @@ enum L10n {
     static var hebrew: String { tr("hebrew") }
     /// Hi-Res Lossless
     static var hiResLossless: String { tr("hi_res_lossless") }
-    /// Hide Song Status
-    static var hideSongStatus: String { tr("hide_song_status") }
-    /// Hides the “Playing from” or “Played by” text in the main player
-    static var hideSongStatusSubtitle: String { tr("hide_song_status_subtitle") }
     /// Hide volume bar
     static var hideVolumeBar: String { tr("hide_volume_bar") }
     /// Removes the volume slider from the main player
@@ -1236,8 +1232,6 @@ enum L10n {
     static var play: String { tr("play") }
     /// Play next
     static var playNext: String { tr("play_next") }
-    /// Play next on swipe
-    static var playNextOnSwipe: String { tr("play_next_on_swipe") }
     /// Play something to fill in the preview.
     static var playToPreview: String { tr("play_to_preview") }
     /// Play your Replay
@@ -1766,10 +1760,6 @@ enum L10n {
     static var subscriptions: String { tr("subscriptions") }
     /// Suggested
     static var suggested: String { tr("suggested") }
-    /// When disabled, swiping adds the song to the end of the queue
-    static var swipeAddsToQueue: String { tr("swipe_adds_to_queue") }
-    /// Swiping a song plays it next
-    static var swipePlaysNext: String { tr("swipe_plays_next") }
     /// Switch account
     static var switchAccount: String { tr("switch_account") }
     /// Switch using the avatar, then use this profile.

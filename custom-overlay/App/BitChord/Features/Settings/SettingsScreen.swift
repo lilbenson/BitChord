@@ -351,10 +351,6 @@ struct SettingsScreen: View {
             SettingsRow(symbol: "square.and.arrow.down", title: L10n.importData,
                         subtitle: importStatus ?? L10n.importDataSubtitle) { confirmImport = true }
 
-        case .playNextOnSwipe:
-            SettingsToggleRow(symbol: "text.line.first.and.arrowtriangle.forward", title: L10n.playNextOnSwipe,
-                              subtitle: settings.swipeToPlayNext ? L10n.swipePlaysNext : L10n.swipeAddsToQueue,
-                              isOn: $settings.swipeToPlayNext)
         case .dontRepeatSongs:
             SettingsToggleRow(symbol: "clock.arrow.circlepath", title: L10n.dontRepeatSongs,
                               subtitle: L10n.dontRepeatSongsSubtitle, isOn: $settings.dontRepeatSuggestions)
@@ -364,9 +360,6 @@ struct SettingsScreen: View {
         case .showQueueHistory:
             SettingsToggleRow(symbol: "clock.arrow.circlepath", title: L10n.showQueueHistory,
                               subtitle: L10n.showQueueHistorySubtitle, isOn: $settings.showQueueHistory)
-        case .hideSongStatus:
-            SettingsToggleRow(symbol: "eye.slash", title: L10n.hideSongStatus,
-                              subtitle: L10n.hideSongStatusSubtitle, isOn: $settings.hideSongStatus)
 
         case .appLanguage:
             SettingsRow(symbol: "globe", title: L10n.appLanguage, subtitle: AppLanguage.current().name()) {

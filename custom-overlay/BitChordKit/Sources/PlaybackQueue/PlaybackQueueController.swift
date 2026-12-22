@@ -365,10 +365,11 @@ public final class PlaybackQueueController {
         queue(songs, next: next, startIfEmpty: true)
     }
 
-    /// A swipe on a song row: "play next" or "add to queue", per the user's setting.
+    /// Legacy swipe entry point (defaults to Play Next now that list rows support fixed two-way
+    /// swipe gestures).
     @discardableResult
     public func queueFromSwipe(_ song: Song) -> QueueEditResult {
-        settings.swipeToPlayNext ? playNext(song) : addToQueue(song)
+        playNext(song)
     }
 
     private func queue(_ songs: [Song], next: Bool, startIfEmpty: Bool) -> QueueEditResult {

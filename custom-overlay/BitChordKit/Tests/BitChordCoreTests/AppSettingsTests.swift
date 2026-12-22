@@ -36,7 +36,6 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(s.autoplay)
         XCTAssertFalse(s.shuffleEnabled)
         XCTAssertEqual(s.repeatMode, .off)
-        XCTAssertFalse(s.swipeToPlayNext)
         XCTAssertFalse(s.dontRepeatSuggestions)
         XCTAssertFalse(s.preferMusicOnly)
         XCTAssertTrue(s.smartVersionAlignment)
@@ -55,7 +54,6 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertFalse(s.reduceDynamicBlur)
         XCTAssertFalse(s.hideVolumeBar)
         XCTAssertFalse(s.showQueueHistory)
-        XCTAssertTrue(s.hideSongStatus)
         XCTAssertTrue(s.fullBleedArtwork)
         XCTAssertFalse(s.legacyMeshGradient)
         XCTAssertEqual(s.lastPlayerScreen, .main)
@@ -133,7 +131,6 @@ final class AppSettingsTests: XCTestCase {
         s.autoplay = false
         s.shuffleEnabled = true
         s.repeatMode = .all
-        s.swipeToPlayNext = true
         s.dontRepeatSuggestions = true
         s.preferMusicOnly = true
         s.smartVersionAlignment = false
@@ -151,7 +148,6 @@ final class AppSettingsTests: XCTestCase {
         s.reduceDynamicBlur = true
         s.hideVolumeBar = true
         s.showQueueHistory = true
-        s.hideSongStatus = true
         s.fullBleedArtwork = false
         s.legacyMeshGradient = true
         s.lastPlayerScreen = .lyrics
@@ -227,7 +223,6 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertFalse(r.autoplay)
         XCTAssertTrue(r.shuffleEnabled)
         XCTAssertEqual(r.repeatMode, .all)
-        XCTAssertTrue(r.swipeToPlayNext)
         XCTAssertTrue(r.dontRepeatSuggestions)
         XCTAssertTrue(r.preferMusicOnly)
         XCTAssertFalse(r.smartVersionAlignment)
@@ -245,7 +240,6 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(r.reduceDynamicBlur)
         XCTAssertTrue(r.hideVolumeBar)
         XCTAssertTrue(r.showQueueHistory)
-        XCTAssertTrue(r.hideSongStatus)
         XCTAssertFalse(r.fullBleedArtwork)
         XCTAssertTrue(r.legacyMeshGradient)
         XCTAssertEqual(r.lastPlayerScreen, .lyrics)

@@ -1,6 +1,7 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+- 移除設定頁「其他」區塊中兩項已過時／無效的開關：「滑動歌曲時下一首播放」（歌曲列已固定支援右拉下一首播放、左拉加入佇列雙向滑動）與「隱藏歌曲來源狀態」（播放器早已移除該提示文字），同步清理 `AppSettings`、`AppSettingsKeys`、`SettingsSearch`、`L10n`、`LanguageBundle`、`Localizable.xcstrings` 與 `LocalMusicRows` 殘留鍵值，剩餘項目排版、分隔線與圓角維持自然對齊
 
 ## [1.3.54] - 2026-12-22
 - 首頁「節慶與季節應景歌單」升級為 Apple Music / Spotify 編輯精選質感海報封面（`SeasonalEditorialPosterView`）：汰換雜亂的 YouTube 四格拼貼縮圖，為 8 大節慶（含聖誕酒紅×松綠×冬夜靛藍等）與四季各自設計 4 組暗調多層漸層色盤、柔和光暈、極簡幾何紋理、13% 模糊氛圍底圖、對應 SF Symbol 與繁體中文／英文標題（不印簡體字），同步套用於首頁橫向卡片與點進該節慶歌單後的直橫向頂部封面，不影響「專輯和單曲」、「立即收聽」與自訂歌單的真實封面

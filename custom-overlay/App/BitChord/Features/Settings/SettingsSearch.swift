@@ -59,7 +59,7 @@ enum SettingsRowID: String, CaseIterable, Hashable {
     // Your data
     case replay, workOutGenres, exportData, importData
     // Miscellaneous
-    case playNextOnSwipe, dontRepeatSongs, hideVolumeBar, showQueueHistory, hideSongStatus
+    case dontRepeatSongs, hideVolumeBar, showQueueHistory
     // Language
     case appLanguage
     // Advanced
@@ -186,11 +186,9 @@ enum SettingsCatalog {
                 row(.importData, L10n.importData, "backup", "restore"),
             ]),
             SettingsGroupSpec(id: "miscellaneous", header: L10n.miscellaneous, rows: [
-                row(.playNextOnSwipe, L10n.playNextOnSwipe, "swipe", "queue"),
                 row(.dontRepeatSongs, L10n.dontRepeatSongs, "radio", "suggestions"),
                 row(.hideVolumeBar, L10n.hideVolumeBar, "volume", "player"),
                 row(.showQueueHistory, L10n.showQueueHistory, "player", "queue", "history", "previously played"),
-                row(.hideSongStatus, L10n.hideSongStatus, "player", "playing from", "played by"),
             ]),
             SettingsGroupSpec(id: "language", header: L10n.language, rows: [
                 row(.appLanguage, L10n.appLanguage, "locale", "translate"),

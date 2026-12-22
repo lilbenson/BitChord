@@ -182,11 +182,6 @@ public final class AppSettings {
         didSet { write(.repeatMode, repeatMode.rawValue) }
     }
 
-    /// Swiping a song row plays it next instead of adding it to the end of the queue.
-    public var swipeToPlayNext: Bool = false {
-        didSet { write(.swipeToPlayNext, swipeToPlayNext) }
-    }
-
     /// Once a song has been suggested or played this session, autoplay won't offer it again.
     public var dontRepeatSuggestions: Bool = false {
         didSet { write(.dontRepeatSuggestions, dontRepeatSuggestions) }
@@ -305,13 +300,6 @@ public final class AppSettings {
     /// Shows up to 25 previously played songs above Now playing in the queue.
     public var showQueueHistory: Bool = false {
         didSet { write(.showQueueHistory, showQueueHistory) }
-    }
-
-    /// Hides the "Playing from" caption at the top of the player. On by default: the player
-    /// doesn't render that line at all (see NowPlayingScreen / LandscapePlayer), so this only
-    /// records the preference if the caption ever comes back.
-    public var hideSongStatus: Bool = true {
-        didSet { write(.hideSongStatus, hideSongStatus) }
     }
 
     /// Cover art as a full-bleed banner off the top of the screen rather than a square card.
@@ -912,7 +900,6 @@ public final class AppSettings {
         autoplay = readBool(.autoplay, default: true)
         shuffleEnabled = readBool(.shuffleEnabled, default: false)
         repeatMode = RepeatMode(rawValue: readInt(.repeatMode, default: RepeatMode.off.rawValue)) ?? .off
-        swipeToPlayNext = readBool(.swipeToPlayNext, default: false)
         dontRepeatSuggestions = readBool(.dontRepeatSuggestions, default: false)
         preferMusicOnly = readBool(.preferMusicOnly, default: false)
         smartVersionAlignment = readBool(.smartVersionAlignment, default: true)
@@ -938,7 +925,6 @@ public final class AppSettings {
         reduceDynamicBlur = readBool(.reduceDynamicBlur, default: false)
         hideVolumeBar = readBool(.hideVolumeBar, default: false)
         showQueueHistory = readBool(.showQueueHistory, default: false)
-        hideSongStatus = readBool(.hideSongStatus, default: true)
         fullBleedArtwork = readBool(.fullBleedArtwork, default: true)
         legacyMeshGradient = readBool(.legacyMeshGradient, default: false)
         lastPlayerScreen = readEnum(.lastPlayerScreen, default: .main)
