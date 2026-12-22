@@ -1,6 +1,8 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+
+## [1.3.56] - 2026-12-22
 - 建立「雙層持久化無損快取」讓聽過的歌曲免重複搜尋比對、秒切無損且不重複消耗外掛次數：
   - 第一層永久無損配對磁碟快取（`PersistentLosslessMatchStore`，存於 `Application Support/LosslessMatchCache/matches.json`，最多 2,000 筆且跨 App 重啟與 SideStore 更新保留）：只永久記錄成功匹配的 `(matchedSourceID, externalTrackID, qualityInfo, matchedTitle)`，絕不永久快取失敗結果；同次啟動直接複用有效串流網址（0 次請求），重開 App 後網址過期則直接以 `externalTrackID` 一步向來源呼叫 `/stream/<id>` 跳過搜尋與模糊比對（僅於回傳 HTTP 404 時自動淘汰並無縫退回正常搜尋）
   - 第二層本機無損音檔 LRU 磁碟快取（`LosslessAudioFileCache`，存於 `Application Support/LosslessAudioCache/`，上限 2 GB 且保留至少 1 GB 裝置剩餘空間、跨更新保留）：無損升級完成後於背景低干擾下載完整音檔並通過大小／Content-Length／FLAC 等標頭完整性校驗，再次播放直接回傳本地 `file://` 秒播無損（0 ms、0 次查詢）；同時將既有串流快取 `audioCacheLimitBytes` 預設值一次性由 512 MB 放寬至 2 GB 並支援識別 `#hifi-m*` 手動指定版本
