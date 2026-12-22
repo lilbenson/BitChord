@@ -735,18 +735,24 @@ private struct Docked: ViewModifier {
             let window = open.offsetBy(dx: origin.x, dy: origin.y - frame.stageOffset)
             let placed = frame.artwork(open: window, shape: shape, pose: pose)
             let rect = placed.rect
-            content
-                .frame(width: rect.width, height: rect.height)
-                #if DEBUG
-                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { dock.probeShown[shape.role] = $0 }
-                #endif
-                .modifier(BannerDissolve(share: shape.dissolves ? placed.dissolve : nil))
-                .clipShape(RoundedRectangle(cornerRadius: placed.corner, style: .continuous))
-                .shadow(color: .black.opacity(0.35 * placed.shadow), radius: 14 * placed.shadow, y: 8 * placed.shadow)
-                .animation(.easeOut(duration: 0.25), value: shape.castsShadow)
-                .scaleEffect(placed.scale)
-                .offset(placed.offset)
-                .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
+            // Apply horizontal/vertical skip drag offset to a fixed full-width centered stage
+            // rather than directly to the variable-width artwork view so 1:1 <-> portrait/16:9
+            // switches never drift off-center or snap back from the leading edge.
+            ZStack {
+                content
+                    .frame(width: rect.width, height: rect.height)
+                    #if DEBUG
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { dock.probeShown[shape.role] = $0 }
+                    #endif
+                    .modifier(BannerDissolve(share: shape.dissolves ? placed.dissolve : nil))
+                    .clipShape(RoundedRectangle(cornerRadius: placed.corner, style: .continuous))
+                    .shadow(color: .black.opacity(0.35 * placed.shadow), radius: 14 * placed.shadow, y: 8 * placed.shadow)
+                    .animation(.easeOut(duration: 0.25), value: shape.castsShadow)
+                    .scaleEffect(placed.scale)
+                    .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .offset(placed.offset)
                 #if DEBUG
                 .onChange(of: rect, initial: true) { _, rect in
                     dock.probeArt[shape.role] = rect

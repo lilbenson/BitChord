@@ -21,9 +21,14 @@
    - **除非使用者在該輪對話中明確點名授權修改**，否則後續任何 UI、歌詞、動畫或一般功能修改**嚴格禁止觸碰、重構或順手調整**以下模組與檔案：
      - 雙層持久化快取與快取層：`PersistentLosslessMatchStore.swift`、`LosslessAudioFileCache.swift`、`LosslessResolutionCache.swift`、`PlaybackSourceFactory.swift`
      - 無損升級排程、來源預熱、第一順位深挖重試、次要來源熔斷與熱切換交接：`QualityUpgradeController.swift`、`SourceResolver.swift`、`SourceWarmupManager.swift`、`SourceEnvironment.swift`、`AddonClient.swift`、`AddonSource.swift`、`SharedCalls.swift`、`AudioPlayerEngine+Swap.swift`、`ManualLosslessMappingStore.swift`
-3. **識別資訊**：絕不改動 Bundle ID（`com.music.bitchord`）。
-4. **已穩定修正的佈局與功能**：絕不隨意重構或破壞 `RootTabView`／`MiniPlayer` 的硬體底欄 `safeAreaInset` 與鍵盤避讓邏輯、歌單直向搜尋框防遮擋 `scrollTo("search")`、搜尋收合動畫、設定頁空間音訊位置、Cover Flow、首頁節慶歌單與排行榜。
-5. **最小幅度修改與機密保護**：僅修改本次任務相關檔案；嚴禁提交或推送 `.env`、`.cm_last_build` 或任何 API Token。
+3. **【已驗收 Perfect 永久凍結禁區】純音樂配對守門員與全介面真實比例 UI**：
+   - 以下模組已於真機驗收通過（Perfect），**未經使用者明確點名授權一律禁止改動**：
+     - **跨語系 `browseId` 配對守門員與快取**：`Song.swift`（版本標記／非錄音室攔截）、`TrackMatcher.swift`（全員歌手與 `browseId` 嚴格比對）、`YTMusicRepository.swift`（`hl=en`/`gl=US` 跨語系備援）、`AudioVersionMatchCache.swift`（版本／TTL／LRU 自動清理快取）。
+     - **歌單列表（`SongRow`）與底部 `MiniPlayer` 真實比例排版**：支援 1:1 專輯、16:9 橫式 MV、直式官方專輯完整呈現不裁切、固定槽位歌名對齊、無灰框鬼影（`SongRow.swift`、`ArtworkImage.swift`、`MiniPlayer.swift`）。
+     - **主播放頁 1:1 滿版大封面原始尺寸、直式封面無灰框鬼影呈現、以及封面 ↔ 歌詞頁轉場動畫**（`NowPlayingScreen.swift`、`PlayerArtwork.swift`、`NowPlayingMotion`）。
+4. **識別資訊**：絕不改動 Bundle ID（`com.music.bitchord`）。
+5. **已穩定修正的佈局與功能**：絕不隨意重構或破壞 `RootTabView`／`MiniPlayer` 的硬體底欄 `safeAreaInset` 與鍵盤避讓邏輯、歌單直向搜尋框防遮擋 `scrollTo("search")`、搜尋收合動畫、設定頁空間音訊位置、Cover Flow、首頁節慶歌單與排行榜。
+6. **最小幅度修改與機密保護**：僅修改本次任務相關檔案；嚴禁提交或推送 `.env`、`.cm_last_build` 或任何 API Token。
 
 ## 3. SideStore 發布與 CI 規則
 - **繁體中文更新說明＋版號遞增**：
@@ -45,7 +50,10 @@
 ## 5. 目前進度追蹤
 
 ### 已完成並已打包發布於 `custom-ui-1.3.4`
-- **v1.3.63+ (即將打包)**
+- **v1.3.64+ (即將打包)**
+  - **更新 `PROJECT_RULES.md` 永久凍結禁區**：正式將已驗收通過（Perfect）的歌單列表（`SongRow`）／`MiniPlayer` 真實比例排版與文字對齊、主播放頁 1:1 滿版大封面／直式封面無灰框／封面↔歌詞轉場動畫，以及跨語系 `browseId` 配對守門員與 `AudioVersionMatchCache` 列入永久凍結禁區。
+  - **修復主播放頁左右滑動切歌偏左跳回與新舊歌名／封面疊影**：移除 `PortraitPlayer.mainBlock` 外層 `VStack` 會造成座標左偏漂移的 `.animation(..., value: artSize)`；將水平滑動位移（`placed.offset`）改套於 `PlayerDock` 固定滿寬置中舞台外層；切歌瞬間以無動畫重設 `swipeTranslation` 並於 `PortraitArtworkOverlay` 切換新曲目時停用 `rect` 座標補間（保留同曲封面↔歌詞與同曲 16:9→1:1 升級動畫）；移除 `PlayerCredits` 造成新舊文字重疊的 `.animation(..., value: title/artist)` 並補 `.contentTransition(.identity)`，同時移除 `PlayerSleeve` 切圖交叉疊影動畫。
+- **v1.3.63 (Build 83, `56f961f` → `0fdcc61`)**
   - **純 UI 修復 3 項封面真實比例與 Cover Flow 滑動 Bug**：`HomeShelves.swift` Cover Flow 統一水平吸附槽位寬度（上限 `268pt`）＋`.viewAligned(limitBehavior: .never)` 徹底解決 16:9 MV 卡片吸附卡住；`PlayerArtwork.swift`／`NowPlayingScreen.swift` 讓 `fittedSize` 貼合直式專輯真實比例並於載圖後移除 `PlayerSleeve` 底層 `Color.black.opacity(0.18)` 消除 1:1 灰框鬼影（標準 1:1 專輯滿版尺寸與轉場動畫不變）；`ArtworkImage.swift`／`MiniPlayer.swift`／`SongRow.swift` 依真實圖片比例呈現直式專輯、1:1 與 16:9（外框槽位對齊且零灰邊）。
 - **v1.3.62 (Build 82, `b50ef2a` → `eb2beb2`)**
   - **首頁「立即收聽 → 最近播放」Cover Flow 真實比例自適應＋純音樂一致規則**：於 `HomeShelves.swift` 新增 `RecentCoverFlowCard`／`AdaptiveCoverFlowArtworkCard`，固定輪播區間高度並依圖片真實比例動態計算 1:1 專輯、16:9 MV 與直式（9:16／3:4）卡片寬度（含寬高保護與自適應底部漸層白字資訊層），完整保留 3D 滑動與置中吸附手感並與 `AudioVersionMatchCache` 同步就地翻牌。

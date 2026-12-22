@@ -312,7 +312,6 @@ struct PlayerSleeve: View {
                     Image(uiImage: image)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
-                        .transition(.opacity)
                 } else {
                     Image(systemName: AppSymbol.musicNote)
                         .font(.system(size: 40, weight: .medium))
@@ -331,8 +330,7 @@ struct PlayerSleeve: View {
                 }
             }
             .clipped()
-            .animation(.easeOut(duration: 0.25), value: image == nil)
-            .animation(.easeInOut(duration: 0.28), value: imageURL)
+            .animation(.easeOut(duration: 0.18), value: image == nil)
     }
 }
 

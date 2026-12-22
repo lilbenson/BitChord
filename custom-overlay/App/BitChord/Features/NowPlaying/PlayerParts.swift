@@ -151,7 +151,10 @@ struct PlayerCredits: View {
             }
             .padding(.trailing, staticTitle ? 12 : 0)
             .clipped()
-            .animation(.easeInOut(duration: 0.25), value: "\(song.title)\u{1F}\(song.artist)")
+            // Update track title & artist crisply without cross-dissolve so old & new titles never
+            // ghost/overlap on top of each other during track skips (preserving marquee scroll).
+            .contentTransition(.identity)
+            .animation(nil, value: "\(song.title)\u{1F}\(song.artist)")
             if app.accounts.isSignedIn && song.localUri == nil {
                 let liked = player.likeStatus(of: song) == .like
                 Button {

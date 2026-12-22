@@ -515,7 +515,7 @@ private struct PortraitPlayer: View {
             VStack(spacing: 0) {
                 Spacer().frame(height: dynamicTopPad)
                 sleeve(size: artSize)
-                    .frame(maxWidth: .infinity, alignment: .center)
+                    .frame(width: geo.size.width, height: artSize.height, alignment: .center)
                 // Absorbs remaining room between the artwork and credits so the credits,
                 // lyric+scrubber, and transport blocks stay aligned with equal spacing.
                 Spacer(minLength: minGap)
@@ -528,7 +528,6 @@ private struct PortraitPlayer: View {
                     ))
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
-            .animation(reduceAnimation || router.nowPlaying.isMoving ? nil : NowPlayingMotion.aspectMorph, value: artSize)
         }
         .contentShape(Rectangle())
         .gesture(artworkDrag)
@@ -735,19 +734,30 @@ private struct PortraitPlayer: View {
     }
 
     private func endSwipe(_ translation: CGFloat) {
-        switch PlayerSkipSwipe.outcome(translation: translation, controlsLocked: player.controlsLocked, rightToLeft: layoutDirection == .rightToLeft) {
+        let outcome = PlayerSkipSwipe.outcome(
+            translation: translation,
+            controlsLocked: player.controlsLocked,
+            rightToLeft: layoutDirection == .rightToLeft
+        )
+        switch outcome {
         case .next:
             Haptics.shared.play(.skipNext)
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) { model.swipeTranslation = 0 }
             player.next()
         case .previous:
             Haptics.shared.play(.skipPrevious)
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) { model.swipeTranslation = 0 }
             player.previous()
         case .blocked:
             player.notice = QueueNotice(message: L10n.listenTogetherHostOnlyNotice, symbol: nil)
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) { model.swipeTranslation = 0 }
         case .none:
-            break
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) { model.swipeTranslation = 0 }
         }
-        withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { model.swipeTranslation = 0 }
     }
 
     private func endVertical(_ value: DragGesture.Value) {
@@ -879,9 +889,15 @@ private struct PortraitArtworkOverlay: View {
 
     @Environment(PlayerController.self) private var player
     @Environment(AppRouter.self) private var router
+    /// Tracks the active queue entry so track-to-track skips snap cleanly to the new cover's exact
+    /// centered bounds on frame 0 without animating horizontally from the previous track's width,
+    /// while preserving Cover ↔ Lyrics transitions and same-track 16:9 -> 1:1 morph animations.
+    @State private var settledTrackKey: String = ""
 
     var body: some View {
         let surface: ArtworkSurface = main ? .card : .thumb
+        let trackKey = song.queueEntryId ?? song.videoId
+        let isTrackSwitch = !settledTrackKey.isEmpty && settledTrackKey != trackKey
         GeometryReader { proxy in
             if let slot = slots.last(where: { $0.surface == surface }) {
                 let rect = proxy[slot.bounds]
@@ -895,7 +911,7 @@ private struct PortraitArtworkOverlay: View {
                     scale: PlayerArtworkPose.portraitScale(isPlaying: player.playWhenReady),
                     offset: CGSize(width: PlayerSkipSwipe.artworkOffset(translation: model.swipeTranslation), height: -model.queuePull * 36)
                 ) : .rest
-                let rectAnimation: Animation? = (reduceAnimation || router.nowPlaying.isMoving)
+                let rectAnimation: Animation? = (reduceAnimation || router.nowPlaying.isMoving || isTrackSwitch)
                     ? nil
                     : (model.isPaneTransitioning ? NowPlayingMotion.collapse : NowPlayingMotion.aspectMorph)
                 ZStack {
@@ -915,10 +931,13 @@ private struct PortraitArtworkOverlay: View {
                         .animation(reduceAnimation || router.nowPlaying.isMoving ? nil : NowPlayingMotion.collapse, value: main)
                         .animation(rectAnimation, value: rect)
                         .animation(reduceAnimation ? nil : .spring(response: 0.55, dampingFraction: 0.62), value: player.playWhenReady)
-                        .transition(.opacity)
+                        .transaction { if isTrackSwitch { $0.animation = nil } }
                     }
                 }
             }
+        }
+        .onChange(of: trackKey, initial: true) { _, next in
+            settledTrackKey = next
         }
         .allowsHitTesting(false)
     }

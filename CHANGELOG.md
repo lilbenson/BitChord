@@ -1,6 +1,10 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+- 正式將已驗收通過（Perfect）的歌單列表（`SongRow`）／`MiniPlayer` 真實比例排版、主播放頁 1:1 滿版大封面／直式無灰框／封面↔歌詞轉場、以及跨語系 `browseId` 配對守門員與 `AudioVersionMatchCache` 寫入 `PROJECT_RULES.md` 永久凍結禁區
+- 修復主播放頁左右滑動切歌（1:1 ↔ 直式／橫式）時的 2 項過渡迴歸問題：
+  - 根治切歌瞬間新封面先偏左卡邊再跳回正中：移除 `PortraitPlayer.mainBlock` 外層 `VStack` 引發左緣座標漂移的 `.animation(..., value: artSize)`，將滑動位移（`offset`）改套於 `PlayerDock` 固定滿寬置中舞台外層；切歌放手立即無動畫歸零 `swipeTranslation` 並於 `PortraitArtworkOverlay` 切換新曲目時停用 `rect` 座標補間，確保任何比例封面進場首幀即精準置中（同時保留同曲封面↔歌詞轉場與同曲 16:9→1:1 升級變形）
+  - 根治切歌瞬間新舊歌名重疊疊影與封面交叉殘影：移除 `PlayerCredits` 造成雙文字重疊的 `.animation(.easeInOut(duration: 0.25), value: title/artist)` 並鎖定 `.contentTransition(.identity)` 瞬切更新；移除 `PlayerSleeve` 切圖交叉疊影動畫，確保新舊封面嚴格分離無殘影
 
 ## [1.3.63] - 2026-12-22
 - 修復首頁「最近播放」Cover Flow 遇 16:9 橫向 MV 卡片卡住滑不過去的問題（`HomeShelves.swift`）：將輪播每卡外框統一為一致的水平吸附槽位寬度（上限約 `268pt`，不再撐寬至 `336pt`）並啟用 `.scrollTargetBehavior(.viewAligned(limitBehavior: .never))`，1:1、16:9 MV 與直式封面於槽位內依真實比例置中完整呈現且陰影貼合圖片實邊，輕滑與快滑皆絲滑順暢
