@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.53",
-      "versionDate": "2026-12-21T21:29:11Z",
-      "versionDescription": "- 優化無損來源升級策略為「第一順位深挖重試 ＋ 次要來源短超時熔斷」：升級時優先鎖定排序第 1 的來源（如 `Muzo Data`），原標題未命中時先留在第一順位以濾除 `feat.`／`合作演出`／`Official MV`／`From` 等括號與後綴的乾淨標題重試，遇冷啟動網路瞬斷或暫時性錯誤再補一次 `0.7s` 短延遲重試，確認無此曲才往後詢問其他來源；第 2 順位以後的次要來源單次超時壓短至 `2.8s`，連續失敗／超時／空結果達 2 次（或出現 `SESSION EXPIRED`）即於本次啟動週期內自動冷卻跳過 15 分鐘\n- 全面強化設定頁「優先播放純音樂版本（`preferMusicOnly`）」開關：開啟時熱門排行榜（台灣／全球／日韓／華語／飆升榜）從源頭改抓 YouTube Music 官方「純歌曲榜（Top Songs）」並避開 `TOP 100 VIDEOS` MV 榜、自動將榜單／節慶歌單／一般歌單與搜尋曲目混入的 MV（含偽裝為歌曲的 MV 標題或 `i.ytimg.com` 影片縮圖）強制對應替換為官方純音軌（ATV），且轉換完成後立即重新觸發無損來源升級；同時在排行榜、歌單歌曲列（`SongRow`）、MiniPlayer 與直橫向播放頁全面強制 1:1 正方形滿版裁切封面並自動放大裁除 YouTube 4:3 縮圖的上下黑邊（關閉開關時維持原本行為）",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.53-73.ipa",
-      "size": 35835910,
+      "version": "1.3.54",
+      "versionDate": "2026-12-22T13:10:35Z",
+      "versionDescription": "- 首頁「節慶與季節應景歌單」升級為 Apple Music / Spotify 編輯精選質感海報封面（`SeasonalEditorialPosterView`）：汰換雜亂的 YouTube 四格拼貼縮圖，為 8 大節慶（含聖誕酒紅×松綠×冬夜靛藍等）與四季各自設計 4 組暗調多層漸層色盤、柔和光暈、極簡幾何紋理、13% 模糊氛圍底圖、對應 SF Symbol 與繁體中文／英文標題（不印簡體字），同步套用於首頁橫向卡片與點進該節慶歌單後的直橫向頂部封面，不影響「專輯和單曲」、「立即收聽」與自訂歌單的真實封面\n- 優化「優先播放純音樂版本」的智慧封面比例與 MV 官方起始封面退回機制：改為依據官方專輯／單曲封面真實長寬比智慧呈現（1:1 維持正方形；原設計即為長方形的官方封面於播放頁大封面與專輯詳情頁完整保留原始比例並搭配圓角陰影與模糊襯底，歌曲列與 MiniPlayer 亦不暴力硬切主體）；針對無官方專輯版、僅有 MV 的曲目（如亞洲榜／獨立單曲），嚴格過濾 YouTube 影片中段隨機截圖（`/1.jpg`–`/3.jpg`、`/hq1`–`/hq3`、`/mq1`–`/mq3`、`/sd1`–`/sd3`），強制採用官方自訂起始封面並依序走 `maxresdefault.jpg` → `sddefault.jpg` → `hqdefault.jpg` → `0.jpg` 退回鏈，且針對 4:3 帶上下黑邊縮圖僅輕度裁除上下黑邊、保留完整 16:9 主畫面",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.54-74.ipa",
+      "size": 35907134,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.54",
+          "buildVersion": "74",
+          "date": "2026-12-22T13:10:35Z",
+          "localizedDescription": "- 首頁「節慶與季節應景歌單」升級為 Apple Music / Spotify 編輯精選質感海報封面（`SeasonalEditorialPosterView`）：汰換雜亂的 YouTube 四格拼貼縮圖，為 8 大節慶（含聖誕酒紅×松綠×冬夜靛藍等）與四季各自設計 4 組暗調多層漸層色盤、柔和光暈、極簡幾何紋理、13% 模糊氛圍底圖、對應 SF Symbol 與繁體中文／英文標題（不印簡體字），同步套用於首頁橫向卡片與點進該節慶歌單後的直橫向頂部封面，不影響「專輯和單曲」、「立即收聽」與自訂歌單的真實封面\n- 優化「優先播放純音樂版本」的智慧封面比例與 MV 官方起始封面退回機制：改為依據官方專輯／單曲封面真實長寬比智慧呈現（1:1 維持正方形；原設計即為長方形的官方封面於播放頁大封面與專輯詳情頁完整保留原始比例並搭配圓角陰影與模糊襯底，歌曲列與 MiniPlayer 亦不暴力硬切主體）；針對無官方專輯版、僅有 MV 的曲目（如亞洲榜／獨立單曲），嚴格過濾 YouTube 影片中段隨機截圖（`/1.jpg`–`/3.jpg`、`/hq1`–`/hq3`、`/mq1`–`/mq3`、`/sd1`–`/sd3`），強制採用官方自訂起始封面並依序走 `maxresdefault.jpg` → `sddefault.jpg` → `hqdefault.jpg` → `0.jpg` 退回鏈，且針對 4:3 帶上下黑邊縮圖僅輕度裁除上下黑邊、保留完整 16:9 主畫面",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.54-74.ipa",
+          "size": 35907134,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.53",
           "buildVersion": "73",
