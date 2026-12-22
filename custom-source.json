@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.57",
-      "versionDate": "2026-12-22T14:45:41Z",
-      "versionDescription": "- 徹底修復自動無損升級「卡滿約 30 秒不升級，但『切換無損版本』已提前打勾、音訊管線仍停在有損 AAC」Bug：\n  - 修復 `AudioPlayerEngine+Swap.swift` 在 8 秒無縫預載（`crossOver`）未就緒時直接靜默放棄交接、未退回可靠切軌的致命缺陷：調整初始 cue 前導（`2.5s`）與最小緩衝門檻（`1.0s`）提升一次交接成功率，若 8 秒仍未完成無縫切換則以 120ms 淡出並自動退回與手動切換一致的 `load(item, startingAt: position)` 可靠切軌路徑，保留當前播放秒數將無損音軌確實送入音訊管線\n  - 修復 `QualityUpgradeController.watch` 未偵測交換已中止而盲轉 `swapTimeout (18s) + watchTimeout (10s) = 28s` 的 30 秒卡頓，收斂交接逾時為 `swapTimeout = 10s`／`watchTimeout = 6s`／`proveTimeout = 9s`／`proveStall = 6s`／`proveCeiling = 25s` 並加入 1.5 秒異常中止快檢，手動切換亦改為確認管線實際切換成功才標記 `.upgraded`\n  - 延後 `LosslessAudioFileCache` 第二層本機無損檔背景下載時機：新增 `scheduleDelayedLosslessFileCache`，必須等待音訊管線實際確認切為無損並穩定播放滿 `2.5 秒`（非緩衝、非交接中）後才啟動下載，杜絕與播放器搶頻寬與連線池\n  - 統一「切換無損版本」勾選狀態與音訊管線真實狀態：`SourceResolver` 查到候選改記為 `pending`（`recordCandidate`），僅在音訊管線確認成功切換無損後才升格為 `active`（`confirmCandidateAsActive`）；交接失敗或回退立即清除勾選；`LosslessVersionPickerSheet` 嚴格比對 `PlayerQuality.isCurrentlyLossless` 且允許點擊已匹配版本強制重新套用進管線",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.57-77.ipa",
-      "size": 36033580,
+      "version": "1.3.58",
+      "versionDate": "2026-12-22T15:11:30Z",
+      "versionDescription": "- 純 UI 層修復播放頁「封面 ↔ 歌詞」切換疊影、跑馬燈裁切跳位與動畫不同步（完全不動音質升級、快取與播放核心）：\n  - 消除雙標題正面重疊與長歌名跑馬燈跳位：移除封面大標題與歌詞頂部精簡標題共用 `matchedGeometryEffect + .transition(.identity)` 造成的 100% 不透明度正面碰撞，改為互斥的快退（`0.08s`）／緩進（延遲 `0.11s`、`0.20s` 淡入）時序並加上 `.clipped()` 防溢出；轉場期間（`0.35s`）即刻無動畫鎖定跑馬燈於起點對齊不邊飛邊滾，定位後再恢復捲動\n  - 統一轉場動畫曲線與封面幾何錨點：將 `PortraitPlayer` 內切換容器由 `Group` 改為 `ZStack(alignment: .top)` 徹底消除轉場瞬間高度平分導致封面偏左縮成約 2/3 再跳回置中的現象；統一封面縮放、按鈕、底部控制列與歌詞容器至同一條 `.spring(response: 0.34, dampingFraction: 0.88)` 曲線同步進退；將進度條上方單行歌詞預覽與地球／翻譯按鈕改為互斥淡出，消除彼此穿插殘影\n  - 降低雙語歌詞轉場瞬間的重繪負載：保持動態背景獨立於切換排版樹之外並以 `.compositingGroup()` 整體淡出退場歌詞層，不再於切換瞬間開關每行 `blurEnabled` 觸發大量 400ms 即時高斯模糊重算，確保開啟雙語翻譯與長歌名快速來回切換依然流暢穩定",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.58-78.ipa",
+      "size": 36037235,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.58",
+          "buildVersion": "78",
+          "date": "2026-12-22T15:11:30Z",
+          "localizedDescription": "- 純 UI 層修復播放頁「封面 ↔ 歌詞」切換疊影、跑馬燈裁切跳位與動畫不同步（完全不動音質升級、快取與播放核心）：\n  - 消除雙標題正面重疊與長歌名跑馬燈跳位：移除封面大標題與歌詞頂部精簡標題共用 `matchedGeometryEffect + .transition(.identity)` 造成的 100% 不透明度正面碰撞，改為互斥的快退（`0.08s`）／緩進（延遲 `0.11s`、`0.20s` 淡入）時序並加上 `.clipped()` 防溢出；轉場期間（`0.35s`）即刻無動畫鎖定跑馬燈於起點對齊不邊飛邊滾，定位後再恢復捲動\n  - 統一轉場動畫曲線與封面幾何錨點：將 `PortraitPlayer` 內切換容器由 `Group` 改為 `ZStack(alignment: .top)` 徹底消除轉場瞬間高度平分導致封面偏左縮成約 2/3 再跳回置中的現象；統一封面縮放、按鈕、底部控制列與歌詞容器至同一條 `.spring(response: 0.34, dampingFraction: 0.88)` 曲線同步進退；將進度條上方單行歌詞預覽與地球／翻譯按鈕改為互斥淡出，消除彼此穿插殘影\n  - 降低雙語歌詞轉場瞬間的重繪負載：保持動態背景獨立於切換排版樹之外並以 `.compositingGroup()` 整體淡出退場歌詞層，不再於切換瞬間開關每行 `blurEnabled` 觸發大量 400ms 即時高斯模糊重算，確保開啟雙語翻譯與長歌名快速來回切換依然流暢穩定",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.58-78.ipa",
+          "size": 36037235,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.57",
           "buildVersion": "77",
