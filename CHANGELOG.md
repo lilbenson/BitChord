@@ -1,6 +1,8 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+
+## [1.3.55] - 2026-12-22
 - 移除設定頁「其他」區塊中兩項已過時／無效的開關：「滑動歌曲時下一首播放」（歌曲列已固定支援右拉下一首播放、左拉加入佇列雙向滑動）與「隱藏歌曲來源狀態」（播放器早已移除該提示文字），同步清理 `AppSettings`、`AppSettingsKeys`、`SettingsSearch`、`L10n`、`LanguageBundle`、`Localizable.xcstrings` 與 `LocalMusicRows` 殘留鍵值，剩餘項目排版、分隔線與圓角維持自然對齊
 
 ## [1.3.54] - 2026-12-22
