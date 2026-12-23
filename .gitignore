@@ -45,3 +45,7 @@ opencode.json
 
 # Vercel
 .vercel
+
+# Graphify local knowledge graph
+graphify-out/
+
