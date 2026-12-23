@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.65",
-      "versionDate": "2026-12-23T18:42:08Z",
-      "versionDescription": "- PlayerParts：拆分 PlayerQualityScrubberHost 與 PlayerOutputCaptionHost，隔離升級與輸出狀態訂閱，切斷 PlayerDeck／PlayerActions 連鎖重繪\n- NowPlayingScreen：將 player.currentStream 監聽抽離至 0x0 空子視圖 PlayerStreamChangeObserver，避免升級切換串流時重算整座播放頁（不更動封面尺寸與轉場動畫）\n- LosslessUpgradeDiagnostics：AudioRouteLosslessGate 改為事件驅動快取，僅於首次或 routeChangeNotification 時更新，消除主執行緒重複 AVAudioSession IPC\n- SegmentedAudioSource：將分片掃描併發由 64 收斂為 14 並改以 .utility 優先級執行，降低升級瞬間 CPU／排程尖峰\n- LosslessAudioFileCache：將 cacheInBackgroundIfEligible 的 hasValidFile 與磁碟空間查詢移入既有背景 .utility Task，移除主執行緒同步磁碟呼叫\n- 忽略 graphify-out 本地圖譜資料夾",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.65-85.ipa",
-      "size": 36203465,
+      "version": "1.3.66",
+      "versionDate": "2026-12-23T19:06:24Z",
+      "versionDescription": "- PROJECT_RULES：將已驗收的無損升級 120Hz 流暢度優化模組（方案 A＋B）列入永久凍結清單\n- 主播放頁底部控制區固定座標：於 NowPlayingScreen 測量 deckBase 時納入 PlayerDeck.lyricStripFootprint（28pt）正規化，確保切開／關閉歌詞時進度條、播放鍵與音量條原地不動零位移\n- 隨機播放雙向高亮與歌單直接開關：為 CircleIconButton 補上主題強調色高亮樣式，新增隔離的 PlaylistShuffleButton 套用於歌單／專輯／歌手頁，啟用隨機時明顯亮起，點擊可直接切換啟用／取消隨機（已播本歌單或取消隨機時不重頭重播）\n- 音樂庫「最近播放」真實比例封面：將 LibraryScreen 的 RecentlyPlayedCard 改為固定列高（148pt）、依實際圖片真實比例自適應寬度（1:1 正方、直式專輯不壓扁無灰底、16:9／4:3 去黑邊 MV 不裁切人臉），文字左緣對齊並保留 112pt 最小寬度保護",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.66-86.ipa",
+      "size": 36233677,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.66",
+          "buildVersion": "86",
+          "date": "2026-12-23T19:06:24Z",
+          "localizedDescription": "- PROJECT_RULES：將已驗收的無損升級 120Hz 流暢度優化模組（方案 A＋B）列入永久凍結清單\n- 主播放頁底部控制區固定座標：於 NowPlayingScreen 測量 deckBase 時納入 PlayerDeck.lyricStripFootprint（28pt）正規化，確保切開／關閉歌詞時進度條、播放鍵與音量條原地不動零位移\n- 隨機播放雙向高亮與歌單直接開關：為 CircleIconButton 補上主題強調色高亮樣式，新增隔離的 PlaylistShuffleButton 套用於歌單／專輯／歌手頁，啟用隨機時明顯亮起，點擊可直接切換啟用／取消隨機（已播本歌單或取消隨機時不重頭重播）\n- 音樂庫「最近播放」真實比例封面：將 LibraryScreen 的 RecentlyPlayedCard 改為固定列高（148pt）、依實際圖片真實比例自適應寬度（1:1 正方、直式專輯不壓扁無灰底、16:9／4:3 去黑邊 MV 不裁切人臉），文字左緣對齊並保留 112pt 最小寬度保護",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.66-86.ipa",
+          "size": 36233677,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.65",
           "buildVersion": "85",
