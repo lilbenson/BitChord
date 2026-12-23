@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.64",
-      "versionDate": "2026-12-22T18:15:33Z",
-      "versionDescription": "- 正式將已驗收通過（Perfect）的歌單列表（`SongRow`）／`MiniPlayer` 真實比例排版、主播放頁 1:1 滿版大封面／直式無灰框／封面↔歌詞轉場、以及跨語系 `browseId` 配對守門員與 `AudioVersionMatchCache` 寫入 `PROJECT_RULES.md` 永久凍結禁區\n- 修復主播放頁左右滑動切歌（1:1 ↔ 直式／橫式）時的 2 項過渡迴歸問題：\n  - 根治切歌瞬間新封面先偏左卡邊再跳回正中：移除 `PortraitPlayer.mainBlock` 外層 `VStack` 引發左緣座標漂移的 `.animation(..., value: artSize)`，將滑動位移（`offset`）改套於 `PlayerDock` 固定滿寬置中舞台外層；切歌放手立即無動畫歸零 `swipeTranslation` 並於 `PortraitArtworkOverlay` 切換新曲目時停用 `rect` 座標補間，確保任何比例封面進場首幀即精準置中（同時保留同曲封面↔歌詞轉場與同曲 16:9→1:1 升級變形）\n  - 根治切歌瞬間新舊歌名重疊疊影與封面交叉殘影：移除 `PlayerCredits` 造成雙文字重疊的 `.animation(.easeInOut(duration: 0.25), value: title/artist)` 並鎖定 `.contentTransition(.identity)` 瞬切更新；移除 `PlayerSleeve` 切圖交叉疊影動畫，確保新舊封面嚴格分離無殘影",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.64-84.ipa",
-      "size": 36199375,
+      "version": "1.3.65",
+      "versionDate": "2026-12-23T18:42:08Z",
+      "versionDescription": "- PlayerParts：拆分 PlayerQualityScrubberHost 與 PlayerOutputCaptionHost，隔離升級與輸出狀態訂閱，切斷 PlayerDeck／PlayerActions 連鎖重繪\n- NowPlayingScreen：將 player.currentStream 監聽抽離至 0x0 空子視圖 PlayerStreamChangeObserver，避免升級切換串流時重算整座播放頁（不更動封面尺寸與轉場動畫）\n- LosslessUpgradeDiagnostics：AudioRouteLosslessGate 改為事件驅動快取，僅於首次或 routeChangeNotification 時更新，消除主執行緒重複 AVAudioSession IPC\n- SegmentedAudioSource：將分片掃描併發由 64 收斂為 14 並改以 .utility 優先級執行，降低升級瞬間 CPU／排程尖峰\n- LosslessAudioFileCache：將 cacheInBackgroundIfEligible 的 hasValidFile 與磁碟空間查詢移入既有背景 .utility Task，移除主執行緒同步磁碟呼叫\n- 忽略 graphify-out 本地圖譜資料夾",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.65-85.ipa",
+      "size": 36203465,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.65",
+          "buildVersion": "85",
+          "date": "2026-12-23T18:42:08Z",
+          "localizedDescription": "- PlayerParts：拆分 PlayerQualityScrubberHost 與 PlayerOutputCaptionHost，隔離升級與輸出狀態訂閱，切斷 PlayerDeck／PlayerActions 連鎖重繪\n- NowPlayingScreen：將 player.currentStream 監聽抽離至 0x0 空子視圖 PlayerStreamChangeObserver，避免升級切換串流時重算整座播放頁（不更動封面尺寸與轉場動畫）\n- LosslessUpgradeDiagnostics：AudioRouteLosslessGate 改為事件驅動快取，僅於首次或 routeChangeNotification 時更新，消除主執行緒重複 AVAudioSession IPC\n- SegmentedAudioSource：將分片掃描併發由 64 收斂為 14 並改以 .utility 優先級執行，降低升級瞬間 CPU／排程尖峰\n- LosslessAudioFileCache：將 cacheInBackgroundIfEligible 的 hasValidFile 與磁碟空間查詢移入既有背景 .utility Task，移除主執行緒同步磁碟呼叫\n- 忽略 graphify-out 本地圖譜資料夾",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.65-85.ipa",
+          "size": 36203465,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.64",
           "buildVersion": "84",
