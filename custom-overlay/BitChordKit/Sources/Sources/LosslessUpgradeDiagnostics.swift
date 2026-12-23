@@ -7,12 +7,16 @@ import Foundation
 /// Gate that permits lossless plugin queries and cache loads only when an external audio output
 /// (headphones, USB audio, Bluetooth, AirPlay, CarPlay, Line Out, HDMI/Thunderbolt) is active.
 /// Playing over the phone's built-in speaker/receiver skips lossless resolution to conserve quota.
+///
+/// Caches the route verdict in memory and refreshes only when uninitialized or on
+/// `AVAudioSession.routeChangeNotification`, avoiding repeated synchronous `mediaserverd` IPC on
+/// `@MainActor` during lossless upgrades and UI animations.
 public enum AudioRouteLosslessGate {
-    public static var allowsLosslessForCurrentRoute: Bool {
-        #if canImport(AVFoundation) && !os(macOS)
-        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
-        guard !outputs.isEmpty else { return false }
-        let externalPorts: Set<AVAudioSession.Port> = [
+    #if canImport(AVFoundation) && !os(macOS)
+    private final class RouteCache: @unchecked Sendable {
+        static let shared = RouteCache()
+
+        private static let externalPorts: Set<AVAudioSession.Port> = [
             .headphones,
             .usbAudio,
             .bluetoothA2DP,
@@ -24,7 +28,47 @@ public enum AudioRouteLosslessGate {
             .HDMI,
             .thunderbolt,
         ]
-        return outputs.contains { externalPorts.contains($0.portType) }
+
+        private let lock = NSLock()
+        private var cachedAllowsLossless: Bool?
+        private var observer: NSObjectProtocol?
+
+        private init() {
+            observer = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.routeChangeNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.refresh()
+            }
+        }
+
+        deinit {
+            if let observer {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
+
+        var allowsLossless: Bool {
+            if let cached = lock.withLock({ cachedAllowsLossless }) {
+                return cached
+            }
+            return refresh()
+        }
+
+        @discardableResult
+        func refresh() -> Bool {
+            let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+            let allowed = !outputs.isEmpty && outputs.contains { Self.externalPorts.contains($0.portType) }
+            lock.withLock { cachedAllowsLossless = allowed }
+            return allowed
+        }
+    }
+    #endif
+
+    public static var allowsLosslessForCurrentRoute: Bool {
+        #if canImport(AVFoundation) && !os(macOS)
+        return RouteCache.shared.allowsLossless
         #else
         return true
         #endif

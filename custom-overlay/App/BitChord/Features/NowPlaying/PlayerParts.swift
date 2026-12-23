@@ -289,10 +289,7 @@ struct PlayerDeck: View {
     /// Leaving this `nil` preserves portrait's evenly distributed transport row.
     var transportSpacing: CGFloat? = nil
 
-    @Environment(PlayerController.self) private var player
-    @Environment(AppModel.self) private var app
     @Environment(AppSettings.self) private var settings
-    @Environment(AppRouter.self) private var router
 
     /// Shared equal vertical spacing for the three portrait control bands:
     /// Credits ↔ (Lyric strip + Scrubber) ↔ Transport ↔ Volume.
@@ -318,13 +315,7 @@ struct PlayerDeck: View {
                     )
                 )
             }
-            PlayerScrubberView(
-                scrub: model.scrub,
-                loading: player.isSwappingVersion,
-                badge: PlayerQuality.badge(player: player, app: app),
-                technicalSpecs: PlayerNerdStatsText.compactBadgeSpec(PlayerQuality.snapshot(player: player)),
-                showsTechnicalSpecsOnTap: settings.showNerdStats
-            )
+            PlayerQualityScrubberHost(scrub: model.scrub)
             // Equal vertical rhythm across credits, lyric+scrubber, transport, and volume in portrait,
             // while keeping compact landscape controls cleanly separated with zero overlap.
             if distributed {
@@ -349,6 +340,27 @@ struct PlayerDeck: View {
                 PlayerActions(song: song, model: model)
             }
         }
+    }
+}
+
+/// Isolates high-frequency lossless upgrade & stream-quality observations (`qualityUpgrade`,
+/// `isSwappingCurrent`, `NerdStats.shared.racingLossless`, `stats`, `currentStream`) inside the
+/// scrubber band so status transitions never redraw the rest of `PlayerDeck`.
+private struct PlayerQualityScrubberHost: View {
+    let scrub: PlayerScrub
+
+    @Environment(PlayerController.self) private var player
+    @Environment(AppModel.self) private var app
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        PlayerScrubberView(
+            scrub: scrub,
+            loading: player.isSwappingVersion,
+            badge: PlayerQuality.badge(player: player, app: app),
+            technicalSpecs: PlayerNerdStatsText.compactBadgeSpec(PlayerQuality.snapshot(player: player)),
+            showsTechnicalSpecsOnTap: settings.showNerdStats
+        )
     }
 }
 
@@ -386,12 +398,9 @@ struct PlayerActions: View {
     var showsOutputCaption = true
 
     @Environment(PlayerController.self) private var player
-    @Environment(AppModel.self) private var app
     @Environment(AppRouter.self) private var router
 
     var body: some View {
-        let output = AudioOutputStatus.shared.current
-        let accountName = app.accounts.activeProfile?.name
         VStack(spacing: 12) {
             PlayerActionRow(
                 panes: model.panes,
@@ -410,18 +419,45 @@ struct PlayerActions: View {
             // In a party the caption is the jam's name, which this view can't reword; if that
             // came back as a raw localisation key, leave the caption off rather than show it.
             if showsOutputCaption, !(model.party.inParty && model.party.jamName.contains("_")) {
-                PlayerOutputCaption(
-                    outputName: Self.displayName(PlayerOutputLabel.activeName(of: output.outputs, accountName: accountName)),
+                PlayerOutputCaptionHost(
                     party: model.party,
-                    shines: PlaybackQualityBadge.outputCaptionShines(
-                        stats: PlayerQuality.snapshot(player: player),
-                        output: output,
-                        inParty: model.party.inParty
-                    ),
-                    action: { if model.party.inParty { openListenTogether() } else { model.sheet = .output } }
+                    onOpenOutput: { model.sheet = .output },
+                    onOpenParty: openListenTogether
                 )
             }
         }
+    }
+
+    private func openListenTogether() {
+        router.nowPlaying.close()
+        router.open(.listenTogether)
+    }
+}
+
+/// Isolates `AudioOutputStatus.shared.current` and `PlayerQuality.snapshot(player:)` reads from
+/// `PlayerActions.body` so multi-step pipeline updates during lossless swaps redraw only this
+/// single caption line.
+private struct PlayerOutputCaptionHost: View {
+    let party: PlayerPartyBadge
+    let onOpenOutput: () -> Void
+    let onOpenParty: () -> Void
+
+    @Environment(PlayerController.self) private var player
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let output = AudioOutputStatus.shared.current
+        let accountName = app.accounts.activeProfile?.name
+        PlayerOutputCaption(
+            outputName: Self.displayName(PlayerOutputLabel.activeName(of: output.outputs, accountName: accountName)),
+            party: party,
+            shines: PlaybackQualityBadge.outputCaptionShines(
+                stats: PlayerQuality.snapshot(player: player),
+                output: output,
+                inParty: party.inParty
+            ),
+            action: { if party.inParty { onOpenParty() } else { onOpenOutput() } }
+        )
     }
 
     /// A missing translation surfaces as its raw key ("personal_phone", "this_phone", …).
@@ -435,11 +471,6 @@ struct PlayerActions: View {
         case "hdmi_output": return "HDMI"
         default: return name
         }
-    }
-
-    private func openListenTogether() {
-        router.nowPlaying.close()
-        router.open(.listenTogether)
     }
 }
 

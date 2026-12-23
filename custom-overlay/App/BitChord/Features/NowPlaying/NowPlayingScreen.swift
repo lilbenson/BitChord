@@ -132,9 +132,10 @@ struct NowPlayingScreen: View {
             model.trackDidChange()
         }
         // Initial too: opened mid-track, the stream already playing is what an upgrade is judged
-        // against.
-        .onChange(of: player.currentStream, initial: true) { _, stream in
-            model.streamDidChange(stream, entry: player.currentSong?.queueEntryId)
+        // against. Isolated in a zero-size observer subview so lossless stream swaps never
+        // re-evaluate the entire `NowPlayingScreen` root view tree.
+        .background {
+            PlayerStreamChangeObserver(model: model)
         }
         .onChange(of: model.panes.lyricsOpen, initial: true) { _, open in
             // Lyrics are read continuously: hold off the screen timeout while they're up.
@@ -229,6 +230,22 @@ struct NowPlayingScreen: View {
     private var canvasKey: String {
         let song = player.currentSong
         return "\(song?.videoId ?? "")|\(song?.isVideo ?? false)|\(song?.albumName ?? "")|\(canvasAllowed)|\(settings.prioritizeSpotifyCanvas)"
+    }
+}
+
+/// Zero-size observer isolating `player.currentStream` updates from `NowPlayingScreen.body`.
+private struct PlayerStreamChangeObserver: View {
+    let model: NowPlayingModel
+    @Environment(PlayerController.self) private var player
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: player.currentStream, initial: true) { _, stream in
+                model.streamDidChange(stream, entry: player.currentSong?.queueEntryId)
+            }
     }
 }
 

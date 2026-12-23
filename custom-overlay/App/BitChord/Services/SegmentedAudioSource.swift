@@ -101,10 +101,10 @@ struct SegmentedAudioSource: AudioRangeDataSource {
     /// How much of each segment's opening is read to find its `moof`: `styp` and `sidx` together
     /// are well under a hundred bytes.
     static let headBytes: Int64 = 1_024
-    /// How many segments are sized at once. High on purpose: the requests are a kilobyte each and
-    /// share one HTTP/2 connection, so a four-minute track's sixty-odd segments are sized in about
-    /// a round trip rather than eight — the start waits on this.
-    static let concurrency = 64
+    /// How many segments are sized at once. Bounded to 14 (at `.utility` priority) so a
+    /// four-minute track's segments still size quickly over HTTP/2 without spiking CPU/network
+    /// contention against 120 Hz UI rendering.
+    static let concurrency = 14
     /// How long a segment's read gets to show progress. A new request gets past a stuck answer (one
     /// segment sat at 1.75 MB of 2.54 MB for five minutes while the next arrived in under a second),
     /// and it costs a round trip, so this is short: 10 s is a long gap for a player waiting
@@ -168,7 +168,7 @@ struct SegmentedAudioSource: AudioRangeDataSource {
                 guard next < media.count else { return }
                 let index = next
                 next += 1
-                group.addTask {
+                group.addTask(priority: .utility) {
                     let head = try await fetch(media[index], headers, 0..<headBytes)
                     guard let total = head.total, total > 0 else { throw SegmentedSourceError.unsupported("a segment's size isn't stated") }
                     let skip = try moofOffset(in: head.data)
@@ -596,8 +596,9 @@ final class SegmentedSources: @unchecked Sendable {
             if reuse, let running = building[layout] { return running.task }
             let fetch = self.fetch, readSegment = self.readSegment, stallTimer = self.stallTimer
             let token = UUID()
-            // Its own task, which no waiter's deadline or skip cancels.
-            let task = Task<SegmentedAudioSource?, Never> {
+            // Its own task at `.utility` priority, which no waiter's deadline or skip cancels
+            // and which avoids starving 120 Hz UI rendering during lossless upgrades.
+            let task = Task<SegmentedAudioSource?, Never>(priority: .utility) {
                 let started = ContinuousClock.now
                 do {
                     let source = try await SegmentedAudioSource.make(stream, playlistText: { url, headers in

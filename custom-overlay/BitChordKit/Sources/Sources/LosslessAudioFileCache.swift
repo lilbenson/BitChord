@@ -175,13 +175,6 @@ public final class LosslessAudioFileCache: @unchecked Sendable {
         if lowerPath.hasSuffix(".m3u8") || lowerPath.hasSuffix(".mpd") {
             return
         }
-        if hasValidFile(for: videoId, atmosAllowed: true) {
-            return
-        }
-        guard hasSufficientDiskHeadroom() else {
-            SourcesLog.d("lossless-file-cache: skipping cache write for \(videoId) (low disk headroom)")
-            return
-        }
 
         let started: Bool = lock.withLock {
             if inFlightDownloads.contains(videoId) { return false }
@@ -193,6 +186,13 @@ public final class LosslessAudioFileCache: @unchecked Sendable {
         Task.detached(priority: .utility) { [self] in
             defer {
                 self.lock.withLock { _ = self.inFlightDownloads.remove(videoId) }
+            }
+            if self.hasValidFile(for: videoId, atmosAllowed: true) {
+                return
+            }
+            guard self.hasSufficientDiskHeadroom() else {
+                SourcesLog.d("lossless-file-cache: skipping cache write for \(videoId) (low disk headroom)")
+                return
             }
             await self.downloadAndStore(videoId: videoId, stream: stream, sourceDisplayName: sourceDisplayName)
         }
