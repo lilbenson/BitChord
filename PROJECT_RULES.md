@@ -21,6 +21,7 @@
    - **除非使用者在該輪對話中明確點名授權修改**，否則後續任何 UI、歌詞、動畫或一般功能修改**嚴格禁止觸碰、重構或順手調整**以下模組與檔案：
      - 雙層持久化快取與快取層：`PersistentLosslessMatchStore.swift`、`LosslessAudioFileCache.swift`、`LosslessResolutionCache.swift`、`PlaybackSourceFactory.swift`
      - 無損升級排程、來源預熱、第一順位深挖重試、次要來源熔斷與熱切換交接：`QualityUpgradeController.swift`、`SourceResolver.swift`、`SourceWarmupManager.swift`、`SourceEnvironment.swift`、`AddonClient.swift`、`AddonSource.swift`、`SharedCalls.swift`、`AudioPlayerEngine+Swap.swift`、`ManualLosslessMappingStore.swift`
+     - **已驗收無損升級 120Hz 流暢度優化模組（方案 A＋B）**：`SegmentedAudioSource.swift` 並發數收斂（`concurrency = 14`＋`.utility` 優先級）、`PlayerParts.swift` 中 `PlayerQualityScrubberHost`／`PlayerOutputCaptionHost` 狀態隔離、`LosslessUpgradeDiagnostics.swift` 中 `AudioRouteLosslessGate` 事件驅動路由快取、`NowPlayingScreen.swift` 中 `PlayerStreamChangeObserver` 隔離觀察，以及 `LosslessAudioFileCache.swift` 背景磁碟檢查（嚴禁回退為主執行緒同步 I/O 或破壞升級流暢度）。
 3. **【已驗收 Perfect 永久凍結禁區】純音樂配對守門員與全介面真實比例 UI**：
    - 以下模組已於真機驗收通過（Perfect），**未經使用者明確點名授權一律禁止改動**：
      - **跨語系 `browseId` 配對守門員與快取**：`Song.swift`（版本標記／非錄音室攔截）、`TrackMatcher.swift`（全員歌手與 `browseId` 嚴格比對）、`YTMusicRepository.swift`（`hl=en`/`gl=US` 跨語系備援）、`AudioVersionMatchCache.swift`（版本／TTL／LRU 自動清理快取）。

@@ -291,6 +291,10 @@ struct PlayerDeck: View {
 
     @Environment(AppSettings.self) private var settings
 
+    /// Fixed vertical height occupied by `PlayerLyricStrip` (26 pt height + 2 pt bottom padding)
+    /// when shown in Cover mode, used to keep `deckBase` and `spread` invariant across Cover ↔ Lyrics.
+    static let lyricStripFootprint: CGFloat = 28
+
     /// Shared equal vertical spacing for the three portrait control bands:
     /// Credits ↔ (Lyric strip + Scrubber) ↔ Transport ↔ Volume.
     static func portraitBandGap(spread: CGFloat) -> CGFloat {

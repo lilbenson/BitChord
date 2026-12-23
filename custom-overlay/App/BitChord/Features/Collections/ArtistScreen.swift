@@ -152,7 +152,7 @@ struct ArtistScreen: View {
             PlayPill {
                 player.play(songs, startAt: 0, source: source(page))
             }
-            CircleIconButton(symbol: AppSymbol.shuffle, label: L10n.shuffle, haptic: .resume, identifier: "detail.shuffle") {
+            PlaylistShuffleButton(browseId: browseId, pageTitle: page.title) {
                 player.shufflePlay(songs, source: source(page))
             }
         }

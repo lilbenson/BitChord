@@ -4,6 +4,7 @@ import InnerTube
 import PlaybackQueue
 import Replay
 import SwiftUI
+import UIKit
 
 /// The Library tab (ports ui/screens/LibraryScreen.kt, placed the way MainActivity.kt places it).
 ///
@@ -400,21 +401,141 @@ extension LibraryGridShelf where Leading == EmptyView {
     }
 }
 
-/// A recently played track as a shelf-sized card.
+/// A recently played track as a fixed-height card whose cover width adapts to the actual image's
+/// natural aspect ratio (1:1 albums stay square, portrait albums scale narrowly with zero stretch
+/// or gray ghost bars, and 16:9 / de-letterboxed 4:3 MVs expand horizontally without cropping faces).
 private struct RecentlyPlayedCard: View {
     let song: Song
 
+    @Environment(AppSettings.self) private var settings: AppSettings?
+    @Environment(AppModel.self) private var app: AppModel?
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            GeometryReader { proxy in
-                ArtworkImage(song.thumbnailUrl, pixels: ArtworkSize.card, cornerRadius: 0)
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                    .clipped()
+        let preferMusicOnly = settings?.preferMusicOnly ?? false
+        if preferMusicOnly && song.needsOfficialAudioLookup {
+            ProgressiveRecentlyPlayedCard(
+                song: song,
+                slot: AudioVersionMatchCache.shared.slot(for: song.videoId),
+                repository: app?.repository
+            )
+        } else {
+            AdaptiveRecentlyPlayedCard(song: song)
+        }
+    }
+}
+
+private struct ProgressiveRecentlyPlayedCard: View {
+    let song: Song
+    let slot: TrackAudioMatchSlot
+    let repository: YTMusicRepository?
+
+    var body: some View {
+        let displayed = slot.resolvedSong ?? song
+        AdaptiveRecentlyPlayedCard(song: displayed)
+            .animation(.easeInOut(duration: 0.25), value: displayed.videoId)
+            .onAppear {
+                if slot.resolvedSong == nil, let repository {
+                    AudioVersionMatchCache.shared.enqueueVisible(song, repository: repository)
+                }
             }
-            .background(Color(.secondarySystemFill))
-            .aspectRatio(1, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
+            .onDisappear {
+                AudioVersionMatchCache.shared.markHidden(song.videoId)
+            }
+    }
+}
+
+private struct AdaptiveRecentlyPlayedCard: View {
+    let song: Song
+
+    private static let coverHeight: CGFloat = 148
+    private static let minCoverWidth: CGFloat = 84
+    private static let maxCoverWidth: CGFloat = 264
+    private static let minCardWidth: CGFloat = 112
+    private static let cornerRadius: CGFloat = 12
+
+    @State private var loadedImage: UIImage?
+    @State private var loadedURL: URL?
+
+    private var activeURL: URL? {
+        Artwork.uncropped(song.thumbnailUrl, maxPixels: ArtworkSize.card, fallbackVideoId: song.videoId)
+            .flatMap(URL.init(string:))
+    }
+
+    private func currentImage(for resolvedURL: URL?) -> UIImage? {
+        if let loadedImage, loadedURL == resolvedURL { return loadedImage }
+        guard let resolvedURL else { return nil }
+        if let hit = ArtworkImageCache.shared.memoryImage(for: resolvedURL, pixels: ArtworkSize.card) {
+            return hit
+        }
+        for fallback in Artwork.youtubeFallbackURLs(for: resolvedURL) {
+            if let hit = ArtworkImageCache.shared.memoryImage(for: fallback, pixels: ArtworkSize.card) {
+                return hit
+            }
+        }
+        return nil
+    }
+
+    private func layoutMetrics(for image: UIImage?, url: URL?) -> (coverWidth: CGFloat, isBarred4x3: Bool) {
+        let h = Self.coverHeight
+        guard let image, image.size.width > 0, image.size.height > 0 else {
+            let estimatedRatio: CGFloat = song.isWidescreenMVCover ? (16.0 / 9.0) : 1.0
+            let estimatedWidth = min(max((h * estimatedRatio).rounded(), Self.minCoverWidth), Self.maxCoverWidth)
+            return (estimatedWidth, false)
+        }
+        let isBarred4x3 = Artwork.isLetterboxedYouTube4x3(
+            width: Double(image.size.width),
+            height: Double(image.size.height),
+            urlString: url?.absoluteString ?? song.thumbnailUrl
+        )
+        let ratio: CGFloat = isBarred4x3 ? (16.0 / 9.0) : (image.size.width / image.size.height)
+        if (0.93...1.07).contains(ratio) {
+            return (h, false)
+        }
+        let width = min(max((h * ratio).rounded(), Self.minCoverWidth), Self.maxCoverWidth)
+        return (width, isBarred4x3)
+    }
+
+    var body: some View {
+        let resolvedURL = activeURL
+        let shown = currentImage(for: resolvedURL)
+        let metrics = layoutMetrics(for: shown, url: resolvedURL)
+        let coverWidth = metrics.coverWidth
+        let cardWidth = max(coverWidth, Self.minCardWidth)
+        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+
+        VStack(alignment: .leading, spacing: 0) {
+            Group {
+                if let shown {
+                    if metrics.isBarred4x3 {
+                        Image(uiImage: shown)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: coverWidth, height: Self.coverHeight)
+                            .clipped()
+                            .clipShape(shape)
+                            .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                    } else {
+                        Image(uiImage: shown)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .clipShape(shape)
+                            .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                            .frame(width: coverWidth, height: Self.coverHeight, alignment: .leading)
+                    }
+                } else {
+                    shape
+                        .fill(Color(.secondarySystemFill))
+                        .frame(width: coverWidth, height: Self.coverHeight)
+                        .overlay {
+                            Image(systemName: AppSymbol.musicNote)
+                                .font(.system(size: 24, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .overlay(shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
+                }
+            }
+            .frame(width: coverWidth, height: Self.coverHeight, alignment: .leading)
+
             Text(song.title)
                 .font(CollectionsType.title)
                 .lineLimit(1)
@@ -424,9 +545,31 @@ private struct RecentlyPlayedCard: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-        .frame(width: CollectionsMetrics.shelfCardWidth)
+        .frame(width: cardWidth, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+        .task(id: resolvedURL) {
+            guard let resolvedURL else {
+                loadedImage = nil
+                loadedURL = nil
+                return
+            }
+            if loadedURL == resolvedURL, loadedImage != nil { return }
+            var fetched = await ArtworkImageCache.shared.image(for: resolvedURL, pixels: ArtworkSize.card)
+            if fetched == nil, !Task.isCancelled {
+                for fallback in Artwork.youtubeFallbackURLs(for: resolvedURL) {
+                    if let hit = await ArtworkImageCache.shared.image(for: fallback, pixels: ArtworkSize.card) {
+                        fetched = hit
+                        break
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                loadedImage = fetched
+                loadedURL = resolvedURL
+            }
+        }
     }
 }
 

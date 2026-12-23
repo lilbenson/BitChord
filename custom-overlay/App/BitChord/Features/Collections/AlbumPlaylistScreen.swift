@@ -554,7 +554,7 @@ struct AlbumPlaylistScreen: View {
                     Task { await store.toggleLibrary(browseId) }
                 }
             }
-            CircleIconButton(symbol: AppSymbol.shuffle, label: L10n.shuffle, size: size, haptic: .resume, identifier: "detail.shuffle") {
+            PlaylistShuffleButton(browseId: browseId, pageTitle: page.title, size: size) {
                 player.shufflePlay(songs, source: source(page))
             }
             PlaylistPlayPauseButton(browseId: browseId, pageTitle: page.title, size: size) {

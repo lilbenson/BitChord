@@ -358,7 +358,12 @@ private struct PortraitPlayer: View {
                         .frame(maxWidth: NowPlayingLayout.maxWidth)
                         .padding(.horizontal, Self.portraitControlGutter)
                         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
-                            let base = (height - spread).rounded()
+                            guard height > 100 else { return }
+                            // Normalize `deckBase` to include `PlayerLyricStrip`'s 28 pt footprint even
+                            // when lyrics are open, so `spread` (and the scrubber, transport, volume,
+                            // and action bar) stays locked at the exact same vertical coordinates.
+                            let normalized = model.panes.lyricsOpen ? (height + PlayerDeck.lyricStripFootprint) : height
+                            let base = (normalized - spread).rounded()
                             if abs(base - deckBase) > 0.5 { deckBase = base }
                         }
                         .padding(.top, main ? PlayerDeck.portraitBandGap(spread: spread) : 10)

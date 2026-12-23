@@ -252,6 +252,7 @@ struct CircleIconButton: View {
     let label: String
     var size: CGFloat = 50
     var haptic: Haptic = .tap
+    var highlighted = false
     var identifier: String?
     let action: () -> Void
 
@@ -262,15 +263,29 @@ struct CircleIconButton: View {
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: size * 0.38, weight: .semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(highlighted ? Color.white : Color.primary)
                 .frame(width: size, height: size)
-                .background(.ultraThinMaterial, in: Circle())
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5))
+                .background {
+                    if highlighted {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .shadow(color: Color.accentColor.opacity(0.38), radius: 6, y: 2)
+                    } else {
+                        Circle()
+                            .fill(.ultraThinMaterial)
+                    }
+                }
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color.white.opacity(highlighted ? 0.28 : 0.10), lineWidth: highlighted ? 0.75 : 0.5)
+                )
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+        .accessibilityAddTraits(highlighted ? .isSelected : [])
         .accessibilityIdentifier(identifier ?? "")
+        .animation(.easeOut(duration: 0.2), value: highlighted)
     }
 }
 
@@ -347,6 +362,43 @@ struct PlaylistPlayPauseButton: View {
             return true
         }
         return false
+    }
+}
+
+/// Isolated Shuffle circular toggle button for album, playlist, and artist headers.
+/// Observes `player.shuffleEnabled` and `player.currentSong` locally so shuffle toggles never
+/// redraw the parent collection screen or its track rows.
+struct PlaylistShuffleButton: View {
+    let browseId: String
+    let pageTitle: String
+    var size: CGFloat = 50
+    let onShufflePlay: () -> Void
+
+    @Environment(PlayerController.self) private var player
+
+    var body: some View {
+        let shuffleOn = player.shuffleEnabled
+        let isThisCollection = PlaylistPlayPauseButton.isPlayingCollection(
+            player.currentSong,
+            browseId: browseId,
+            pageTitle: pageTitle
+        )
+        CircleIconButton(
+            symbol: AppSymbol.shuffle,
+            label: shuffleOn ? L10n.shuffleOn : L10n.shuffleOff,
+            size: size,
+            haptic: shuffleOn ? .toggleOff : (isThisCollection ? .toggleOn : .resume),
+            highlighted: shuffleOn,
+            identifier: "detail.shuffle"
+        ) {
+            if shuffleOn {
+                player.toggleShuffle()
+            } else if isThisCollection {
+                player.toggleShuffle()
+            } else {
+                onShufflePlay()
+            }
+        }
     }
 }
 
