@@ -359,14 +359,13 @@ private struct PortraitPlayer: View {
                         .padding(.horizontal, Self.portraitControlGutter)
                         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
                             guard height > 100 else { return }
-                            // Normalize `deckBase` to include `PlayerLyricStrip`'s 28 pt footprint even
-                            // when lyrics are open, so `spread` (and the scrubber, transport, volume,
-                            // and action bar) stays locked at the exact same vertical coordinates.
-                            let normalized = model.panes.lyricsOpen ? (height + PlayerDeck.lyricStripFootprint) : height
-                            let base = (normalized - spread).rounded()
+                            // `PlayerLyricStrip` now retains its fixed 28 pt footprint across
+                            // Cover ↔ Lyrics, so `height` is invariant and never triggers mid-flight
+                            // layout recalculation.
+                            let base = (height - spread).rounded()
                             if abs(base - deckBase) > 0.5 { deckBase = base }
                         }
-                        .padding(.top, main ? PlayerDeck.portraitBandGap(spread: spread) : 10)
+                        .padding(.top, PlayerDeck.portraitBandGap(spread: spread))
                         .modifier(PlayerDeckReveal(reveal: deckShown ? 1 : 0))
                         .opacity(deckShown ? 1 : 0)
                         .animation(NowPlayingMotion.collapse, value: deckShown)
@@ -399,6 +398,7 @@ private struct PortraitPlayer: View {
                 reduceAnimation: reduceAnimation,
                 onCanvasFrame: canvasFrameHandler(main: true)
             )
+            .zIndex(10)
         }
         .onChange(of: heroMode, initial: true) { _, now in
             router.nowPlaying.reportBanner(now)
@@ -622,7 +622,7 @@ private struct PortraitPlayer: View {
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { model.showMain() }
                     .accessibilityIdentifier("nowPlaying.thumbnail")
-                    .animation(reduceAnimation ? nil : NowPlayingMotion.aspectMorph, value: thumbSize)
+                    .animation(reduceAnimation || model.isPaneTransitioning ? nil : NowPlayingMotion.aspectMorph, value: thumbSize)
                 PlayerCredits(song: song, model: model, compact: true, pauseMarquee: model.isPaneTransitioning)
                     .compositingGroup()
                     .transition(.asymmetric(
@@ -667,7 +667,7 @@ private struct PortraitPlayer: View {
                 insertion: .opacity
                     .combined(with: .scale(scale: 0.90, anchor: .leading))
                     .combined(with: .offset(y: 32))
-                    .animation(.spring(response: 0.34, dampingFraction: 0.88)),
+                    .animation(NowPlayingMotion.lyricZoom),
                 removal: .opacity.animation(NowPlayingMotion.fastOut)
             )
         }
@@ -899,7 +899,8 @@ private struct PortraitBackdropView: View {
 
 /// Isolated artwork overlay hosting the single shared pre-decoded `UIImage` across Cover Mode and
 /// Lyrics Mode so `playWhenReady`, `swipeTranslation`, and `queuePull` never invalidate the rest
-/// of `PortraitPlayer` during transitions.
+/// of `PortraitPlayer` during transitions. Delegates rendering to an `Equatable` ``PortraitArtworkCard``
+/// so high-frequency playback/lyrics ticks never interrupt or redraw the cover zoom spring.
 private struct PortraitArtworkOverlay: View {
     let slots: [ArtworkSlot]
     let song: Song
@@ -921,7 +922,7 @@ private struct PortraitArtworkOverlay: View {
         let trackKey = song.queueEntryId ?? song.videoId
         let isTrackSwitch = !settledTrackKey.isEmpty && settledTrackKey != trackKey
         GeometryReader { proxy in
-            if let slot = slots.last(where: { $0.surface == surface }) {
+            if let slot = slots.last(where: { $0.surface == surface }), !(main && hero) {
                 let rect = proxy[slot.bounds]
                 let image = model.artwork.sharedImage(for: song)
                 let isWidescreenMV = PlayerArtworkLoader.isWidescreenMVCover(
@@ -933,34 +934,112 @@ private struct PortraitArtworkOverlay: View {
                     scale: PlayerArtworkPose.portraitScale(isPlaying: player.playWhenReady),
                     offset: CGSize(width: PlayerSkipSwipe.artworkOffset(translation: model.swipeTranslation), height: -model.queuePull * 36)
                 ) : .rest
-                let rectAnimation: Animation? = (reduceAnimation || router.nowPlaying.isMoving || isTrackSwitch)
-                    ? nil
-                    : (model.isPaneTransitioning ? NowPlayingMotion.collapse : NowPlayingMotion.aspectMorph)
-                ZStack {
-                    if !(main && hero) {
-                        PlayerSleeve(
-                            image: image,
-                            imageURL: model.artwork.url,
-                            canvas: main && !song.isVideo ? model.canvas.canvas : nil,
-                            isPlaying: player.isPlaying,
-                            pausedForTransition: router.nowPlaying.isMoving || model.isPaneTransitioning,
-                            preserveAspectRatio: main,
-                            isWidescreenMV: isWidescreenMV,
-                            onCanvasRendered: { model.canvas.rendered = $0 },
-                            onCanvasFrame: onCanvasFrame
-                        )
-                        .docked(open: rect, shape: ArtworkShape(corner: main ? 12 : 6, castsShadow: image != nil), pose: pose)
-                        .animation(reduceAnimation || router.nowPlaying.isMoving ? nil : NowPlayingMotion.collapse, value: main)
-                        .animation(rectAnimation, value: rect)
-                        .animation(reduceAnimation ? nil : .spring(response: 0.55, dampingFraction: 0.62), value: player.playWhenReady)
-                        .transaction { if isTrackSwitch { $0.animation = nil } }
+                let transitionMode: PortraitArtworkCard.RectAnimationMode = {
+                    if reduceAnimation || router.nowPlaying.isMoving || isTrackSwitch {
+                        return .none
                     }
-                }
+                    return model.isPaneTransitioning ? .collapse : .aspectMorph
+                }()
+                PortraitArtworkCard(
+                    image: image,
+                    imageURL: model.artwork.url,
+                    canvas: main && !song.isVideo ? model.canvas.canvas : nil,
+                    isPlaying: player.isPlaying,
+                    pausedForTransition: router.nowPlaying.isMoving || model.isPaneTransitioning,
+                    preserveAspectRatio: main,
+                    isWidescreenMV: isWidescreenMV,
+                    rect: rect,
+                    cornerRadius: main ? 12 : 6,
+                    castsShadow: image != nil,
+                    pose: pose,
+                    rectAnimationMode: transitionMode,
+                    isTrackSwitch: isTrackSwitch,
+                    reduceAnimation: reduceAnimation,
+                    onCanvasRendered: { model.canvas.rendered = $0 },
+                    onCanvasFrame: onCanvasFrame
+                )
+                .equatable()
             }
         }
         .onChange(of: trackKey, initial: true) { _, next in
             settledTrackKey = next
         }
         .allowsHitTesting(false)
+        .zIndex(10)
+    }
+}
+
+/// Pure `Equatable` artwork card isolating the docked cover from high-frequency playback/lyric
+/// updates and applying a single consistent spring curve across Cover ↔ Lyrics transitions.
+private struct PortraitArtworkCard: View, Equatable {
+    enum RectAnimationMode: Equatable {
+        case none
+        case collapse
+        case aspectMorph
+
+        var animation: Animation? {
+            switch self {
+            case .none: return nil
+            case .collapse: return NowPlayingMotion.collapse
+            case .aspectMorph: return NowPlayingMotion.aspectMorph
+            }
+        }
+    }
+
+    let image: UIImage?
+    let imageURL: URL?
+    let canvas: CanvasArtwork?
+    let isPlaying: Bool
+    let pausedForTransition: Bool
+    let preserveAspectRatio: Bool
+    let isWidescreenMV: Bool
+    let rect: CGRect
+    let cornerRadius: CGFloat
+    let castsShadow: Bool
+    let pose: ArtworkPose
+    let rectAnimationMode: RectAnimationMode
+    let isTrackSwitch: Bool
+    let reduceAnimation: Bool
+    let onCanvasRendered: (Bool) -> Void
+    let onCanvasFrame: ((ArtworkPixels) -> Void)?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.image === rhs.image
+            && lhs.imageURL == rhs.imageURL
+            && lhs.canvas == rhs.canvas
+            && lhs.isPlaying == rhs.isPlaying
+            && lhs.pausedForTransition == rhs.pausedForTransition
+            && lhs.preserveAspectRatio == rhs.preserveAspectRatio
+            && lhs.isWidescreenMV == rhs.isWidescreenMV
+            && lhs.rect == rhs.rect
+            && lhs.cornerRadius == rhs.cornerRadius
+            && lhs.castsShadow == rhs.castsShadow
+            && lhs.pose == rhs.pose
+            && lhs.rectAnimationMode == rhs.rectAnimationMode
+            && lhs.isTrackSwitch == rhs.isTrackSwitch
+            && lhs.reduceAnimation == rhs.reduceAnimation
+    }
+
+    var body: some View {
+        let geometryAnimation = rectAnimationMode.animation
+        PlayerSleeve(
+            image: image,
+            imageURL: imageURL,
+            canvas: canvas,
+            isPlaying: isPlaying,
+            pausedForTransition: pausedForTransition,
+            preserveAspectRatio: preserveAspectRatio,
+            isWidescreenMV: isWidescreenMV,
+            onCanvasRendered: onCanvasRendered,
+            onCanvasFrame: onCanvasFrame
+        )
+        .equatable()
+        .docked(open: rect, shape: ArtworkShape(corner: cornerRadius, castsShadow: castsShadow), pose: pose)
+        // Single unified spring owns rect scaling, corner radius, and pause-scale during Cover ↔ Lyrics
+        // transitions so competing curves never fight or jitter mid-flight.
+        .animation(geometryAnimation, value: rect)
+        .animation(geometryAnimation, value: cornerRadius)
+        .animation(reduceAnimation || isTrackSwitch ? nil : NowPlayingMotion.collapse, value: pose.scale)
+        .transaction { if isTrackSwitch { $0.animation = nil } }
     }
 }

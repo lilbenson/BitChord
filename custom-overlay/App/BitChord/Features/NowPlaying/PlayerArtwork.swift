@@ -279,7 +279,7 @@ final class PlayerArtworkWarmer {
 /// The square cover card: the picture or the placeholder tile, and the clip over it. Its size,
 /// corners and shadow are the dock's (`.docked`). The shadow is only cast once there is a picture:
 /// on the flat placeholder tile a shadow reads as a second, darker square.
-struct PlayerSleeve: View {
+struct PlayerSleeve: View, Equatable {
     let image: UIImage?
     /// Optional source URL used to detect 4:3 letterboxed YouTube thumbnails (`i.ytimg.com/vi/`)
     /// when `preferMusicOnly` enforces a 1:1 edge-to-edge album cover crop.
@@ -297,6 +297,16 @@ struct PlayerSleeve: View {
     var isWidescreenMV = false
     var onCanvasRendered: (Bool) -> Void = { _ in }
     var onCanvasFrame: ((ArtworkPixels) -> Void)?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.image === rhs.image
+            && lhs.imageURL == rhs.imageURL
+            && lhs.canvas == rhs.canvas
+            && lhs.isPlaying == rhs.isPlaying
+            && lhs.pausedForTransition == rhs.pausedForTransition
+            && lhs.preserveAspectRatio == rhs.preserveAspectRatio
+            && lhs.isWidescreenMV == rhs.isWidescreenMV
+    }
 
     var body: some View {
         // Only show the dark placeholder backing while `image == nil`: once the cover is loaded,

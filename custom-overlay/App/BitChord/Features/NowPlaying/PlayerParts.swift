@@ -302,23 +302,23 @@ struct PlayerDeck: View {
     }
 
     var body: some View {
+        let lyricsOpen = model.panes.lyricsOpen
         VStack(spacing: 0) {
-            if !model.panes.lyricsOpen {
-                PlayerLyricStrip(session: model.lyrics) {
-                    model.openLyrics(fromStrip: true)
-                }
-                .clipped()
-                .transition(
-                    .asymmetric(
-                        insertion: .opacity.animation(.easeOut(duration: 0.18).delay(0.12)),
-                        removal: model.lyricsOpenedFromStrip
-                            ? .opacity
-                                .combined(with: .offset(y: -10))
-                                .animation(.easeOut(duration: 0.09))
-                            : .opacity.animation(.easeOut(duration: 0.08))
-                    )
-                )
+            // Keep the 28 pt lyric-strip slot permanently mounted in the VStack so toggling
+            // Cover ↔ Lyrics never inserts/removes layout height or jitters the artwork geometry.
+            PlayerLyricStrip(session: model.lyrics, active: !lyricsOpen) {
+                model.openLyrics(fromStrip: true)
             }
+            .frame(height: Self.lyricStripFootprint, alignment: .top)
+            .clipped()
+            .offset(y: lyricsOpen && model.lyricsOpenedFromStrip ? -10 : 0)
+            .opacity(lyricsOpen ? 0 : 1)
+            .animation(
+                lyricsOpen ? NowPlayingMotion.fastOut : NowPlayingMotion.stagedIn,
+                value: lyricsOpen
+            )
+            .allowsHitTesting(!lyricsOpen)
+            .accessibilityHidden(lyricsOpen)
             PlayerQualityScrubberHost(scrub: model.scrub)
             // Equal vertical rhythm across credits, lyric+scrubber, transport, and volume in portrait,
             // while keeping compact landscape controls cleanly separated with zero overlap.
@@ -565,13 +565,13 @@ enum PlayerQuality {
 
 enum NowPlayingMotion {
     /// Unified non-jittery spring shared by artwork scaling, credits, deck reveal, and lyrics/queue panes.
-    static let collapseDuration = 0.34
-    static let collapse = Animation.spring(response: 0.34, dampingFraction: 0.88)
+    static let collapseDuration = 0.38
+    static let collapse = Animation.spring(response: 0.38, dampingFraction: 0.88)
     /// Coordinated spring when tapping the single-line lyric strip into full lyrics.
-    static let lyricZoom = Animation.spring(response: 0.34, dampingFraction: 0.88)
+    static let lyricZoom = Animation.spring(response: 0.38, dampingFraction: 0.88)
     /// Graceful spring for mid-playback 16:9 MV -> 1:1 official album artwork morphing.
     static let aspectMorph = Animation.spring(response: 0.42, dampingFraction: 0.86)
     /// Fast exit / delayed entrance opacity transitions preventing double-title and overlay ghosting.
     static let fastOut = Animation.easeOut(duration: 0.085)
-    static let stagedIn = Animation.easeOut(duration: 0.20).delay(0.11)
+    static let stagedIn = Animation.easeOut(duration: 0.20).delay(0.12)
 }

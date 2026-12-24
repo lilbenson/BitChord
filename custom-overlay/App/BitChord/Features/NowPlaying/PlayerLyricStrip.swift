@@ -13,6 +13,9 @@ import SwiftUI
 /// the controls don't move.
 struct PlayerLyricStrip: View {
     let session: LyricsSession
+    /// Set to `false` while hidden in Lyrics mode so the fixed 28 pt slot stays mounted with
+    /// zero CADisplayLink frame-clock ticks running in the background.
+    var active: Bool = true
     var onOpen: () -> Void
 
     @Environment(PlayerController.self) private var player
@@ -40,7 +43,7 @@ struct PlayerLyricStrip: View {
         let lines = session.lines ?? []
         if !lines.isEmpty {
             if PlayerLyricLine.isSynced(lines) {
-                SyncedLyricStripLine(lines: lines, player: player, offsetMs: settings.lyricsOffsetMs, onOpen: onOpen)
+                SyncedLyricStripLine(lines: lines, player: player, offsetMs: settings.lyricsOffsetMs, active: active, onOpen: onOpen)
             } else {
                 // Plain lyrics have no current line to show: the strip becomes the way in.
                 LyricStripRow(instrumental: true, onOpen: onOpen) {
@@ -171,6 +174,7 @@ private struct SyncedLyricStripLine: View {
     let lines: [LyricLine]
     let player: PlayerController
     let offsetMs: Int
+    let active: Bool
     let onOpen: () -> Void
 
     @Environment(AppSettings.self) private var settings
@@ -206,7 +210,9 @@ private struct SyncedLyricStripLine: View {
             clock.resume()
             tracker.update(positionMs: clock.positionMs)
         }
-        .onChange(of: scenePhase == .active, initial: true) { _, active in clock.isRunnable = active }
+        .onChange(of: active && scenePhase == .active, initial: true) { _, runnable in
+            clock.isRunnable = runnable
+        }
         .onDisappear { clock.stop() }
     }
 

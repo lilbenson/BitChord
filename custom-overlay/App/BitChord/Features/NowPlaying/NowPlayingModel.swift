@@ -164,7 +164,7 @@ final class NowPlayingModel {
             }
         }
         paneTransitionTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(350))
+            try? await Task.sleep(for: .milliseconds(420))
             guard !Task.isCancelled, let self else { return }
             var instant = Transaction()
             instant.disablesAnimations = true

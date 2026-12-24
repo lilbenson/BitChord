@@ -307,6 +307,7 @@ struct LyricsPanelContent: View {
                 statusBanner: statusBanner,
                 onOpenSourceMenu: onOpenSourceMenu
             )
+            .frame(height: 44)
             .padding(.horizontal, 4)
             .padding(.bottom, 6)
             // The bar arrives and leaves without a transition of its own: it is an instruction over
