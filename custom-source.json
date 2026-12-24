@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.72",
-      "versionDate": "2026-12-24T21:03:54Z",
-      "versionDescription": "- 重構直向播放頁為單一常駐 AlbumArtworkView 與解耦全螢幕 ZStack 圖層，徹底消除切回封面時的跳動與偏移",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.72-92.ipa",
-      "size": 36417445,
+      "version": "1.3.73",
+      "versionDate": "2026-12-24T21:20:58Z",
+      "versionDescription": "- 新增外語歌詞 1.2 秒防抖背景預翻譯與送出前去重加速，並修復下滑縮小誤觸展開歌詞與收合殘影",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.73-93.ipa",
+      "size": 36455976,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.73",
+          "buildVersion": "93",
+          "date": "2026-12-24T21:20:58Z",
+          "localizedDescription": "- 新增外語歌詞 1.2 秒防抖背景預翻譯與送出前去重加速，並修復下滑縮小誤觸展開歌詞與收合殘影",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.73-93.ipa",
+          "size": 36455976,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.72",
           "buildVersion": "92",
