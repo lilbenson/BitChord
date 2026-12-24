@@ -147,6 +147,7 @@ struct NowPlayingScreen: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            model.resetDismissState()
             router.nowPlaying.playerDidDisappear()
         }
         #if DEBUG
@@ -289,12 +290,10 @@ private struct PortraitPlayer: View {
 
     @State private var deckBase: CGFloat = 260
     @State private var dragAxis: Axis?
-    @State private var outerDismissEngaged = false
     /// True while each drag is alive. SwiftUI resets it even when the system cancels the drag and
     /// `onEnded` never runs.
     @GestureState private var artworkDragging = false
     @GestureState private var dismissDragging = false
-    @GestureState private var outerDismissDragging = false
 
     private static let topStrip: CGFloat = 22
     /// Tighter horizontal margin for the portrait sleeve (~20 pt each side) so the artwork fills
@@ -305,12 +304,15 @@ private struct PortraitPlayer: View {
     var body: some View {
         let main = model.panes.pane == .main
         let moving = router.nowPlaying.isMoving
+        let closing = router.nowPlaying.isClosing
         let hero = router.nowPlaying.isBanner(live: heroMode)
         let spread = self.spread
         let layout = computeLayout(spread: spread)
         let bannerHeight = layout.coverRect.maxY + NowPlayingLayout.artTitleGap / 2
         let deckShown = model.panes.deckShown(picking: lyricsShare?.picking ?? false)
-        let lyricsDismissing = !main && (model.isDraggingToDismiss || moving)
+        // Only hide lyrics during an active downward drag or closing flight — NEVER during the
+        // open flight from MiniPlayer so reopening into Lyrics Mode renders immediately on frame 0.
+        let lyricsDismissing = !main && (model.isDraggingToDismiss || closing)
 
         ZStack(alignment: .top) {
             // Unified composited player surface: backdrop, scrim, cover/lyrics layers, deck, and
@@ -339,7 +341,7 @@ private struct PortraitPlayer: View {
                 coverModeLayer(layout: layout)
                     .opacity(main ? 1 : 0)
                     .animation(
-                        reduceAnimation ? nil : (main ? NowPlayingMotion.stagedIn : NowPlayingMotion.fastOut),
+                        (reduceAnimation || moving) ? nil : (main ? NowPlayingMotion.stagedIn : NowPlayingMotion.fastOut),
                         value: main
                     )
                     .allowsHitTesting(main && !model.isLyricsTapLocked)
@@ -347,12 +349,13 @@ private struct PortraitPlayer: View {
                     .zIndex(3)
 
                 // Layer 3: Fixed Full-Screen Lyrics / Queue Layer (header placeholder + scrollable content).
-                // Swiftly fades out while dismissing from Lyrics Mode so no translucent lyrics text
-                // ghosts across the underlying page during sheet collapse.
+                // Pre-laid out and visible on frame 0 when reopening directly into Lyrics Mode;
+                // swiftly fades out only while dismissing from Lyrics Mode so no translucent lyrics
+                // text ghosts across the underlying page during sheet collapse.
                 panelModeLayer(layout: layout, deckShown: deckShown)
                     .opacity((main || lyricsDismissing) ? 0 : 1)
                     .animation(
-                        reduceAnimation ? nil : ((main || lyricsDismissing) ? NowPlayingMotion.fastOut : NowPlayingMotion.stagedIn),
+                        (reduceAnimation || (moving && !closing)) ? nil : ((main || lyricsDismissing) ? NowPlayingMotion.fastOut : NowPlayingMotion.stagedIn),
                         value: main || lyricsDismissing
                     )
                     .allowsHitTesting(!main && !model.isLyricsTapLocked)
@@ -371,7 +374,7 @@ private struct PortraitPlayer: View {
                     .padding(.bottom, layout.bottomPadding)
                     .offset(y: deckShown ? 0 : (layout.deckHeight + layout.bottomPadding + 24))
                     .opacity(deckShown ? 1 : 0)
-                    .animation(reduceAnimation ? nil : NowPlayingMotion.collapse, value: deckShown)
+                    .animation((reduceAnimation || moving) ? nil : NowPlayingMotion.collapse, value: deckShown)
                     .allowsHitTesting(deckShown)
                     .accessibilityHidden(!deckShown)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -385,7 +388,7 @@ private struct PortraitPlayer: View {
                     onClose: { router.nowPlaying.close() }
                 )
                 .padding(.top, insets.top)
-                .gesture(dismissDrag)
+                .gesture(dismissDrag, including: main ? .subviews : .all)
                 .zIndex(6)
             }
             .compositingGroup()
@@ -409,7 +412,7 @@ private struct PortraitPlayer: View {
                     shape: ArtworkShape(corner: 0, castsShadow: false, dissolves: true)
                 )
                 .opacity(main ? 1 : 0)
-                .animation(NowPlayingMotion.collapse, value: main)
+                .animation((reduceAnimation || moving || !router.nowPlaying.isPresented) ? nil : NowPlayingMotion.collapse, value: main)
                 .zIndex(router.nowPlaying.bannerOverPlayer ? 3 : 2)
             }
 
@@ -426,10 +429,20 @@ private struct PortraitPlayer: View {
             )
             .zIndex(10)
         }
-        // Container-wide downward dismiss detector in Cover Mode: ensures swiping down starting on
-        // the single-line lyric strip or lower controls locks `isDraggingToDismiss` immediately so
-        // touch-up NEVER accidentally opens Lyrics Mode.
-        .simultaneousGesture(outerCoverDismissDrag)
+        // Single unified Cover Mode gesture (horizontal skip + upward queue pull + container-wide
+        // downward dismiss). Eliminates competing dual drag gestures that previously raced with
+        // `PlayerDock.close()` and caused the cover to bounce back out after dismissing.
+        .simultaneousGesture(artworkDrag)
+        .onChange(of: router.nowPlaying.isPresented) { _, presented in
+            if !presented {
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant) {
+                    dragAxis = nil
+                }
+                model.resetDismissState()
+            }
+        }
         .onChange(of: heroMode, initial: true) { _, now in
             router.nowPlaying.reportBanner(now)
         }
@@ -448,14 +461,9 @@ private struct PortraitPlayer: View {
         .onChange(of: dismissDragging) { _, now in
             if !now {
                 model.endDismissDrag()
-                router.nowPlaying.abandonHold(settlingOpen: true)
-            }
-        }
-        .onChange(of: outerDismissDragging) { _, now in
-            if !now, outerDismissEngaged {
-                outerDismissEngaged = false
-                model.endDismissDrag()
-                router.nowPlaying.abandonHold(settlingOpen: true)
+                if router.nowPlaying.isPresented && !router.nowPlaying.isClosing {
+                    router.nowPlaying.abandonHold(settlingOpen: true)
+                }
             }
         }
         .onChange(of: model.artwork.loaded, initial: true) { _, loaded in
@@ -630,7 +638,6 @@ private struct PortraitPlayer: View {
         .frame(maxWidth: NowPlayingLayout.maxWidth)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .contentShape(Rectangle())
-        .gesture(artworkDrag)
         .padding(.top, layout.contentTopY)
         .padding(.bottom, layout.bottomPadding + layout.deckHeight + layout.deckTopGap)
     }
@@ -706,53 +713,30 @@ private struct PortraitPlayer: View {
 
     // MARK: Gestures
 
-    /// Container-wide downward dismiss drag in Cover Mode: activates only on clearly downward
-    /// motion (`height > 12` and vertical > horizontal) when not scrubbing or dragging volume,
-    /// immediately locking `isDraggingToDismiss` so releasing near the single-line lyric strip
-    /// or cover can never accidentally open Lyrics Mode.
-    private var outerCoverDismissDrag: some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            .updating($outerDismissDragging) { _, state, _ in state = true }
-            .onChanged { value in
-                guard model.panes.pane == .main,
-                      !model.scrub.scrubbing,
-                      !model.volumeDragging,
-                      dragAxis != .horizontal else { return }
-                let dy = value.translation.height
-                let dx = value.translation.width
-                if !outerDismissEngaged {
-                    guard dy > 12 && abs(dy) > abs(dx) * 1.2 else { return }
-                    outerDismissEngaged = true
-                    model.beginDismissDrag()
-                }
-                if outerDismissEngaged {
-                    router.nowPlaying.hold(offset: max(reach(value), 0))
-                    model.queuePull = 0
-                }
-            }
-            .onEnded { value in
-                guard outerDismissEngaged else { return }
-                outerDismissEngaged = false
-                model.endDismissDrag()
-                if PlayerVerticalDrag.outcome(
-                    translation: value.translation.height,
-                    predictedEnd: value.predictedEndTranslation.height,
-                    queueTravel: 0
-                ) == .dismiss {
-                    router.nowPlaying.close(velocity: value.velocity.height)
-                } else {
-                    router.nowPlaying.open(velocity: value.velocity.height)
-                }
-            }
-    }
-
-    /// Sideways skips (the sleeve follows, damped); down closes the player; up pulls the queue in.
+    /// Unified Cover Mode gesture: sideways skips (the sleeve follows, damped); down closes the
+    /// player (immediately locking `isDraggingToDismiss` so touch-up never accidentally opens
+    /// Lyrics Mode); up pulls the queue in. Mounted once at the container level so only a single
+    /// gesture recognizer ever drives `router.nowPlaying`.
     private var artworkDrag: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
             .updating($artworkDragging) { _, state, _ in state = true }
             .onChanged { value in
+                guard router.nowPlaying.isPresented,
+                      !router.nowPlaying.isClosing,
+                      !dismissDragging,
+                      model.panes.pane == .main,
+                      !model.scrub.scrubbing,
+                      !model.volumeDragging else { return }
                 if dragAxis == nil {
-                    dragAxis = abs(value.translation.width) > abs(value.translation.height) ? .horizontal : .vertical
+                    let dx = abs(value.translation.width)
+                    let dy = abs(value.translation.height)
+                    if dy > 12 && dy > dx * 1.15 {
+                        dragAxis = .vertical
+                    } else if dx > 12 && dx >= dy {
+                        dragAxis = .horizontal
+                    } else {
+                        return
+                    }
                 }
                 switch dragAxis {
                 case .horizontal:
@@ -760,10 +744,10 @@ private struct PortraitPlayer: View {
                 case .vertical:
                     if value.translation.height > 12 && abs(value.translation.height) > abs(value.translation.width) {
                         model.beginDismissDrag()
-                        router.nowPlaying.hold(offset: reach(value))
+                        router.nowPlaying.hold(offset: max(reach(value), 0))
                         model.queuePull = 0
                     } else if value.translation.height > 0 {
-                        router.nowPlaying.hold(offset: reach(value))
+                        router.nowPlaying.hold(offset: max(reach(value), 0))
                         model.queuePull = 0
                     } else {
                         router.nowPlaying.hold(offset: 0)
@@ -774,8 +758,15 @@ private struct PortraitPlayer: View {
                 }
             }
             .onEnded { value in
-                defer { dragAxis = nil }
-                switch dragAxis {
+                guard let axis = dragAxis else { return }
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant) { dragAxis = nil }
+                guard router.nowPlaying.isPresented, !router.nowPlaying.isClosing else {
+                    model.resetDismissState()
+                    return
+                }
+                switch axis {
                 case .horizontal:
                     endSwipe(value.translation.width)
                 case .vertical:
@@ -783,8 +774,6 @@ private struct PortraitPlayer: View {
                         model.endDismissDrag()
                     }
                     endVertical(value)
-                case nil:
-                    break
                 }
             }
     }
@@ -794,12 +783,17 @@ private struct PortraitPlayer: View {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
             .updating($dismissDragging) { _, state, _ in state = true }
             .onChanged { value in
+                guard router.nowPlaying.isPresented, !router.nowPlaying.isClosing else { return }
                 if value.translation.height > 12 && abs(value.translation.height) > abs(value.translation.width) {
                     model.beginDismissDrag()
                 }
                 router.nowPlaying.hold(offset: max(reach(value), 0))
             }
             .onEnded { value in
+                guard router.nowPlaying.isPresented, !router.nowPlaying.isClosing else {
+                    model.resetDismissState()
+                    return
+                }
                 model.endDismissDrag()
                 if PlayerVerticalDrag.outcome(translation: value.translation.height, predictedEnd: value.predictedEndTranslation.height, queueTravel: 0) == .dismiss {
                     router.nowPlaying.close(velocity: value.velocity.height)
@@ -816,7 +810,13 @@ private struct PortraitPlayer: View {
 
     private func cancelArtworkDrag() {
         guard dragAxis != nil else { return }
-        dragAxis = nil
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) { dragAxis = nil }
+        if !router.nowPlaying.isPresented || router.nowPlaying.isClosing {
+            model.resetDismissState()
+            return
+        }
         if model.isDraggingToDismiss {
             model.endDismissDrag()
         }
@@ -947,13 +947,15 @@ private struct PersistentAlbumArtworkHost: View {
     var body: some View {
         let trackKey = song.queueEntryId ?? song.videoId
         let isTrackSwitch = !settledTrackKey.isEmpty && settledTrackKey != trackKey
+        let isPresented = router.nowPlaying.isPresented
         let image = model.artwork.sharedImage(for: song)
         let pose = main && !hero ? ArtworkPose(
             scale: PlayerArtworkPose.portraitScale(isPlaying: player.playWhenReady),
             offset: CGSize(width: PlayerSkipSwipe.artworkOffset(translation: model.swipeTranslation), height: -model.queuePull * 36)
         ) : .rest
+        let suppressAnimations = reduceAnimation || !isPresented || router.nowPlaying.isMoving || isTrackSwitch
         let transitionMode: AlbumArtworkView.TransitionMode = {
-            if reduceAnimation || router.nowPlaying.isMoving || isTrackSwitch {
+            if suppressAnimations {
                 return .none
             }
             return model.isPaneTransitioning ? .collapse : .aspectMorph
@@ -971,10 +973,9 @@ private struct PersistentAlbumArtworkHost: View {
             cornerRadius: main ? 12 : 6,
             castsShadow: image != nil,
             pose: pose,
-            hiddenForHero: main && hero,
+            hiddenForHero: !isPresented || (main && hero),
             transitionMode: transitionMode,
-            isTrackSwitch: isTrackSwitch,
-            reduceAnimation: reduceAnimation,
+            suppressAnimations: suppressAnimations,
             onCanvasRendered: { model.canvas.rendered = $0 },
             onCanvasFrame: onCanvasFrame
         )
@@ -983,6 +984,54 @@ private struct PersistentAlbumArtworkHost: View {
             settledTrackKey = next
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// Atomically interpolates `(midX, midY)`, `(width, height)`, `cornerRadius`, and `scale`
+/// on a single animation curve before passing the geometry into `.docked(...)`. Because center
+/// coordinates and dimensions advance in lockstep, expanding from the top-left Lyrics thumbnail
+/// back to the centered Cover never drifts left mid-zoom.
+private struct AnimatedDockedArtwork: ViewModifier, Animatable {
+    var midX: CGFloat
+    var midY: CGFloat
+    var width: CGFloat
+    var height: CGFloat
+    var corner: CGFloat
+    var scale: CGFloat
+    let castsShadow: Bool
+    let offset: CGSize
+
+    typealias AnimatableData = AnimatablePair<
+        AnimatablePair<CGFloat, CGFloat>,
+        AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>>
+    >
+
+    var animatableData: AnimatableData {
+        get {
+            AnimatablePair(
+                AnimatablePair(midX, midY),
+                AnimatablePair(AnimatablePair(width, height), AnimatablePair(corner, scale))
+            )
+        }
+        set {
+            midX = newValue.first.first
+            midY = newValue.first.second
+            width = newValue.second.first.first
+            height = newValue.second.first.second
+            corner = newValue.second.second.first
+            scale = newValue.second.second.second
+        }
+    }
+
+    func body(content: Content) -> some View {
+        let safeW = max(width, 1)
+        let safeH = max(height, 1)
+        let rect = CGRect(x: midX - safeW / 2, y: midY - safeH / 2, width: safeW, height: safeH)
+        content.docked(
+            open: rect,
+            shape: ArtworkShape(corner: max(corner, 0), castsShadow: castsShadow),
+            pose: ArtworkPose(scale: scale, offset: offset)
+        )
     }
 }
 
@@ -1003,6 +1052,12 @@ private struct AlbumArtworkView: View, Equatable {
         }
     }
 
+    private struct GeometryKey: Equatable {
+        let rect: CGRect
+        let corner: CGFloat
+        let scale: CGFloat
+    }
+
     let image: UIImage?
     let imageURL: URL?
     let canvas: CanvasArtwork?
@@ -1016,8 +1071,7 @@ private struct AlbumArtworkView: View, Equatable {
     let pose: ArtworkPose
     let hiddenForHero: Bool
     let transitionMode: TransitionMode
-    let isTrackSwitch: Bool
-    let reduceAnimation: Bool
+    let suppressAnimations: Bool
     let onCanvasRendered: (Bool) -> Void
     let onCanvasFrame: ((ArtworkPixels) -> Void)?
 
@@ -1035,12 +1089,12 @@ private struct AlbumArtworkView: View, Equatable {
             && lhs.pose == rhs.pose
             && lhs.hiddenForHero == rhs.hiddenForHero
             && lhs.transitionMode == rhs.transitionMode
-            && lhs.isTrackSwitch == rhs.isTrackSwitch
-            && lhs.reduceAnimation == rhs.reduceAnimation
+            && lhs.suppressAnimations == rhs.suppressAnimations
     }
 
     var body: some View {
-        let geometryAnimation = transitionMode.animation
+        let geometryAnimation = suppressAnimations ? nil : transitionMode.animation
+        let geometryKey = GeometryKey(rect: targetRect, corner: cornerRadius, scale: pose.scale)
         PlayerSleeve(
             image: image,
             imageURL: imageURL,
@@ -1053,13 +1107,22 @@ private struct AlbumArtworkView: View, Equatable {
             onCanvasFrame: onCanvasFrame
         )
         .equatable()
-        .docked(open: targetRect, shape: ArtworkShape(corner: cornerRadius, castsShadow: castsShadow), pose: pose)
+        .modifier(
+            AnimatedDockedArtwork(
+                midX: targetRect.midX,
+                midY: targetRect.midY,
+                width: targetRect.width,
+                height: targetRect.height,
+                corner: cornerRadius,
+                scale: pose.scale,
+                castsShadow: castsShadow,
+                offset: pose.offset
+            )
+        )
         .opacity(hiddenForHero ? 0 : 1)
-        // Single critically-damped `.spring(response: 0.36, dampingFraction: 0.90)` drives frame,
-        // position, corner radius, and pause scale in lockstep with zero overshoot or jitter.
-        .animation(geometryAnimation, value: targetRect)
-        .animation(geometryAnimation, value: cornerRadius)
-        .animation(reduceAnimation || isTrackSwitch ? nil : NowPlayingMotion.collapse, value: pose.scale)
-        .transaction { if isTrackSwitch { $0.animation = nil } }
+        // Single unified spring drives center position, size, corner radius, and pause scale in
+        // lockstep; completely suppressed during dock flights, track switches, and post-dismiss.
+        .animation(geometryAnimation, value: geometryKey)
+        .transaction { if suppressAnimations { $0.animation = nil } }
     }
 }

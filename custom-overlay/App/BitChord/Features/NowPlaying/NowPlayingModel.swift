@@ -128,20 +128,47 @@ final class NowPlayingModel {
     func beginDismissDrag() {
         dismissCooldownTask?.cancel()
         dismissCooldownTask = nil
-        if !isDraggingToDismiss { isDraggingToDismiss = true }
-        if dismissDragCooldown { dismissDragCooldown = false }
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            if !isDraggingToDismiss { isDraggingToDismiss = true }
+            if dismissDragCooldown { dismissDragCooldown = false }
+        }
     }
 
     func endDismissDrag() {
         guard isDraggingToDismiss || dismissDragCooldown else { return }
-        isDraggingToDismiss = false
-        dismissDragCooldown = true
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            isDraggingToDismiss = false
+            dismissDragCooldown = true
+        }
         dismissCooldownTask?.cancel()
         dismissCooldownTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let self else { return }
-            self.dismissDragCooldown = false
+            var clearTx = Transaction()
+            clearTx.disablesAnimations = true
+            withTransaction(clearTx) {
+                self.dismissDragCooldown = false
+            }
             self.dismissCooldownTask = nil
+        }
+    }
+
+    /// Immediately clears all dismiss drag, cooldown, and transient swipe/pull states without
+    /// triggering SwiftUI animations (called when the full-screen player finishes dismissing).
+    func resetDismissState() {
+        dismissCooldownTask?.cancel()
+        dismissCooldownTask = nil
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            if isDraggingToDismiss { isDraggingToDismiss = false }
+            if dismissDragCooldown { dismissDragCooldown = false }
+            if swipeTranslation != 0 { swipeTranslation = 0 }
+            if queuePull != 0 { queuePull = 0 }
         }
     }
 

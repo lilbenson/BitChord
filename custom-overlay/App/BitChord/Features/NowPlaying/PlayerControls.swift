@@ -517,7 +517,7 @@ struct PlayerCircleGlyph: View {
     var body: some View {
         Image(systemName: symbol)
             .font(.system(size: 16, weight: .semibold))
-            .contentTransition(.symbolEffect(.replace))
+            .contentTransition(.identity)
             .foregroundStyle(.white)
             .frame(width: 34, height: 34)
             .background(Circle().fill(Color.white.opacity(active ? 0.34 : 0.18)))
@@ -722,7 +722,7 @@ private struct PillSegment: View {
             HStack(spacing: 4) {
                 Image(systemName: symbol)
                     .font(.system(size: 18, weight: highlighted ? .semibold : .medium))
-                    .contentTransition(.symbolEffect(.replace))
+                    .contentTransition(.identity)
                 if let trailing {
                     Text(trailing).font(.footnote.weight(.bold))
                 }

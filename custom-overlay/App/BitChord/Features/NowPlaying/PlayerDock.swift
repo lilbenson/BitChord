@@ -281,6 +281,8 @@ final class PlayerDock {
     private(set) var coversMiniArt = false
     /// A trip is under way: canvas clips pause. Flips twice a trip.
     private(set) var isMoving = false
+    /// True while a dismissal flight is actively closing toward the mini player (false during open).
+    private(set) var isClosing = false
     /// The banner is drawn over the rest of the player. Only once that has faded out, so the change
     /// of order can't be seen. Flips twice a trip.
     private(set) var bannerOverPlayer = false
@@ -393,6 +395,7 @@ final class PlayerDock {
         guard isPresented, !closing else { return }
         closing = true
         cancelPendingOpen()
+        refreshFlags()
         if fraction == 0 || travel <= 0 { return finishClose() }
         start(to: 0, velocity: max(velocity, 0)) { [self] in finishClose() }
     }
@@ -542,10 +545,14 @@ final class PlayerDock {
         landingIsBanner = nil
         slide = nil
         stopLink()
-        setFraction(0)
-        setPresented(false)
         closing = false
-        refreshFlags()
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            setFraction(0)
+            isPresented = false
+            refreshFlags()
+        }
     }
 
     private func reset() {
@@ -555,9 +562,13 @@ final class PlayerDock {
         cancelPendingOpen()
         closing = false
         held = false
-        setFraction(0)
-        isPresented = false
-        refreshFlags()
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            setFraction(0)
+            isPresented = false
+            refreshFlags()
+        }
     }
 
     private func setPresented(_ presented: Bool) {
@@ -570,12 +581,14 @@ final class PlayerDock {
         if fraction != value { fraction = value }
     }
 
-    /// Writes `isMoving` / `coversMiniArt` only when they change (@Observable doesn't dedupe).
+    /// Writes `isMoving` / `isClosing` / `coversMiniArt` only when they change (@Observable doesn't dedupe).
     private func refreshFlags() {
         let calm = reduced()
         let moving = isPresented && fraction < 1 && !calm && !miniArt.isEmpty
+        let closingNow = isPresented && closing && !calm
         let covers = isPresented && attached && !calm && fraction > 0
         if moving != isMoving { isMoving = moving }
+        if closingNow != isClosing { isClosing = closingNow }
         let over = moving && fraction <= PlayerDockMotion.fadeLead
         if over != bannerOverPlayer { bannerOverPlayer = over }
         // Not moving, nothing is latched: the next trip locks in what the player shows when it
@@ -727,47 +740,57 @@ private struct Docked: ViewModifier {
     func body(content: Content) -> some View {
         let dock = router.nowPlaying
         let frame = router.dockFrame
-        // Placed against where this space really is in the window, read in the same pass as the
-        // stage's offset: the space's origin moves with the stage, so no anchor measured once
-        // would hold.
-        GeometryReader { proxy in
-            let origin = proxy.frame(in: .global).origin
-            let window = open.offsetBy(dx: origin.x, dy: origin.y - frame.stageOffset)
-            let placed = frame.artwork(open: window, shape: shape, pose: pose)
-            let rect = placed.rect
-            // Apply horizontal/vertical skip drag offset to a fixed full-width centered stage
-            // rather than directly to the variable-width artwork view so 1:1 <-> portrait/16:9
-            // switches never drift off-center or snap back from the leading edge.
-            ZStack {
-                content
-                    .frame(width: rect.width, height: rect.height)
+        // Never paint or animate a stray full-size cover while the fullScreenCover is tearing down
+        // after `finishClose()` flips `isPresented` to `false`.
+        if dock.isPresented {
+            // Placed against where this space really is in the window, read in the same pass as the
+            // stage's offset: the space's origin moves with the stage, so no anchor measured once
+            // would hold.
+            GeometryReader { proxy in
+                let origin = proxy.frame(in: .global).origin
+                let window = open.offsetBy(dx: origin.x, dy: origin.y - frame.stageOffset)
+                let placed = frame.artwork(open: window, shape: shape, pose: pose)
+                let rect = placed.rect
+                // Apply horizontal/vertical skip drag offset to a fixed full-width centered stage
+                // rather than directly to the variable-width artwork view so 1:1 <-> portrait/16:9
+                // switches never drift off-center or snap back from the leading edge.
+                ZStack {
+                    content
+                        .frame(width: rect.width, height: rect.height)
+                        #if DEBUG
+                        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { dock.probeShown[shape.role] = $0 }
+                        #endif
+                        .modifier(BannerDissolve(share: shape.dissolves ? placed.dissolve : nil))
+                        .clipShape(RoundedRectangle(cornerRadius: placed.corner, style: .continuous))
+                        .shadow(color: .black.opacity(0.35 * placed.shadow), radius: 14 * placed.shadow, y: 8 * placed.shadow)
+                        .animation(dock.isMoving ? nil : .easeOut(duration: 0.25), value: shape.castsShadow)
+                        .scaleEffect(placed.scale)
+                        .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .offset(placed.offset)
                     #if DEBUG
-                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { dock.probeShown[shape.role] = $0 }
+                    .onChange(of: rect, initial: true) { _, rect in
+                        dock.probeArt[shape.role] = rect
+                        dock.probeOpen[shape.role] = window
+                    }
+                    .onDisappear {
+                        dock.probeArt[shape.role] = nil
+                        dock.probeOpen[shape.role] = nil
+                        dock.probeShown[shape.role] = nil
+                    }
                     #endif
-                    .modifier(BannerDissolve(share: shape.dissolves ? placed.dissolve : nil))
-                    .clipShape(RoundedRectangle(cornerRadius: placed.corner, style: .continuous))
-                    .shadow(color: .black.opacity(0.35 * placed.shadow), radius: 14 * placed.shadow, y: 8 * placed.shadow)
-                    .animation(.easeOut(duration: 0.25), value: shape.castsShadow)
-                    .scaleEffect(placed.scale)
-                    .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .offset(placed.offset)
-                #if DEBUG
-                .onChange(of: rect, initial: true) { _, rect in
-                    dock.probeArt[shape.role] = rect
-                    dock.probeOpen[shape.role] = window
-                }
-                .onDisappear {
-                    dock.probeArt[shape.role] = nil
-                    dock.probeOpen[shape.role] = nil
-                    dock.probeShown[shape.role] = nil
-                }
-                #endif
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: open, initial: true) { dock.layoutDidChange() }
+            .transaction { if dock.isMoving || !dock.isPresented { $0.animation = nil } }
+        } else {
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .transaction { $0.animation = nil }
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .onChange(of: open, initial: true) { dock.layoutDidChange() }
     }
 }
 
