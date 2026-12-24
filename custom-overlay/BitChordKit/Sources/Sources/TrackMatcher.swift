@@ -169,14 +169,24 @@ public enum TrackMatcher {
     /// 3. **Tier 3 (Title-only fallback)**: `<cleanTitle>` with an empty `artistHint` so addons
     ///    do not filter out the international release on a localized artist string.
     public static func searchQueries(_ target: Target) -> [SearchQuery] {
-        let title = searchableTitle(target.title, artist: target.artist)
-        let altTitle = target.alternateTitle.map { searchableTitle($0, artist: target.alternateArtist ?? target.artist) } ?? ""
+        let titleParts = parseTitle(target.title, artist: target.artist)
+        let title = (titleParts.words + titleParts.versions).joined(separator: " ")
+        let bare = titleParts.words.joined(separator: " ")
+        let altParts = target.alternateTitle.map { parseTitle($0, artist: target.alternateArtist ?? target.artist) }
+        let altTitle = altParts.map { ($0.words + $0.versions).joined(separator: " ") } ?? ""
+        let altBare = altParts.map { $0.words.joined(separator: " ") } ?? ""
         let artist = primaryArtist(target.artist)
         let altArtist = target.alternateArtist.map { primaryArtist($0) } ?? ""
         let cleanTitleHint = stripRetryNoise(from: target.title).nonBlank ?? target.title
+        let bareTitleHint = stripAllBrackets(from: target.title).nonBlank ?? cleanTitleHint
         let cleanAltTitleHint = target.alternateTitle.flatMap { stripRetryNoise(from: $0).nonBlank } ?? cleanTitleHint
+        let bareAltTitleHint = target.alternateTitle.flatMap { stripAllBrackets(from: $0).nonBlank } ?? bareTitleHint
         let cleanArtistHint = primaryArtistPreservingCase(target.artist)
         let cleanAltArtistHint = target.alternateArtist.map { primaryArtistPreservingCase($0) } ?? cleanArtistHint
+        let hasVerboseSuffix = hasVerboseBracketedSuffix(target.title, parsed: titleParts)
+        let hasVerboseAltSuffix = target.alternateTitle.flatMap { alt in
+            altParts.map { hasVerboseBracketedSuffix(alt, parsed: $0) }
+        } ?? false
 
         var list: [SearchQuery] = []
         var titleOnlyQueue: [SearchQuery] = []
@@ -215,6 +225,7 @@ public enum TrackMatcher {
         }
 
         let canonicalTitle = altTitle.nonBlank ?? title
+        let canonicalBare = altBare.nonBlank ?? bare
         let canonicalArtist = altArtist.nonBlank ?? artist
         let preferCanonicalFirst = (target.hasNonASCIIMetadata || hasLocalizedArtistWithLatinTitle(title: target.title, artist: target.artist))
             && (altTitle.nonBlank != nil || altArtist.nonBlank != nil)
@@ -233,6 +244,30 @@ public enum TrackMatcher {
             }
         }
 
+        // Tier 2.5 (Bracket-stripped main title + artist): when the raw title carries verbose
+        // bracketed suffixes such as `(Extended Version - Radio Edit)` or `(From "...")` that can
+        // flood addon search boxes, retry with the clean bare main title + artist BEFORE falling
+        // back to title-only queries.
+        if hasVerboseSuffix, bare.nonBlank != nil, bare != title {
+            if preferCanonicalFirst, canonicalArtist.nonBlank != nil {
+                appendUnique(
+                    SearchQuery(query: "\(canonicalBare) \(canonicalArtist)", titleHint: bareAltTitleHint, artistHint: cleanAltArtistHint, isTitleOnly: false),
+                    toTitleOnly: false
+                )
+            }
+            if artist.nonBlank != nil {
+                appendUnique(
+                    SearchQuery(query: "\(bare) \(artist)", titleHint: bareTitleHint, artistHint: cleanArtistHint, isTitleOnly: false),
+                    toTitleOnly: false
+                )
+            }
+        } else if hasVerboseAltSuffix, altBare.nonBlank != nil, altBare != altTitle, canonicalArtist.nonBlank != nil {
+            appendUnique(
+                SearchQuery(query: "\(altBare) \(canonicalArtist)", titleHint: bareAltTitleHint, artistHint: cleanAltArtistHint, isTitleOnly: false),
+                toTitleOnly: false
+            )
+        }
+
         // Simplified Chinese fallback for Traditional (hl=zh-TW) metadata when scripts differ.
         if title.nonBlank != nil {
             let simplifiedTitle = normalizeScript(title)
@@ -243,6 +278,14 @@ public enum TrackMatcher {
         }
 
         // Tier 3: pure title-only fallbacks strictly after artist-qualified queries.
+        // When the title had a verbose bracketed suffix, put the clean bare main title first so
+        // the title-only fallback does not feed long parenthetical tags into the addon search box.
+        if hasVerboseSuffix, bare.nonBlank != nil, bare != title {
+            let bareOnly = SearchQuery(query: bare, titleHint: bareTitleHint, artistHint: "", isTitleOnly: true)
+            if !list.contains(where: { $0.query.caseInsensitiveCompare(bareOnly.query) == .orderedSame }) {
+                list.append(bareOnly)
+            }
+        }
         for item in titleOnlyQueue {
             if !list.contains(where: { $0.query.caseInsensitiveCompare(item.query) == .orderedSame }) {
                 list.append(item)
@@ -264,6 +307,72 @@ public enum TrackMatcher {
     static func searchableTitle(_ title: String, artist: String = "") -> String {
         let parts = parseTitle(title, artist: artist)
         return (parts.words + parts.versions).joined(separator: " ")
+    }
+
+    /// Clean title for the manual lossless picker search box: strips verbose bracketed version /
+    /// packaging clauses such as `(Extended Version - Radio Edit)` or `[Official Audio]` while
+    /// preserving simple single-word takes like `(Acoustic)` or `(Live)`.
+    static func pickerSearchableTitle(_ title: String, artist: String = "") -> String {
+        let parts = parseTitle(title, artist: artist)
+        if hasVerboseBracketedSuffix(title, parsed: parts), !parts.words.isEmpty {
+            return parts.words.joined(separator: " ")
+        }
+        return (parts.words + parts.versions).joined(separator: " ")
+    }
+
+    /// Detects verbose bracketed suffixes (e.g. `(Extended Version - Radio Edit)`,
+    /// `(From "Top Gun: Maverick")`, `[Official Audio]`) that carry 2+ version/edition tags or
+    /// multi-word parenthetical packaging likely to break strict addon search boxes.
+    static func hasVerboseBracketedSuffix(_ raw: String, parsed: TitleParts? = nil) -> Bool {
+        let parts = parsed ?? parseTitle(raw)
+        guard !parts.words.isEmpty else { return false }
+        if parts.versions.count >= 2 { return true }
+        let hasBracket = raw.contains("(") || raw.contains("[") || raw.contains("（") || raw.contains("【")
+        guard hasBracket else { return false }
+        let stripped = stripRetryNoise(from: raw)
+        return !stripped.isEmpty && stripped.caseInsensitiveCompare(raw.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame
+    }
+
+    /// Strips every `(...)` / `（...）` / `[...]` / `【...】` bracketed clause using pure character
+    /// scanning (zero regex) to obtain the clean main song title while preserving original casing.
+    static func stripAllBrackets(from raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let openToClose: [Character: Character] = ["(": ")", "（": "）", "[": "]", "【": "】"]
+        var result = ""
+        var i = trimmed.startIndex
+        while i < trimmed.endIndex {
+            let ch = trimmed[i]
+            if let closer = openToClose[ch] {
+                var depth = 1
+                var j = trimmed.index(after: i)
+                var matchedEnd: String.Index?
+                while j < trimmed.endIndex {
+                    let cur = trimmed[j]
+                    if cur == ch {
+                        depth += 1
+                    } else if cur == closer {
+                        depth -= 1
+                        if depth == 0 {
+                            matchedEnd = j
+                            break
+                        }
+                    }
+                    j = trimmed.index(after: j)
+                }
+                if let endIdx = matchedEnd {
+                    i = trimmed.index(after: endIdx)
+                    continue
+                }
+            }
+            result.append(ch)
+            i = trimmed.index(after: i)
+        }
+        let collapsed = result
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-–—·|/")))
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        return collapsed.isEmpty ? trimmed : collapsed
     }
 
     /// The first credited artist — who a catalogue most likely files the track under.
@@ -304,7 +413,8 @@ public enum TrackMatcher {
         "remaster", "deluxe", "explicit", "clean", "official", "audio", "video",
         "mv", "m/v", "音樂錄影帶", "完整版", "高音質", "動態歌詞", "歌詞版", "歌词版", "官方",
         "hd", "4k", "lyric", "visualizer", "version", "ver.", "bonus", "edition", "anniversary",
-        "single", "album", "ost", "soundtrack", "original motion picture"
+        "single", "album", "ost", "soundtrack", "original motion picture",
+        "extended", "radio edit", "radio mix", "original mix", "club mix", "single edit", "short edit", "reissue"
     ]
 
     /// Strips bracketed noise clauses `(...)` / `（...）` / `[...]` / `【...】` and trailing
@@ -557,12 +667,23 @@ public enum TrackMatcher {
         // names the same artist; duration must never make an unrelated artist into the song.
         // High-confidence studio matches (non-Live/Remix/Extended) allow up to 3.5 s tight drift
         // so YouTube Official Audio trailing silence never costs a lossless master.
-        guard let duration = durationScore(
+        let gotDurationSec = secondsOf(candidate.durationText)
+        let duration: Int
+        if gotDurationSec == nil && creditedArtist != nil && isLosslessQualityCandidate(candidate) {
+            // Addon omitted runtime (`duration == nil` or `0`), yet this is an exact-title,
+            // verified-artist, non-modified lossless/FLAC track: award full duration parity so a
+            // duration-bearing lossy/packaging row never outranks the official lossless master.
+            duration = durationTight
+        } else if let scoredDuration = durationScore(
             target.durationSec,
-            secondsOf(candidate.durationText),
+            gotDurationSec,
             allowVideoDrift: creditedArtist != nil,
             tightLimit: standardStudio ? Self.losslessTightDriftSec : Double(durationTightSec)
-        ) else { return nil }
+        ) {
+            duration = scoredDuration
+        } else {
+            return nil
+        }
 
         let artist: Int
         if let creditedArtist {
@@ -579,8 +700,10 @@ public enum TrackMatcher {
             return nil
         }
         let explicit = explicitScore(target: target, candidate: candidate)
+        let qualityBonus = isLosslessQualityCandidate(candidate) ? losslessCandidateBonus : 0
+        let cleanTitlePoints = isPureCleanTitle(candidate.title) ? cleanTitleBonus : 0
         return base + artist + duration + albumScore(target.album, candidate.albumName) + explicit
-            + contextScore(wanted, got)
+            + contextScore(wanted, got) + qualityBonus + cleanTitlePoints
     }
 
     /// Best artist score across both the display artist and any canonical (`hl=en`) alternate artist.
@@ -634,6 +757,47 @@ public enum TrackMatcher {
     public static func withinSeconds(_ candidate: Song, _ target: Target, _ seconds: Double) -> Bool {
         guard let wanted = target.durationSec, let got = secondsOf(candidate.durationText) else { return false }
         return Double(abs(wanted - got)) <= seconds
+    }
+
+    /// True when a candidate explicitly advertises lossless, Hi-Res, or Dolby Atmos quality.
+    public static func isLosslessQualityCandidate(_ candidate: Song) -> Bool {
+        switch candidate.sourceQuality {
+        case .hiRes, .lossless, .dolby:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// True when the title has no parenthetical or bracketed suffix packaging (e.g. `Hold My Hand`
+    /// rather than `Hold My Hand (Official Audio)` or `Hold My Hand [Lyric Video]`).
+    public static func isPureCleanTitle(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.contains("(") || trimmed.contains("[") || trimmed.contains("（") || trimmed.contains("【") {
+            return false
+        }
+        return !dash.contains(in: trimmed)
+    }
+
+    /// True when a candidate omits runtime (`durationText == nil` or `"0:00"`), yet satisfies high-
+    /// confidence official lossless identity: lossless/Hi-Res/Dolby quality + exact normalized title
+    /// + verified artist match + zero disallowed modification/packaging tags (Remix / Cover /
+    /// Lyric Video / Official Audio / Official Video / etc.).
+    public static func isVerifiedDurationlessLosslessMatch(_ candidate: Song, _ target: Target) -> Bool {
+        guard secondsOf(candidate.durationText) == nil else { return false }
+        guard isLosslessQualityCandidate(candidate) else { return false }
+        guard !hasDisallowedModification(candidate: candidate, target: target) else { return false }
+        let got = parseTitle(candidate.title, artist: candidate.artist)
+        guard !got.core.isEmpty else { return false }
+        var targetVariants = [parseTitle(target.title, artist: target.artist)]
+        if let alt = target.alternateTitle, alt.nonBlank != nil {
+            targetVariants.append(parseTitle(alt, artist: target.alternateArtist ?? target.artist))
+        }
+        guard targetVariants.contains(where: { !$0.core.isEmpty && $0.core == got.core && $0.versions == got.versions }) else {
+            return false
+        }
+        return bestArtistScore(target, candidate.artist) != nil
     }
 
     /// Strict non-remix / non-cover / non-unofficial filter for lossless addon candidates.
@@ -720,9 +884,15 @@ public enum TrackMatcher {
             }
         }
         return eligible.enumerated()
-            .sorted {
-                if $0.element.drift != $1.element.drift { return $0.element.drift < $1.element.drift }
-                return $0.offset < $1.offset
+            .sorted { lhs, rhs in
+                let lhsLossless = isLosslessQualityCandidate(lhs.element.song)
+                let rhsLossless = isLosslessQualityCandidate(rhs.element.song)
+                if lhsLossless != rhsLossless { return lhsLossless }
+                let lhsClean = isPureCleanTitle(lhs.element.song.title)
+                let rhsClean = isPureCleanTitle(rhs.element.song.title)
+                if lhsClean != rhsClean { return lhsClean }
+                if lhs.element.drift != rhs.element.drift { return lhs.element.drift < rhs.element.drift }
+                return lhs.offset < rhs.offset
             }
             .map(\.element.song)
     }
@@ -792,6 +962,10 @@ public enum TrackMatcher {
                     found.insert("sped_up")
                 } else if token == "official" && (next == "video" || next == "mv") {
                     found.insert("official_video")
+                } else if token == "official" && next == "audio" {
+                    found.insert("official_audio")
+                } else if (token == "lyric" || token == "lyrics") && next == "video" {
+                    found.insert("lyric_video")
                 }
             }
             if idx + 2 < tokens.count {
@@ -799,6 +973,8 @@ public enum TrackMatcher {
                     found.insert("official_video")
                 } else if token == "official" && tokens[idx + 1] == "m" && tokens[idx + 2] == "v" {
                     found.insert("official_video")
+                } else if token == "official" && (tokens[idx + 1] == "lyric" || tokens[idx + 1] == "lyrics") && tokens[idx + 2] == "video" {
+                    found.insert("lyric_video")
                 }
             }
         }
@@ -1298,6 +1474,11 @@ public enum TrackMatcher {
     private static let explicitMismatchStrong = -25
     private static let explicitMismatchPreference = -20
     private static let contextShared = 20
+    /// Prefers verified lossless/Hi-Res/Atmos rows over lossy AAC rows on equal matches.
+    private static let losslessCandidateBonus = 20
+    /// Prefers pure official song titles (e.g. `Hold My Hand`) over bracketed packaging titles
+    /// (e.g. `Hold My Hand (Official Audio)`).
+    private static let cleanTitleBonus = 18
     /// Within this many seconds is the same master, allowing for trimmed silence.
     private static let durationTightSec = 3
     /// Relaxed tight tolerance (3.5 s) for high-confidence studio matches (non-Live/Remix/Extended)

@@ -1247,9 +1247,10 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     }
 
     /// Produces a clean initial search string for the manual lossless picker by stripping noisy
-    /// YouTube suffixes (Official MV, movie theme subtitles, etc.) from the song title.
+    /// YouTube suffixes (Official MV, movie theme subtitles, verbose bracketed version tags, etc.)
+    /// from the song title.
     public static func initialPickerQuery(for song: Song) -> String {
-        let cleanedTitle: String = TrackMatcher.searchableTitle(song.title, artist: song.artist)
+        let cleanedTitle: String = TrackMatcher.pickerSearchableTitle(song.title, artist: song.artist)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let titlePart: String = cleanedTitle.isEmpty
             ? song.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1298,7 +1299,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         let preferredTitleRaw = TrackMatcher.containsCJK(song.title)
             ? (canonical.title.nonBlank ?? song.title)
             : song.title
-        let cleanedTitle = TrackMatcher.searchableTitle(preferredTitleRaw, artist: canonicalArtist)
+        let cleanedTitle = TrackMatcher.pickerSearchableTitle(preferredTitleRaw, artist: canonicalArtist)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let titlePart = cleanedTitle.isEmpty
             ? preferredTitleRaw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1967,32 +1968,41 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         if let atmosWanted { atmos = atmosWanted } else { atmos = await environment.atmosWanted() }
         var target = target
         target.editionPreference = await environment.losslessEditionPreference()
-        var triedQueries: [String] = []
+        var queryResultsCache: [String: [Song]] = [:]
         func runQueries(for currentTarget: TrackMatcher.Target) async throws -> ResolvedStream? {
+            var evaluatedInPass: Set<String> = []
             for searchQuery in TrackMatcher.searchQueries(currentTarget) {
                 let query = searchQuery.query
-                if triedQueries.contains(where: { $0.caseInsensitiveCompare(query) == .orderedSame }) { continue }
-                triedQueries.append(query)
-                // Hand addons the exact tier hint: Tier 1 passes canonical English artist, Tier 2
-                // passes original artist, and Tier 3 (pure-title fallback) passes an empty artist
-                // hint so international catalogues are not filtered out by a localized artist string.
-                let queryHint = TrackMatcher.Target(
-                    searchQuery.titleHint,
-                    searchQuery.artistHint,
-                    durationSec: currentTarget.durationSec,
-                    album: currentTarget.album,
-                    isExplicit: currentTarget.isExplicit,
-                    isVideo: currentTarget.isVideo,
-                    videoId: currentTarget.videoId,
-                    editionPreference: currentTarget.editionPreference,
-                    thumbnailUrl: currentTarget.thumbnailUrl
-                )
-                guard let candidates = try await attempt(source, {
-                    try await source.search(query, limit: Self.matchCandidates, waitForAll: waitForAll, tier: tier, target: queryHint)
-                }, onFailure: { probe.failure = LosslessUpgradeDiagnostics.reason(from: $0) }) else { return nil }
+                let cacheKey = query.lowercased()
+                if !evaluatedInPass.insert(cacheKey).inserted { continue }
+                let candidates: [Song]
+                if let cached = queryResultsCache[cacheKey] {
+                    candidates = cached
+                } else {
+                    // Hand addons the exact tier hint: Tier 1 passes canonical English artist,
+                    // Tier 2 passes original artist, Tier 2.5 passes bracket-stripped main title
+                    // + artist, and Tier 3 (pure-title fallback) passes an empty artist hint so
+                    // international catalogues are not filtered out by a localized artist string.
+                    let queryHint = TrackMatcher.Target(
+                        searchQuery.titleHint,
+                        searchQuery.artistHint,
+                        durationSec: currentTarget.durationSec,
+                        album: currentTarget.album,
+                        isExplicit: currentTarget.isExplicit,
+                        isVideo: currentTarget.isVideo,
+                        videoId: currentTarget.videoId,
+                        editionPreference: currentTarget.editionPreference,
+                        thumbnailUrl: currentTarget.thumbnailUrl
+                    )
+                    guard let fetched = try await attempt(source, {
+                        try await source.search(query, limit: Self.matchCandidates, waitForAll: waitForAll, tier: tier, target: queryHint)
+                    }, onFailure: { probe.failure = LosslessUpgradeDiagnostics.reason(from: $0) }) else { return nil }
+                    queryResultsCache[cacheKey] = fetched
+                    candidates = fetched
+                }
                 // Reject Remix / Nightcore / Cover / Guitar / Acoustic / Live / Tribute / Slowed /
-                // Sped Up / Instrumental / Karaoke / 8D / Tłumaczenie / Official Video candidates
-                // whenever the target track itself does not carry those markers.
+                // Sped Up / Instrumental / Karaoke / 8D / Tłumaczenie / Official Video /
+                // Lyric Video / Official Audio candidates whenever the target itself lacks them.
                 let filteredCandidates = candidates.filter {
                     !TrackMatcher.hasDisallowedModification(candidate: $0, target: currentTarget)
                 }
@@ -2012,11 +2022,18 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                     SourcesLog.d("\(source.displayName) resolved conflicting albums for '\(currentTarget.title)' using the uniquely fullest credit: '\(canonical.artist)'")
                     matches = [canonical]
                 }
-                // Standing in for one specific recording: studio matches allow up to 3.5 s drift
-                // (covering YouTube Official Audio trailing silence), while alternate takes (Live /
-                // Remix / Extended) remain strictly within 2.0 s.
+                // Standing in for one specific recording:
+                // - When the addon states a runtime, enforce tight drift (3.5 s studio / 2.0 s take).
+                // - When a lossless addon omits runtime (`durationText == nil` or `"0:00"`), allow
+                //   verified official lossless rows (FLAC/Hi-Res/Dolby + exact title + verified
+                //   artist + zero modification/packaging tags) rather than rejecting them outright.
                 if strictLength {
                     matches = matches.filter { candidate in
+                        if TrackMatcher.secondsOf(candidate.durationText) == nil {
+                            return tier == .lossless
+                                && source.kind != .youtube
+                                && TrackMatcher.isVerifiedDurationlessLosslessMatch(candidate, currentTarget)
+                        }
                         let limit = TrackMatcher.isStandardStudioMatch(candidate, currentTarget)
                             ? Self.upgradeDriftSec
                             : Self.strictVersionUpgradeDriftSec
@@ -2241,28 +2258,44 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     /// own row, and picking the row is the only way to hear it. Then lossless between equals.
     /// Stable throughout, so the matcher's confidence order survives inside each tier.
     public static func preferred(_ matches: [Song], target: TrackMatcher.Target, wantsLossless: Bool, atmosWanted: Bool) -> [Song] {
-        let sameLength = matches.filter { TrackMatcher.withinSeconds($0, target, sameRecordingSec) }
+        let sameLength = matches.filter { candidate in
+            if TrackMatcher.withinSeconds(candidate, target, sameRecordingSec) {
+                return true
+            }
+            // Never let a duration-bearing lossy row discard a verified duration-less lossless row.
+            return wantsLossless && TrackMatcher.isVerifiedDurationlessLosslessMatch(candidate, target)
+        }
         let eligible = sameLength.isEmpty ? matches : sameLength
         let desired = TrackMatcher.desiredExplicit(for: target)
-        // Order edition-matching rows before unmarked rows, and mismatched rows last as fallback,
-        // while preserving quality hierarchy inside each edition bucket.
-        let matched = eligible.filter { TrackMatcher.effectiveCandidateExplicit($0) == desired.wanted }
-        let unmarked = eligible.filter { TrackMatcher.effectiveCandidateExplicit($0) == nil }
-        let fallback = eligible.filter {
-            guard let got = TrackMatcher.effectiveCandidateExplicit($0) else { return false }
-            return got != desired.wanted
-        }
-        func orderByQuality(_ rows: [Song]) -> [Song] {
-            if atmosWanted, let immersive = SourceQuality.immersive {
-                let immersiveFirst = rows.filter { $0.sourceQuality == immersive } + rows.filter { $0.sourceQuality != immersive }
-                if immersiveFirst.first?.sourceQuality == immersive { return immersiveFirst }
+        func orderByEdition(_ rows: [Song]) -> [Song] {
+            let matched = rows.filter { TrackMatcher.effectiveCandidateExplicit($0) == desired.wanted }
+            let unmarked = rows.filter { TrackMatcher.effectiveCandidateExplicit($0) == nil }
+            let fallback = rows.filter {
+                guard let got = TrackMatcher.effectiveCandidateExplicit($0) else { return false }
+                return got != desired.wanted
             }
-            guard wantsLossless else { return rows }
-            return rows.filter { $0.sourceQuality == SourceQuality.hiResTag }
-                + rows.filter { $0.sourceQuality == .lossless }
-                + rows.filter { $0.sourceQuality != SourceQuality.hiResTag && $0.sourceQuality != .lossless }
+            return matched + unmarked + fallback
         }
-        return orderByQuality(matched) + orderByQuality(unmarked) + orderByQuality(fallback)
+        if wantsLossless {
+            // Lossless/Atmos always outranks explicitly lossy (AAC) rows; within each quality tier
+            // preserve Explicit/Clean edition preference and TrackMatcher's clean-title ranking.
+            var buckets: [[Song]] = []
+            if atmosWanted, let immersive = SourceQuality.immersive {
+                buckets.append(eligible.filter { $0.sourceQuality == immersive })
+            }
+            let immersiveTag = atmosWanted ? SourceQuality.immersive : nil
+            buckets.append(eligible.filter { $0.sourceQuality == SourceQuality.hiResTag && $0.sourceQuality != immersiveTag })
+            buckets.append(eligible.filter { $0.sourceQuality == .lossless && $0.sourceQuality != immersiveTag })
+            buckets.append(eligible.filter { $0.sourceQuality == nil })
+            buckets.append(eligible.filter {
+                $0.sourceQuality != nil
+                    && $0.sourceQuality != immersiveTag
+                    && $0.sourceQuality != SourceQuality.hiResTag
+                    && $0.sourceQuality != .lossless
+            })
+            return buckets.flatMap(orderByEdition)
+        }
+        return orderByEdition(eligible)
     }
 
     /// Whether `candidate` is a better rendition than `current`: immersive first (an Atmos stream

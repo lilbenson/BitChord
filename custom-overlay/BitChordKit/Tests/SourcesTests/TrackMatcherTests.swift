@@ -556,4 +556,58 @@ final class TrackMatcherTests: XCTestCase {
         )
         XCTAssertEqual(pool.map(\.videoId), ["studio", "nodur"])
     }
+
+    func testDurationlessOfficialLosslessIsAcceptedAndOutranksLossyPackagingRows() {
+        let target = TrackMatcher.Target("Hold My Hand", "Lady Gaga", durationSec: 225)
+        var lossyOfficialAudio = song("Hold My Hand (Official Audio)", "Lady Gaga", "3:45")
+        lossyOfficialAudio.videoId = "aac-official-audio"
+        lossyOfficialAudio.sourceQuality = .high
+
+        var lossyLyricVideo = song("Hold My Hand (Lyric Video)", "Lady Gaga", "3:45")
+        lossyLyricVideo.videoId = "aac-lyric"
+        lossyLyricVideo.sourceQuality = .high
+
+        var lossyPlain = song("Hold My Hand", "Lady Gaga", "3:45")
+        lossyPlain.videoId = "aac-plain"
+        lossyPlain.sourceQuality = .high
+
+        var durationlessFlac = song("Hold My Hand", "Lady Gaga", nil)
+        durationlessFlac.videoId = "flac-no-duration"
+        durationlessFlac.sourceQuality = .lossless
+
+        var wrongDurationFlac = song("Hold My Hand", "Lady Gaga", "5:30")
+        wrongDurationFlac.videoId = "flac-wrong-duration"
+        wrongDurationFlac.sourceQuality = .lossless
+
+        XCTAssertTrue(TrackMatcher.hasDisallowedModification(candidate: lossyOfficialAudio, target: target))
+        XCTAssertTrue(TrackMatcher.hasDisallowedModification(candidate: lossyLyricVideo, target: target))
+        XCTAssertTrue(TrackMatcher.isVerifiedDurationlessLosslessMatch(durationlessFlac, target))
+        XCTAssertFalse(TrackMatcher.isVerifiedDurationlessLosslessMatch(lossyPlain, target))
+        XCTAssertFalse(TrackMatcher.isVerifiedDurationlessLosslessMatch(wrongDurationFlac, target))
+        XCTAssertNotNil(TrackMatcher.score(durationlessFlac, target))
+
+        let ranked = TrackMatcher.ranked([lossyOfficialAudio, lossyLyricVideo, lossyPlain, durationlessFlac], target)
+        XCTAssertEqual(ranked.first?.videoId, "flac-no-duration")
+
+        let ordered = SourceResolver.preferred([lossyPlain, durationlessFlac], target: target, wantsLossless: true, atmosWanted: false)
+        XCTAssertEqual(ordered.first?.videoId, "flac-no-duration")
+    }
+
+    func testVerboseBracketedVersionSuffixFallsBackToCleanMainTitleBeforeTitleOnly() {
+        let target = TrackMatcher.Target("I'll Never Love (Extended Version - Radio Edit)", "Lady Gaga", durationSec: 260)
+        let plan = TrackMatcher.searchQueries(target)
+        let bareWithArtistIdx = plan.firstIndex { $0.query == "ill never love lady gaga" }
+        let bareTitleOnlyIdx = plan.firstIndex { $0.query == "ill never love" && $0.isTitleOnly }
+        XCTAssertNotNil(bareWithArtistIdx)
+        XCTAssertNotNil(bareTitleOnlyIdx)
+        if let bareWithArtistIdx, let bareTitleOnlyIdx {
+            XCTAssertLessThan(bareWithArtistIdx, bareTitleOnlyIdx)
+            XCTAssertEqual(plan[bareWithArtistIdx].titleHint, "I'll Never Love")
+            XCTAssertEqual(plan[bareWithArtistIdx].artistHint, "Lady Gaga")
+        }
+        let cleaned = TrackMatcher.cleanedRetryTarget(target)
+        XCTAssertEqual(cleaned?.title, "I'll Never Love")
+        let picker = SourceResolver.initialPickerQuery(for: Song(videoId: "x", title: "I'll Never Love (Extended Version - Radio Edit)", artist: "Lady Gaga"))
+        XCTAssertEqual(picker, "ill never love Lady Gaga")
+    }
 }
