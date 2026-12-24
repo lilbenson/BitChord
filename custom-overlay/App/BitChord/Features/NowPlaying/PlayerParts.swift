@@ -303,10 +303,14 @@ struct PlayerDeck: View {
 
     var body: some View {
         let lyricsOpen = model.panes.lyricsOpen
+        let lyricStripLocked = lyricsOpen || model.isLyricsTapLocked
         VStack(spacing: 0) {
             // Keep the 28 pt lyric-strip slot permanently mounted in the VStack so toggling
             // Cover ↔ Lyrics never inserts/removes layout height or jitters the artwork geometry.
+            // Also block hit-testing during downward dismiss drags & 0.25 s cooldown so releasing
+            // a downward swipe never misfires into Lyrics Mode.
             PlayerLyricStrip(session: model.lyrics, active: !lyricsOpen) {
+                guard !model.isLyricsTapLocked else { return }
                 model.openLyrics(fromStrip: true)
             }
             .frame(height: Self.lyricStripFootprint, alignment: .top)
@@ -317,7 +321,7 @@ struct PlayerDeck: View {
                 lyricsOpen ? NowPlayingMotion.fastOut : NowPlayingMotion.stagedIn,
                 value: lyricsOpen
             )
-            .allowsHitTesting(!lyricsOpen)
+            .allowsHitTesting(!lyricStripLocked)
             .accessibilityHidden(lyricsOpen)
             PlayerQualityScrubberHost(scrub: model.scrub)
             // Equal vertical rhythm across credits, lyric+scrubber, transport, and volume in portrait,

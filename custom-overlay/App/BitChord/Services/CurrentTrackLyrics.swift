@@ -28,10 +28,14 @@ final class CurrentTrackLyrics {
 
     @ObservationIgnored private let makeSession: @MainActor () -> LyricsSession
     @ObservationIgnored private var tracker: ChangeTracker?
+    @ObservationIgnored private var pretranslateTracker: ChangeTracker?
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
+    @ObservationIgnored private var pretranslateTask: Task<Void, Never>?
     @ObservationIgnored private var lastTrackChangeAt: ContinuousClock.Instant?
     private static let rapidSkipWindow: Duration = .milliseconds(350)
     private static let rapidSkipDebounce: Duration = .milliseconds(180)
+    /// Debounce before silently pre-translating foreign lyrics so rapid track skips never waste API quota.
+    private static let pretranslateDebounce: Duration = .milliseconds(1_200)
 
     /// What re-runs the lookup, as in Android's `LaunchedEffect(song.videoId, player.durationMs,
     /// syncedLyrics, lyricsSources)`: the track, the player's own length (it lands a beat after
@@ -62,14 +66,80 @@ final class CurrentTrackLyrics {
             guard let self, let player else { return }
             self.update(song: player.currentSong, playerDuration: player.duration, settings: settings)
         }
+        pretranslateTracker?.cancel()
+        pretranslateTracker = ChangeTracker.track({ [weak self, weak player] in
+            PretranslateKey(
+                videoId: self?.trackId,
+                lineCount: self?.session.lines?.count ?? 0,
+                firstLine: self?.session.lines?.first?.text ?? "",
+                preferredLanguage: settings.translationLanguage,
+                title: player?.currentSong?.title ?? "",
+                artist: player?.currentSong?.artist ?? ""
+            )
+        }) { [weak self, weak player] _ in
+            guard let self, let player else { return }
+            self.schedulePretranslationIfNeeded(song: player.currentSong, settings: settings)
+        }
     }
 
     func stopFollowing() {
         debounceTask?.cancel()
         debounceTask = nil
+        pretranslateTask?.cancel()
+        pretranslateTask = nil
         session.reset()
         tracker?.cancel()
         tracker = nil
+        pretranslateTracker?.cancel()
+        pretranslateTracker = nil
+    }
+
+    private struct PretranslateKey: Equatable {
+        var videoId: String?
+        var lineCount: Int
+        var firstLine: String
+        var preferredLanguage: String
+        var title: String
+        var artist: String
+    }
+
+    private func schedulePretranslationIfNeeded(song: Song?, settings: AppSettings) {
+        pretranslateTask?.cancel()
+        pretranslateTask = nil
+        guard let song,
+              song.videoId == trackId,
+              let loadedLines = session.lines,
+              !loadedLines.isEmpty else { return }
+
+        // Skip embedded bilingual sheets — they already carry translations with zero API cost.
+        let expectedVideoId = song.videoId
+        // Match LyricsPanel's Traditional Chinese target (`zh-TW`) so pre-translation populates
+        // the exact same cache key & single-flight slot that the translate button awaits.
+        let targetLang = LyricsTranslationTarget.resolve(preferred: "zh-TW", appLanguageTag: "zh-TW")
+        let metadata = LyricsTranslationTrackMetadata(
+            title: song.title,
+            artist: song.artist,
+            durationMs: song.durationMillis
+        )
+        let linesSnapshot = loadedLines
+
+        pretranslateTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.pretranslateDebounce)
+            guard !Task.isCancelled, let self, self.trackId == expectedVideoId else { return }
+            let worker = Task.detached(priority: .utility) {
+                await LyricsTranslator.shared.preTranslateIfEligible(
+                    trackId: expectedVideoId,
+                    lines: linesSnapshot,
+                    targetLanguage: targetLang,
+                    metadata: metadata
+                )
+            }
+            await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+        }
     }
 
     static func key(song: Song?, playerDuration: TimeInterval, settings: AppSettings) -> Key {
@@ -91,6 +161,8 @@ final class CurrentTrackLyrics {
         debounceTask = nil
         guard let song else {
             if trackId != nil {
+                pretranslateTask?.cancel()
+                pretranslateTask = nil
                 trackId = nil
                 session.reset()
                 session = makeSession()
@@ -101,6 +173,8 @@ final class CurrentTrackLyrics {
         let trackChanged = song.videoId != trackId
         var isRapidSkip = false
         if trackChanged {
+            pretranslateTask?.cancel()
+            pretranslateTask = nil
             let now = ContinuousClock.now
             isRapidSkip = lastTrackChangeAt.map { now - $0 < Self.rapidSkipWindow } ?? false
             lastTrackChangeAt = now

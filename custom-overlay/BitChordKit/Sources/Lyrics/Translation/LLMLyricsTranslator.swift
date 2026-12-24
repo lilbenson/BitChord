@@ -265,8 +265,43 @@ public enum LLMLyricsClient {
         }
     }
 
-    /// Translates `slots` in 1 whole-song call (or 2 calls for > 120 lines), returning a sparse
-    /// `[slotIndex: translatedText]` dictionary strictly keyed by slot index.
+    /// Order-preserving exact-line deduplication result: sends only unique trimmed lines (keeping
+    /// each line's first-occurrence slot index `i`) and maps each canonical index back to all
+    /// original slot indices sharing the exact same line (such as repeated choruses).
+    struct DeduplicatedLines: Equatable, Sendable {
+        let uniqueIndexedLines: [(Int, String)]
+        let duplicateGroups: [Int: [Int]]
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.uniqueIndexedLines.count == rhs.uniqueIndexedLines.count
+                && zip(lhs.uniqueIndexedLines, rhs.uniqueIndexedLines).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 }
+                && lhs.duplicateGroups == rhs.duplicateGroups
+        }
+    }
+
+    static func deduplicateLines(_ translatable: [(Int, String)]) -> DeduplicatedLines {
+        var unique: [(Int, String)] = []
+        var canonicalByKey: [String: Int] = [:]
+        var groups: [Int: [Int]] = [:]
+        unique.reserveCapacity(translatable.count)
+        canonicalByKey.reserveCapacity(translatable.count)
+
+        for (slotIndex, text) in translatable {
+            let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let existingCanonical = canonicalByKey[key] {
+                groups[existingCanonical, default: [existingCanonical]].append(slotIndex)
+            } else {
+                canonicalByKey[key] = slotIndex
+                unique.append((slotIndex, text))
+                groups[slotIndex] = [slotIndex]
+            }
+        }
+        return DeduplicatedLines(uniqueIndexedLines: unique, duplicateGroups: groups)
+    }
+
+    /// Translates `slots` in 1 whole-song call (or 2 calls for > 120 unique lines), deduplicating
+    /// identical lines (e.g. choruses) before sending to cut generation latency and keep repeated
+    /// lines 100% consistent, then expanding translations back to every original slot index.
     static func translateSlots(
         _ slots: [LyricsTranslator.TextSlot],
         metadata: LyricsTranslationTrackMetadata?,
@@ -283,20 +318,22 @@ public enum LLMLyricsClient {
         }
         guard !translatable.isEmpty else { return [:] }
 
+        let deduped = deduplicateLines(translatable)
+        let uniqueLines = deduped.uniqueIndexedLines
         let title = metadata?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let artist = metadata?.artist.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
-        // Split only ultra-long tracks (> 120 lyrical lines) so normal songs stay in 1 context call.
+        // Split only ultra-long tracks (> 120 unique lyrical lines) so normal songs stay in 1 call.
         var chunks: [[(Int, String)]] = []
         var cursor = 0
-        while cursor < translatable.count {
-            let end = min(cursor + maxLinesPerRequest, translatable.count)
-            chunks.append(Array(translatable[cursor..<end]))
+        while cursor < uniqueLines.count {
+            let end = min(cursor + maxLinesPerRequest, uniqueLines.count)
+            chunks.append(Array(uniqueLines[cursor..<end]))
             cursor = end
         }
 
-        var merged: [Int: String] = [:]
-        merged.reserveCapacity(translatable.count)
+        var uniqueTranslated: [Int: String] = [:]
+        uniqueTranslated.reserveCapacity(uniqueLines.count)
         for chunk in chunks {
             try Task.checkCancellation()
             let raw = try await requestChunk(
@@ -312,14 +349,27 @@ public enum LLMLyricsClient {
                 throw LLMLyricsError.malformedResponse("無法解析行號對應 JSON")
             }
             for (idx, text) in parsed {
-                merged[idx] = text
+                uniqueTranslated[idx] = text
             }
         }
 
-        // Require at least 70% index coverage so a truncated/hallucinated answer triggers clean fallback.
-        let minRequired = max(1, (translatable.count * 70 + 99) / 100)
-        guard merged.count >= minRequired else {
-            throw LLMLyricsError.insufficientCoverage(matched: merged.count, total: translatable.count)
+        // Require at least 70% unique-line coverage so a truncated answer triggers clean fallback.
+        let minRequired = max(1, (uniqueLines.count * 70 + 99) / 100)
+        guard uniqueTranslated.count >= minRequired else {
+            throw LLMLyricsError.insufficientCoverage(matched: uniqueTranslated.count, total: uniqueLines.count)
+        }
+
+        // Expand each unique translation back to every duplicate slot index (preserving exact timing).
+        var merged: [Int: String] = [:]
+        merged.reserveCapacity(translatable.count)
+        for (canonicalIndex, text) in uniqueTranslated {
+            if let targets = deduped.duplicateGroups[canonicalIndex] {
+                for slotIndex in targets {
+                    merged[slotIndex] = text
+                }
+            } else {
+                merged[canonicalIndex] = text
+            }
         }
         return merged
     }

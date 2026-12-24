@@ -100,4 +100,21 @@ final class LLMLyricsTranslatorTests: XCTestCase {
         XCTAssertEqual(store.config(for: .gemini).apiKey, "AIza-test-gemini")
         XCTAssertEqual(store.config(for: .openAICompatible).apiKey, "sk-test-openai")
     }
+
+    func testDeduplicateLinesPreservesOrderAndMapsChorusesToAllOriginalIndices() {
+        let input: [(Int, String)] = [
+            (0, "Hold my hand"),
+            (1, "Everything will be okay"),
+            (2, "Hold my hand"),
+            (3, "  Hold my hand  "),
+            (4, "I'll be right here"),
+            (5, "Everything will be okay"),
+        ]
+        let deduped = LLMLyricsClient.deduplicateLines(input)
+        XCTAssertEqual(deduped.uniqueIndexedLines.map(\.0), [0, 1, 4])
+        XCTAssertEqual(deduped.uniqueIndexedLines.map(\.1), ["Hold my hand", "Everything will be okay", "I'll be right here"])
+        XCTAssertEqual(deduped.duplicateGroups[0], [0, 2, 3])
+        XCTAssertEqual(deduped.duplicateGroups[1], [1, 5])
+        XCTAssertEqual(deduped.duplicateGroups[4], [4])
+    }
 }

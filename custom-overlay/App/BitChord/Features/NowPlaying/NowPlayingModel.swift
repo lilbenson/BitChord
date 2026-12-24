@@ -91,12 +91,20 @@ final class NowPlayingModel {
     var swipeTranslation: CGFloat = 0
     /// How far the artwork has been pulled up towards the queue, 0…1.
     var queuePull: CGFloat = 0
+    /// True while the user is dragging downward to dismiss Now Playing to the MiniPlayer.
+    private(set) var isDraggingToDismiss = false
+    /// Brief (~0.25 s) cooldown after a downward dismiss drag ends or snaps back so accidental
+    /// touch-up events on the single-line lyric strip or cover never open Lyrics Mode.
+    private(set) var dismissDragCooldown = false
+    /// True whenever lyrics-mode taps must be ignored (active downward dismiss drag or cooldown).
+    var isLyricsTapLocked: Bool { isDraggingToDismiss || dismissDragCooldown }
     /// A finger is on the volume bar. With the scrubber's, the one touch the deck's idle wait
     /// never runs out under.
     var volumeDragging = false
 
     @ObservationIgnored var persistPane: ((LastPlayerScreen) -> Void)?
     @ObservationIgnored private var paneTransitionTask: Task<Void, Never>?
+    @ObservationIgnored private var dismissCooldownTask: Task<Void, Never>?
     @ObservationIgnored private var lastEntry: String?
     @ObservationIgnored private var lastStream: ResolvedStream?
 
@@ -117,9 +125,30 @@ final class NowPlayingModel {
         currentLyrics = current
     }
 
+    func beginDismissDrag() {
+        dismissCooldownTask?.cancel()
+        dismissCooldownTask = nil
+        if !isDraggingToDismiss { isDraggingToDismiss = true }
+        if dismissDragCooldown { dismissDragCooldown = false }
+    }
+
+    func endDismissDrag() {
+        guard isDraggingToDismiss || dismissDragCooldown else { return }
+        isDraggingToDismiss = false
+        dismissDragCooldown = true
+        dismissCooldownTask?.cancel()
+        dismissCooldownTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            self.dismissDragCooldown = false
+            self.dismissCooldownTask = nil
+        }
+    }
+
     /// Opens the lyrics panel, tagging whether the tap originated from the single-line lyric strip
     /// above the scrubber so the panel plays the coordinated zoom-and-rise entrance.
     func openLyrics(fromStrip: Bool) {
+        guard !isLyricsTapLocked else { return }
         beginPaneTransition()
         lyricsOpenedFromStrip = fromStrip
         withAnimation(fromStrip ? NowPlayingMotion.lyricZoom : NowPlayingMotion.collapse) {
@@ -129,6 +158,7 @@ final class NowPlayingModel {
 
     /// Toggles the lyrics panel from the bottom action button.
     func toggleLyrics() {
+        guard !isLyricsTapLocked else { return }
         beginPaneTransition()
         lyricsOpenedFromStrip = false
         withAnimation(NowPlayingMotion.collapse) {

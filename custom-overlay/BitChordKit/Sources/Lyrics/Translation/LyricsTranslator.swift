@@ -66,6 +66,10 @@ public final class LyricsTranslator: Sendable {
     private let netease: NetEaseTranslationFetcher
     private let memory = LyricsTranslationMemory(capacity: 24)
     private let disk: LyricsTranslationDiskCache?
+    /// Shares in-flight LLM translations between background pre-translation and foreground manual
+    /// taps keyed by `cacheKey`, preventing duplicate API calls while still cancelling cleanly if
+    /// all waiters cancel (e.g. rapid track skip).
+    private let inFlightLLM = InFlightLLMTranslationCoalescer()
 
     /// - Parameters:
     ///   - session: used for every request.
@@ -153,65 +157,21 @@ public final class LyricsTranslator: Sendable {
         }
 
         // Tier 2: Whole-song context-aware LLM translation (strict line-index JSON alignment).
+        // Shares any already-running background pre-translation task for `key` (single-flight).
         if llmConfig.isConfigured {
-            let started = ContinuousClock.now
-            do {
-                let mapped = try await LLMLyricsClient.translateSlots(
-                    slots,
-                    metadata: metadata,
-                    targetLanguage: target,
-                    config: llmConfig
-                )
-                var finalTexts = Array(repeating: "", count: slots.count)
-                var missingIndices: [Int] = []
-                for (index, slot) in slots.enumerated() {
-                    if let translated = mapped[index], !translated.kIsBlank {
-                        finalTexts[index] = wantsTraditionalChinese ? Self.toTraditionalChinese(translated) : translated
-                    } else if slot.sectionHeader || !Self.hasLetters(slot.text) {
-                        finalTexts[index] = slot.text
-                    } else {
-                        // Keep original text as safe placeholder so subsequent indices NEVER drift.
-                        finalTexts[index] = slot.text
-                        missingIndices.append(index)
-                    }
-                }
-                // Silently patch any isolated 1..15 skipped lines via machine fallback by exact index.
-                if !missingIndices.isEmpty, missingIndices.count <= 15 {
-                    let missingSlots = missingIndices.map { slots[$0] }
-                    let missingBatch = Batch(slots: missingSlots, payload: Self.payload(missingSlots))
-                    if let filled = try? await translateBatchResilient(missingBatch, target: target),
-                       filled.translations.count == missingIndices.count {
-                        for (offset, slotIndex) in missingIndices.enumerated() {
-                            let piece = wantsTraditionalChinese
-                                ? Self.toTraditionalChinese(filled.translations[offset])
-                                : filled.translations[offset]
-                            if !piece.kIsBlank {
-                                finalTexts[slotIndex] = piece
-                            }
-                        }
-                    }
-                }
-                let entry = CachedTranslation(
-                    version: Self.cacheVersion,
-                    sourceLanguage: "auto",
-                    targetLanguage: target,
-                    texts: finalTexts,
-                    origin: .llmAI
-                )
-                await store(entry, key: key)
-                let elapsed = started.duration(to: .now)
-                let ms = Int(elapsed.components.seconds * 1_000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
-                Self.logSource(
-                    LyricsTranslationSource.llmAI.logLabel,
-                    trackId: trackId,
-                    detail: "provider=\(llmConfig.provider.rawValue), model=\(llmConfig.effectiveModel), matched=\(mapped.count)/\(slots.count), filled=\(missingIndices.count), ms=\(ms)"
-                )
-                return (
-                    .translated(lines: Self.rebuild(lines, slots: slots, translated: finalTexts), sourceLanguage: "auto", fromCache: false),
-                    .llmAI
-                )
-            } catch {
-                Self.logSource("AI 翻譯失敗，退回機翻兜底", trackId: trackId, detail: "provider=\(llmConfig.provider.rawValue), error=\(error.localizedDescription)")
+            if let llmOutcome = await runSharedLLMTranslation(
+                key: key,
+                trackId: trackId,
+                lines: lines,
+                slots: slots,
+                target: target,
+                wantsTraditionalChinese: wantsTraditionalChinese,
+                metadata: metadata,
+                config: llmConfig,
+                priority: .userInitiated,
+                patchMissingWithMachine: true
+            ) {
+                return llmOutcome
             }
         }
 
@@ -259,6 +219,125 @@ public final class LyricsTranslator: Sendable {
             .translated(lines: Self.rebuild(lines, slots: slots, translated: translated), sourceLanguage: source, fromCache: false),
             .machineFallback
         )
+    }
+
+    /// Silently pre-translates foreign-language lyrics in the background when an AI API key is
+    /// configured and no permanent AI translation is cached yet. Shares its in-flight task with
+    /// manual translate button taps so tapping mid-flight never fires a second API call.
+    public func preTranslateIfEligible(
+        trackId: String,
+        lines: [LyricLine],
+        targetLanguage: String,
+        metadata: LyricsTranslationTrackMetadata? = nil
+    ) async {
+        let llmConfig = LLMLyricsConfigStore.shared.currentConfig()
+        guard llmConfig.isConfigured else { return }
+        let target = Self.normalizedTarget(targetLanguage)
+        guard !target.kIsBlank, !lines.isEmpty else { return }
+        let slots = Self.flatten(lines)
+        guard !slots.isEmpty else { return }
+        let wantsTraditionalChinese = Self.isTraditionalChineseTarget(target)
+        let wantsChinese = Self.isChineseTarget(target)
+        if wantsChinese, Self.isPredominantlyChinese(slots) { return }
+
+        let key = Self.cacheKey(trackId: trackId, target: target, slots: slots)
+        if let existing = await cached(key),
+           existing.version == Self.cacheVersion,
+           existing.texts.count == slots.count,
+           existing.origin == .llmAI {
+            return
+        }
+        guard !Task.isCancelled else { return }
+        _ = await runSharedLLMTranslation(
+            key: key,
+            trackId: trackId,
+            lines: lines,
+            slots: slots,
+            target: target,
+            wantsTraditionalChinese: wantsTraditionalChinese,
+            metadata: metadata,
+            config: llmConfig,
+            priority: .utility,
+            patchMissingWithMachine: true
+        )
+    }
+
+    private func runSharedLLMTranslation(
+        key: String,
+        trackId: String,
+        lines: [LyricLine],
+        slots: [TextSlot],
+        target: String,
+        wantsTraditionalChinese: Bool,
+        metadata: LyricsTranslationTrackMetadata?,
+        config: LLMLyricsConfig,
+        priority: TaskPriority,
+        patchMissingWithMachine: Bool
+    ) async -> (result: TranslationResult, source: LyricsTranslationSource?)? {
+        await inFlightLLM.run(key: key, priority: priority) { [self] in
+            let started = ContinuousClock.now
+            do {
+                let mapped = try await LLMLyricsClient.translateSlots(
+                    slots,
+                    metadata: metadata,
+                    targetLanguage: target,
+                    config: config
+                )
+                guard !Task.isCancelled else { return nil }
+                var finalTexts = Array(repeating: "", count: slots.count)
+                var missingIndices: [Int] = []
+                for (index, slot) in slots.enumerated() {
+                    if let translated = mapped[index], !translated.kIsBlank {
+                        finalTexts[index] = wantsTraditionalChinese ? Self.toTraditionalChinese(translated) : translated
+                    } else if slot.sectionHeader || !Self.hasLetters(slot.text) {
+                        finalTexts[index] = slot.text
+                    } else {
+                        // Keep original text as safe placeholder so subsequent indices NEVER drift.
+                        finalTexts[index] = slot.text
+                        missingIndices.append(index)
+                    }
+                }
+                if patchMissingWithMachine, !missingIndices.isEmpty, missingIndices.count <= 15 {
+                    let missingSlots = missingIndices.map { slots[$0] }
+                    let missingBatch = Batch(slots: missingSlots, payload: Self.payload(missingSlots))
+                    if let filled = try? await self.translateBatchResilient(missingBatch, target: target),
+                       filled.translations.count == missingIndices.count {
+                        for (offset, slotIndex) in missingIndices.enumerated() {
+                            let piece = wantsTraditionalChinese
+                                ? Self.toTraditionalChinese(filled.translations[offset])
+                                : filled.translations[offset]
+                            if !piece.kIsBlank {
+                                finalTexts[slotIndex] = piece
+                            }
+                        }
+                    }
+                }
+                let entry = CachedTranslation(
+                    version: Self.cacheVersion,
+                    sourceLanguage: "auto",
+                    targetLanguage: target,
+                    texts: finalTexts,
+                    origin: .llmAI
+                )
+                await self.store(entry, key: key)
+                let elapsed = started.duration(to: .now)
+                let ms = Int(elapsed.components.seconds * 1_000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
+                Self.logSource(
+                    LyricsTranslationSource.llmAI.logLabel,
+                    trackId: trackId,
+                    detail: "provider=\(config.provider.rawValue), model=\(config.effectiveModel), matched=\(mapped.count)/\(slots.count), filled=\(missingIndices.count), ms=\(ms)"
+                )
+                return (
+                    .translated(lines: Self.rebuild(lines, slots: slots, translated: finalTexts), sourceLanguage: "auto", fromCache: false),
+                    .llmAI
+                )
+            } catch is CancellationError {
+                return nil
+            } catch {
+                Self.logSource("AI 翻譯失敗，退回機翻兜底", trackId: trackId, detail: "provider=\(config.provider.rawValue), error=\(error.localizedDescription)")
+                return nil
+            }
+        }
     }
 
     private static func logSource(_ sourceLabel: String, trackId: String, detail: String) {
@@ -921,6 +1000,66 @@ actor LyricsTranslationDiskCache {
         for (url, _, size) in entries {
             kept += size
             if kept > LyricsTranslator.maxCacheBytes { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+}
+
+/// Single-flight coalescer shared between background pre-translation and foreground manual taps.
+/// Multiple waiters for the same `cacheKey` await one underlying detached task; cancelling a
+/// waiter only cancels the underlying network call once zero unique waiters remain.
+private actor InFlightLLMTranslationCoalescer {
+    typealias Outcome = (result: LyricsTranslator.TranslationResult, source: LyricsTranslationSource?)?
+
+    private struct Entry {
+        let id: UUID
+        let task: Task<Outcome, Never>
+        var waiters: Set<UUID>
+    }
+
+    private var entries: [String: Entry] = [:]
+
+    func run(
+        key: String,
+        priority: TaskPriority,
+        operation: @escaping @Sendable () async -> Outcome
+    ) async -> Outcome {
+        let waiterID = UUID()
+        let entryID: UUID
+        let task: Task<Outcome, Never>
+        if var existing = entries[key] {
+            existing.waiters.insert(waiterID)
+            entries[key] = existing
+            entryID = existing.id
+            task = existing.task
+        } else {
+            let id = UUID()
+            let created = Task.detached(priority: priority) {
+                await operation()
+            }
+            entries[key] = Entry(id: id, task: created, waiters: [waiterID])
+            entryID = id
+            task = created
+        }
+
+        let outcome = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { await self.removeWaiter(key: key, entryID: entryID, waiterID: waiterID, cancelIfEmpty: true) }
+        }
+        removeWaiter(key: key, entryID: entryID, waiterID: waiterID, cancelIfEmpty: false)
+        return outcome
+    }
+
+    private func removeWaiter(key: String, entryID: UUID, waiterID: UUID, cancelIfEmpty: Bool) {
+        guard var existing = entries[key], existing.id == entryID else { return }
+        existing.waiters.remove(waiterID)
+        if existing.waiters.isEmpty {
+            entries.removeValue(forKey: key)
+            if cancelIfEmpty {
+                existing.task.cancel()
+            }
+        } else {
+            entries[key] = existing
         }
     }
 }

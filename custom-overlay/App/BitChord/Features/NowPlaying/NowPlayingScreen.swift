@@ -289,10 +289,12 @@ private struct PortraitPlayer: View {
 
     @State private var deckBase: CGFloat = 260
     @State private var dragAxis: Axis?
+    @State private var outerDismissEngaged = false
     /// True while each drag is alive. SwiftUI resets it even when the system cancels the drag and
     /// `onEnded` never runs.
     @GestureState private var artworkDragging = false
     @GestureState private var dismissDragging = false
+    @GestureState private var outerDismissDragging = false
 
     private static let topStrip: CGFloat = 22
     /// Tighter horizontal margin for the portrait sleeve (~20 pt each side) so the artwork fills
@@ -308,22 +310,87 @@ private struct PortraitPlayer: View {
         let layout = computeLayout(spread: spread)
         let bannerHeight = layout.coverRect.maxY + NowPlayingLayout.artTitleGap / 2
         let deckShown = model.panes.deckShown(picking: lyricsShare?.picking ?? false)
+        let lyricsDismissing = !main && (model.isDraggingToDismiss || moving)
 
         ZStack(alignment: .top) {
-            // Layer 0: GPU-isolated dynamic backdrop.
-            PortraitBackdropView(
-                url: PlayerArtworkLoader.url(for: song),
-                trackKey: song.videoId,
-                main: main,
-                seam: hero ? bannerHeight : 0,
-                legacyMeshGradient: settings.legacyMeshGradient,
-                reduceDynamicBlur: settings.reduceDynamicBlur,
-                reduceMotion: reduceAnimation,
-                model: model,
-                palettes: app.palettes
-            )
+            // Unified composited player surface: backdrop, scrim, cover/lyrics layers, deck, and
+            // grab handle share a single `.compositingGroup()` + `.dockFade()` over an opaque dark
+            // base so collapsing from Lyrics Mode NEVER bleeds semi-transparent lyrics text over
+            // the underlying playlist/home screen.
+            ZStack(alignment: .top) {
+                // Layer 0: GPU-isolated dynamic backdrop over opaque dark floor.
+                PortraitBackdropView(
+                    url: PlayerArtworkLoader.url(for: song),
+                    trackKey: song.videoId,
+                    main: main,
+                    seam: hero ? bannerHeight : 0,
+                    legacyMeshGradient: settings.legacyMeshGradient,
+                    reduceDynamicBlur: settings.reduceDynamicBlur,
+                    reduceMotion: reduceAnimation,
+                    model: model,
+                    palettes: app.palettes
+                )
+                .zIndex(0)
+
+                topScrim(main: main)
+                    .zIndex(2)
+
+                // Layer 2: Fixed Full-Screen Cover Mode Layer (credits + static cover placeholder).
+                coverModeLayer(layout: layout)
+                    .opacity(main ? 1 : 0)
+                    .animation(
+                        reduceAnimation ? nil : (main ? NowPlayingMotion.stagedIn : NowPlayingMotion.fastOut),
+                        value: main
+                    )
+                    .allowsHitTesting(main && !model.isLyricsTapLocked)
+                    .accessibilityHidden(!main)
+                    .zIndex(3)
+
+                // Layer 3: Fixed Full-Screen Lyrics / Queue Layer (header placeholder + scrollable content).
+                // Swiftly fades out while dismissing from Lyrics Mode so no translucent lyrics text
+                // ghosts across the underlying page during sheet collapse.
+                panelModeLayer(layout: layout, deckShown: deckShown)
+                    .opacity((main || lyricsDismissing) ? 0 : 1)
+                    .animation(
+                        reduceAnimation ? nil : ((main || lyricsDismissing) ? NowPlayingMotion.fastOut : NowPlayingMotion.stagedIn),
+                        value: main || lyricsDismissing
+                    )
+                    .allowsHitTesting(!main && !model.isLyricsTapLocked)
+                    .accessibilityHidden(main)
+                    .zIndex(4)
+
+                // Layer 4: Permanently-Mounted Bottom Control Deck Layer.
+                PlayerDeck(song: song, model: model, spread: spread)
+                    .frame(maxWidth: NowPlayingLayout.maxWidth)
+                    .padding(.horizontal, Self.portraitControlGutter)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                        guard height > 100 else { return }
+                        let base = (height - spread).rounded()
+                        if abs(base - deckBase) > 0.5 { deckBase = base }
+                    }
+                    .padding(.bottom, layout.bottomPadding)
+                    .offset(y: deckShown ? 0 : (layout.deckHeight + layout.bottomPadding + 24))
+                    .opacity(deckShown ? 1 : 0)
+                    .animation(reduceAnimation ? nil : NowPlayingMotion.collapse, value: deckShown)
+                    .allowsHitTesting(deckShown)
+                    .accessibilityHidden(!deckShown)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .zIndex(5)
+
+                // Layer 5: Persistent Grab Handle at top edge.
+                PlayerTopStrip(
+                    caption: nil,
+                    captionVisible: main,
+                    onCaption: openPlaybackOrigin,
+                    onClose: { router.nowPlaying.close() }
+                )
+                .padding(.top, insets.top)
+                .gesture(dismissDrag)
+                .zIndex(6)
+            }
+            .compositingGroup()
             .dockFade()
-            .zIndex(0)
+            .zIndex(1)
 
             DockEdgeShade()
                 .zIndex(0.5)
@@ -343,77 +410,10 @@ private struct PortraitPlayer: View {
                 )
                 .opacity(main ? 1 : 0)
                 .animation(NowPlayingMotion.collapse, value: main)
-                .zIndex(router.nowPlaying.bannerOverPlayer ? 3 : 1)
+                .zIndex(router.nowPlaying.bannerOverPlayer ? 3 : 2)
             }
 
-            topScrim(main: main)
-                .dockFade()
-                .zIndex(2)
-
-            // Layer 2: Fixed Full-Screen Cover Mode Layer (credits + static cover placeholder).
-            // Always reserves exact bottom room for `PlayerDeck`, switched strictly via opacity
-            // and hit-testing so returning from hidden-deck Lyrics Mode NEVER drops credits to the
-            // bottom or pushes the cover target upward mid-animation.
-            coverModeLayer(layout: layout)
-                .opacity(main ? 1 : 0)
-                .animation(
-                    reduceAnimation ? nil : (main ? NowPlayingMotion.stagedIn : NowPlayingMotion.fastOut),
-                    value: main
-                )
-                .allowsHitTesting(main)
-                .accessibilityHidden(!main)
-                .dockFade()
-                .zIndex(3)
-
-            // Layer 3: Fixed Full-Screen Lyrics / Queue Layer (header placeholder + scrollable content).
-            // Completely decoupled from Cover Mode's geometry and `AlbumArtworkView`'s coordinates.
-            panelModeLayer(layout: layout, deckShown: deckShown)
-                .opacity(main ? 0 : 1)
-                .animation(
-                    reduceAnimation ? nil : (main ? NowPlayingMotion.fastOut : NowPlayingMotion.stagedIn),
-                    value: main
-                )
-                .allowsHitTesting(!main)
-                .accessibilityHidden(main)
-                .dockFade()
-                .zIndex(4)
-
-            // Layer 4: Permanently-Mounted Bottom Control Deck Layer.
-            // Detached from any shared VStack with Cover Mode, so showing or hiding the deck in
-            // Lyrics Mode smoothly slides/fades in place without ever shifting other layers.
-            PlayerDeck(song: song, model: model, spread: spread)
-                .frame(maxWidth: NowPlayingLayout.maxWidth)
-                .padding(.horizontal, Self.portraitControlGutter)
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
-                    guard height > 100 else { return }
-                    let base = (height - spread).rounded()
-                    if abs(base - deckBase) > 0.5 { deckBase = base }
-                }
-                .padding(.bottom, layout.bottomPadding)
-                .offset(y: deckShown ? 0 : (layout.deckHeight + layout.bottomPadding + 24))
-                .opacity(deckShown ? 1 : 0)
-                .animation(reduceAnimation ? nil : NowPlayingMotion.collapse, value: deckShown)
-                .allowsHitTesting(deckShown)
-                .accessibilityHidden(!deckShown)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .dockFade()
-                .zIndex(5)
-
-            // Layer 5: Persistent Grab Handle at top edge.
-            PlayerTopStrip(
-                caption: nil,
-                captionVisible: main,
-                onCaption: openPlaybackOrigin,
-                onClose: { router.nowPlaying.close() }
-            )
-            .padding(.top, insets.top)
-            .gesture(dismissDrag)
-            .dockFade()
-            .zIndex(6)
-
             // Layer 6: Single Persistent AlbumArtworkView (NEVER destroyed or rebuilt on switch).
-            // Interpolates directly between pre-computed `coverRect` and `thumbRect` on a single
-            // critically-damped `.spring(response: 0.36, dampingFraction: 0.90)` curve.
             PersistentAlbumArtworkHost(
                 song: song,
                 model: model,
@@ -426,6 +426,10 @@ private struct PortraitPlayer: View {
             )
             .zIndex(10)
         }
+        // Container-wide downward dismiss detector in Cover Mode: ensures swiping down starting on
+        // the single-line lyric strip or lower controls locks `isDraggingToDismiss` immediately so
+        // touch-up NEVER accidentally opens Lyrics Mode.
+        .simultaneousGesture(outerCoverDismissDrag)
         .onChange(of: heroMode, initial: true) { _, now in
             router.nowPlaying.reportBanner(now)
         }
@@ -442,7 +446,17 @@ private struct PortraitPlayer: View {
             if !now { cancelArtworkDrag() }
         }
         .onChange(of: dismissDragging) { _, now in
-            if !now { router.nowPlaying.abandonHold(settlingOpen: true) }
+            if !now {
+                model.endDismissDrag()
+                router.nowPlaying.abandonHold(settlingOpen: true)
+            }
+        }
+        .onChange(of: outerDismissDragging) { _, now in
+            if !now, outerDismissEngaged {
+                outerDismissEngaged = false
+                model.endDismissDrag()
+                router.nowPlaying.abandonHold(settlingOpen: true)
+            }
         }
         .onChange(of: model.artwork.loaded, initial: true) { _, loaded in
             model.hero.settle(artworkLoaded: loaded, canvasRendered: model.canvas.rendered)
@@ -692,6 +706,46 @@ private struct PortraitPlayer: View {
 
     // MARK: Gestures
 
+    /// Container-wide downward dismiss drag in Cover Mode: activates only on clearly downward
+    /// motion (`height > 12` and vertical > horizontal) when not scrubbing or dragging volume,
+    /// immediately locking `isDraggingToDismiss` so releasing near the single-line lyric strip
+    /// or cover can never accidentally open Lyrics Mode.
+    private var outerCoverDismissDrag: some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($outerDismissDragging) { _, state, _ in state = true }
+            .onChanged { value in
+                guard model.panes.pane == .main,
+                      !model.scrub.scrubbing,
+                      !model.volumeDragging,
+                      dragAxis != .horizontal else { return }
+                let dy = value.translation.height
+                let dx = value.translation.width
+                if !outerDismissEngaged {
+                    guard dy > 12 && abs(dy) > abs(dx) * 1.2 else { return }
+                    outerDismissEngaged = true
+                    model.beginDismissDrag()
+                }
+                if outerDismissEngaged {
+                    router.nowPlaying.hold(offset: max(reach(value), 0))
+                    model.queuePull = 0
+                }
+            }
+            .onEnded { value in
+                guard outerDismissEngaged else { return }
+                outerDismissEngaged = false
+                model.endDismissDrag()
+                if PlayerVerticalDrag.outcome(
+                    translation: value.translation.height,
+                    predictedEnd: value.predictedEndTranslation.height,
+                    queueTravel: 0
+                ) == .dismiss {
+                    router.nowPlaying.close(velocity: value.velocity.height)
+                } else {
+                    router.nowPlaying.open(velocity: value.velocity.height)
+                }
+            }
+    }
+
     /// Sideways skips (the sleeve follows, damped); down closes the player; up pulls the queue in.
     private var artworkDrag: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
@@ -704,7 +758,11 @@ private struct PortraitPlayer: View {
                 case .horizontal:
                     model.swipeTranslation = value.translation.width
                 case .vertical:
-                    if value.translation.height > 0 {
+                    if value.translation.height > 12 && abs(value.translation.height) > abs(value.translation.width) {
+                        model.beginDismissDrag()
+                        router.nowPlaying.hold(offset: reach(value))
+                        model.queuePull = 0
+                    } else if value.translation.height > 0 {
                         router.nowPlaying.hold(offset: reach(value))
                         model.queuePull = 0
                     } else {
@@ -721,6 +779,9 @@ private struct PortraitPlayer: View {
                 case .horizontal:
                     endSwipe(value.translation.width)
                 case .vertical:
+                    if model.isDraggingToDismiss || value.translation.height > 12 {
+                        model.endDismissDrag()
+                    }
                     endVertical(value)
                 case nil:
                     break
@@ -730,12 +791,16 @@ private struct PortraitPlayer: View {
 
     /// The handle strip and the collapsed header: down closes the player; nothing else.
     private var dismissDrag: some Gesture {
-        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+        DragGesture(minimumDistance: 12, coordinateSpace: .global)
             .updating($dismissDragging) { _, state, _ in state = true }
             .onChanged { value in
+                if value.translation.height > 12 && abs(value.translation.height) > abs(value.translation.width) {
+                    model.beginDismissDrag()
+                }
                 router.nowPlaying.hold(offset: max(reach(value), 0))
             }
             .onEnded { value in
+                model.endDismissDrag()
                 if PlayerVerticalDrag.outcome(translation: value.translation.height, predictedEnd: value.predictedEndTranslation.height, queueTravel: 0) == .dismiss {
                     router.nowPlaying.close(velocity: value.velocity.height)
                 } else {
@@ -752,6 +817,9 @@ private struct PortraitPlayer: View {
     private func cancelArtworkDrag() {
         guard dragAxis != nil else { return }
         dragAxis = nil
+        if model.isDraggingToDismiss {
+            model.endDismissDrag()
+        }
         withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) {
             model.swipeTranslation = 0
             model.queuePull = 0
@@ -837,6 +905,9 @@ private struct PortraitBackdropView: View {
 
     var body: some View {
         ZStack {
+            // Solid opaque dark base ensures collapsing the player sheet from Lyrics Mode never
+            // allows translucent lyrics text to ghost onto the underlying screen.
+            Color.black
             ArtworkMeshBackdropStyle.fallback.color
             if legacyMeshGradient {
                 PlayerLegacyMeshBackdrop(palette: model.legacyPalette.palette, trackKey: trackKey, reduceMotion: reduceMotion)
