@@ -164,7 +164,7 @@ final class NowPlayingModel {
             }
         }
         paneTransitionTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(420))
+            try? await Task.sleep(for: .milliseconds(390))
             guard !Task.isCancelled, let self else { return }
             var instant = Transaction()
             instant.disablesAnimations = true
@@ -183,6 +183,7 @@ final class NowPlayingModel {
     /// take the freed height smoothly as the deck goes.
     var lyricsPanelChrome: LyricsPanelChrome {
         LyricsPanelChrome(
+            active: panes.lyricsOpen,
             controlsOpen: panes.lyricsControlsOpen,
             transitioning: isPaneTransitioning,
             onRevealControls: { [weak self] in self?.setLyricsControls(open: true) },

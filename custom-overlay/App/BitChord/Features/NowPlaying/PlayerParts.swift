@@ -564,14 +564,14 @@ enum PlayerQuality {
 }
 
 enum NowPlayingMotion {
-    /// Unified non-jittery spring shared by artwork scaling, credits, deck reveal, and lyrics/queue panes.
-    static let collapseDuration = 0.38
-    static let collapse = Animation.spring(response: 0.38, dampingFraction: 0.88)
+    /// Unified critically-damped spring shared by the persistent artwork view, deck reveal, and panes.
+    static let collapseDuration = 0.36
+    static let collapse = Animation.spring(response: 0.36, dampingFraction: 0.90)
     /// Coordinated spring when tapping the single-line lyric strip into full lyrics.
-    static let lyricZoom = Animation.spring(response: 0.38, dampingFraction: 0.88)
+    static let lyricZoom = Animation.spring(response: 0.36, dampingFraction: 0.90)
     /// Graceful spring for mid-playback 16:9 MV -> 1:1 official album artwork morphing.
     static let aspectMorph = Animation.spring(response: 0.42, dampingFraction: 0.86)
     /// Fast exit / delayed entrance opacity transitions preventing double-title and overlay ghosting.
     static let fastOut = Animation.easeOut(duration: 0.085)
-    static let stagedIn = Animation.easeOut(duration: 0.20).delay(0.12)
+    static let stagedIn = Animation.easeOut(duration: 0.20).delay(0.10)
 }
