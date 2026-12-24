@@ -58,7 +58,14 @@ struct LosslessVersionPickerSheet: View {
         .task(id: song.videoId) {
             savedMapping = ManualLosslessMappingStore.shared.mapping(for: song.videoId)
             activeTrack = ManualLosslessMappingStore.shared.activeTrack(for: song.videoId)
-            runSearch(isInitial: true)
+            let initialSeed = SourceResolver.initialPickerQuery(for: song)
+            isSearching = true
+            let bootstrap = await model.sourceResolver.resolvePickerBootstrap(for: song)
+            guard !Task.isCancelled else { return }
+            if query == initialSeed, bootstrap.query != query {
+                query = bootstrap.query
+            }
+            runSearch(isInitial: true, targetOverride: bootstrap.target)
         }
         .onChange(of: player.qualityUpgrade) { _, _ in
             activeTrack = ManualLosslessMappingStore.shared.activeTrack(for: song.videoId)
@@ -335,15 +342,18 @@ struct LosslessVersionPickerSheet: View {
         return false
     }
 
-    private func runSearch(isInitial: Bool) {
+    private func runSearch(isInitial: Bool, targetOverride: TrackMatcher.Target? = nil) {
         let trimmed: String = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else {
+            isSearching = false
+            return
+        }
         searchTask?.cancel()
         errorMessage = nil
         isSearching = true
         candidates = []
         let resolver = model.sourceResolver
-        let target: TrackMatcher.Target? = isInitial ? TrackMatcher.targetOf(song) : nil
+        let target: TrackMatcher.Target? = targetOverride ?? (isInitial ? TrackMatcher.targetOf(song) : nil)
         searchTask = Task {
             let stream = resolver.searchLosslessCandidatesStream(
                 query: trimmed,

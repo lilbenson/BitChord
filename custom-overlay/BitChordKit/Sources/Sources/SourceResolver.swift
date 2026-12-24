@@ -41,6 +41,12 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     private let lookupsLock = NSLock()
     /// The ranked sources' lookups a YouTube win left running, by video id; see ``takeStillLooking(_:)``.
     private var stillLooking: [String: Task<ResolvedStream?, Never>] = [:]
+    /// Bounded in-memory cache of YouTube track artwork URLs keyed by `videoId`, populated on
+    /// `resolveStream(for:)` and picker open so `upgradeFor` can run background cover visual
+    /// verification without altering `QualityUpgradeController`.
+    private var knownThumbnails: [String: String] = [:]
+    private var knownThumbnailOrder: [String] = []
+    private static let maxKnownThumbnails = 256
 
     /// `directSourceWait`, `aheadSourceWait` and `substituteTimeout` replace the caps of the same
     /// names; tests use them to avoid sleeping that long.
@@ -74,6 +80,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
     ///   out releases it ``ResolvedStream/belowRequest``.
     /// - A download (`request.purpose == .download`) asks ``forDownload(_:request:)`` first.
     public func resolveStream(for song: Song, request: StreamRequest) async throws -> ResolvedStream {
+        rememberThumbnail(song.thumbnailUrl, for: song.videoId)
         let target = TrackMatcher.targetOf(song)
         if let key = SourceRegistry.parseTrackKey(song.videoId) {
             if request.purpose == .download, request.permittedSources == [.youtube],
@@ -1233,6 +1240,12 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         registry.active().filter { $0.kind != .youtube && $0.kind.canServeLossless }
     }
 
+    /// Initial query + canonical-enriched target for ``LosslessVersionPickerSheet``.
+    public struct PickerBootstrap: Sendable {
+        public let query: String
+        public let target: TrackMatcher.Target
+    }
+
     /// Produces a clean initial search string for the manual lossless picker by stripping noisy
     /// YouTube suffixes (Official MV, movie theme subtitles, etc.) from the song title.
     public static func initialPickerQuery(for song: Song) -> String {
@@ -1243,6 +1256,76 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
             : cleanedTitle
         let artistPart: String = song.artist.trimmingCharacters(in: .whitespacesAndNewlines)
         return artistPart.isEmpty ? titlePart : "\(titlePart) \(artistPart)"
+    }
+
+    /// Resolves the best initial query and target for the manual lossless picker: when a song has
+    /// a localized/CJK artist name (e.g. `If You Could See Me Now · 手創樂團`), fetches or reuses
+    /// cached canonical `hl=en / gl=US` metadata so the picker pre-fills `"If You Could See Me Now The Script"`.
+    public func resolvePickerBootstrap(for song: Song) async -> PickerBootstrap {
+        rememberThumbnail(song.thumbnailUrl, for: song.videoId)
+        let baseTarget = TrackMatcher.targetOf(song)
+        let fallbackQuery = Self.initialPickerQuery(for: song)
+        let shouldRestoreCanonical = TrackMatcher.hasLocalizedArtistWithLatinTitle(title: song.title, artist: song.artist)
+            || TrackMatcher.containsCJK(song.artist)
+        guard shouldRestoreCanonical,
+              let lookup = environment.canonicalMetadata,
+              !song.videoId.isEmpty,
+              SourceRegistry.parseTrackKey(song.videoId) == nil else {
+            return PickerBootstrap(query: fallbackQuery, target: baseTarget)
+        }
+        let found: CanonicalTrackInfo?
+        do {
+            found = (try await withTimeout(1.8) {
+                await lookup(song.videoId)
+            }) ?? nil
+        } catch {
+            found = nil
+        }
+        guard let canonical = found else {
+            return PickerBootstrap(query: fallbackQuery, target: baseTarget)
+        }
+        let enriched = baseTarget.withCanonical(canonical)
+        let canonicalArtist = canonical.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !canonicalArtist.isEmpty else {
+            return PickerBootstrap(query: fallbackQuery, target: enriched)
+        }
+        // Prefer canonical English/non-CJK artist when the display artist is localized CJK.
+        let useCanonicalArtist = canonicalArtist.caseInsensitiveCompare(song.artist.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame
+            && (!TrackMatcher.containsCJK(canonicalArtist) || TrackMatcher.hasLocalizedArtistWithLatinTitle(title: song.title, artist: song.artist))
+        guard useCanonicalArtist else {
+            return PickerBootstrap(query: fallbackQuery, target: enriched)
+        }
+        let preferredTitleRaw = TrackMatcher.containsCJK(song.title)
+            ? (canonical.title.nonBlank ?? song.title)
+            : song.title
+        let cleanedTitle = TrackMatcher.searchableTitle(preferredTitleRaw, artist: canonicalArtist)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let titlePart = cleanedTitle.isEmpty
+            ? preferredTitleRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+            : cleanedTitle
+        let resolvedQuery = titlePart.isEmpty ? canonicalArtist : "\(titlePart) \(canonicalArtist)"
+        return PickerBootstrap(query: resolvedQuery, target: enriched)
+    }
+
+    private func rememberThumbnail(_ url: String?, for videoId: String?) {
+        guard let videoId = videoId?.nonBlank,
+              let url = url?.nonBlank,
+              SourceRegistry.parseTrackKey(videoId) == nil else { return }
+        lookupsLock.withLock {
+            knownThumbnails[videoId] = url
+            knownThumbnailOrder.removeAll { $0 == videoId }
+            knownThumbnailOrder.append(videoId)
+            while knownThumbnailOrder.count > Self.maxKnownThumbnails {
+                let oldest = knownThumbnailOrder.removeFirst()
+                knownThumbnails.removeValue(forKey: oldest)
+            }
+        }
+    }
+
+    private func resolvedThumbnailURL(for target: TrackMatcher.Target) -> String? {
+        if let direct = target.thumbnailUrl?.nonBlank { return direct }
+        guard let videoId = target.videoId?.nonBlank else { return nil }
+        return lookupsLock.withLock { knownThumbnails[videoId] }
     }
 
     /// Streams candidate lists incrementally as each enabled lossless-capable source finishes
@@ -1357,11 +1440,19 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
             let matched: [Song] = TrackMatcher.ranked(fetched, target)
             var seenMatched: Set<String> = []
             for song in matched { seenMatched.insert(song.videoId) }
-            var remainder: [Song] = []
+            var cleanRemainder: [Song] = []
+            var modifiedRemainder: [Song] = []
             for song in fetched where !seenMatched.contains(song.videoId) {
-                remainder.append(song)
+                if TrackMatcher.hasDisallowedModification(candidate: song, target: target) {
+                    modifiedRemainder.append(song)
+                } else {
+                    cleanRemainder.append(song)
+                }
             }
-            orderedSongs = matched + remainder
+            // Keep clean candidates at the top; only show remixes/covers/unofficial uploads at
+            // the bottom if no clean candidates exist on initial open.
+            let cleanPool = matched + cleanRemainder
+            orderedSongs = cleanPool.isEmpty ? modifiedRemainder : cleanPool
         } else {
             orderedSongs = fetched
         }
@@ -1878,29 +1969,34 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         target.editionPreference = await environment.losslessEditionPreference()
         var triedQueries: [String] = []
         func runQueries(for currentTarget: TrackMatcher.Target) async throws -> ResolvedStream? {
-            for query in TrackMatcher.queries(currentTarget) {
+            for searchQuery in TrackMatcher.searchQueries(currentTarget) {
+                let query = searchQuery.query
                 if triedQueries.contains(where: { $0.caseInsensitiveCompare(query) == .orderedSame }) { continue }
                 triedQueries.append(query)
-                // Hand addons the best matching title/artist hint (canonical English when the query
-                // is ASCII or targets canonical metadata, else localized display metadata).
-                let queryHint: TrackMatcher.Target
-                let altTitle = currentTarget.alternateTitle?.nonBlank ?? currentTarget.title
-                if let altArtist = currentTarget.alternateArtist?.nonBlank,
-                   (currentTarget.hasNonASCIIMetadata && !query.unicodeScalars.contains(where: { !$0.isASCII }))
-                    || query.localizedCaseInsensitiveContains(altArtist) {
-                    queryHint = TrackMatcher.Target(
-                        altTitle, altArtist, durationSec: currentTarget.durationSec,
-                        album: currentTarget.album, isExplicit: currentTarget.isExplicit,
-                        isVideo: currentTarget.isVideo, videoId: currentTarget.videoId,
-                        editionPreference: currentTarget.editionPreference
-                    )
-                } else {
-                    queryHint = currentTarget
-                }
+                // Hand addons the exact tier hint: Tier 1 passes canonical English artist, Tier 2
+                // passes original artist, and Tier 3 (pure-title fallback) passes an empty artist
+                // hint so international catalogues are not filtered out by a localized artist string.
+                let queryHint = TrackMatcher.Target(
+                    searchQuery.titleHint,
+                    searchQuery.artistHint,
+                    durationSec: currentTarget.durationSec,
+                    album: currentTarget.album,
+                    isExplicit: currentTarget.isExplicit,
+                    isVideo: currentTarget.isVideo,
+                    videoId: currentTarget.videoId,
+                    editionPreference: currentTarget.editionPreference,
+                    thumbnailUrl: currentTarget.thumbnailUrl
+                )
                 guard let candidates = try await attempt(source, {
                     try await source.search(query, limit: Self.matchCandidates, waitForAll: waitForAll, tier: tier, target: queryHint)
                 }, onFailure: { probe.failure = LosslessUpgradeDiagnostics.reason(from: $0) }) else { return nil }
-                var matches = TrackMatcher.ranked(candidates, currentTarget)
+                // Reject Remix / Nightcore / Cover / Guitar / Acoustic / Live / Tribute / Slowed /
+                // Sped Up / Instrumental / Karaoke / 8D / Tłumaczenie / Official Video candidates
+                // whenever the target track itself does not carry those markers.
+                let filteredCandidates = candidates.filter {
+                    !TrackMatcher.hasDisallowedModification(candidate: $0, target: currentTarget)
+                }
+                var matches = TrackMatcher.ranked(filteredCandidates, currentTarget)
                 if requireSharedArtist {
                     matches = matches.filter { TrackMatcher.sharesArtist(currentTarget, $0.artist) }
                 }
@@ -1928,6 +2024,27 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                     }
                 } else if !currentTarget.isVideo {
                     matches = matches.filter { Self.mayStartSongRow($0, currentTarget, from: source) }
+                }
+
+                // Cover visual similarity fast-track: when artist text differs (e.g. localized
+                // Chinese artist vs English catalogue artist on Tier-3 pure-title search) yet a
+                // clean non-modified candidate has an exact normalized title match and compatible
+                // runtime (<= 5 s drift or omitted), verify album artwork via background 8x8 dHash.
+                if matches.isEmpty, tier == .lossless, source.kind != .youtube {
+                    let visualPool = TrackMatcher.visualMatchCandidates(
+                        filteredCandidates,
+                        target: currentTarget,
+                        maxDurationDriftSec: 5
+                    )
+                    if !visualPool.isEmpty,
+                       let visualHit = await CoverSimilarityMatcher.bestVisualMatch(
+                        targetThumbnailURL: resolvedThumbnailURL(for: currentTarget),
+                        targetVideoId: currentTarget.videoId,
+                        candidates: visualPool
+                       ) {
+                        SourcesLog.i("\(source.displayName) cover-visual fast-track HIT for '\(currentTarget.title)' (\(currentTarget.artist)) -> '\(visualHit.candidate.title)' by '\(visualHit.candidate.artist)' (dHash=\(visualHit.dHashDistance), aHash=\(visualHit.aHashDistance))")
+                        matches = [visualHit.candidate]
+                    }
                 }
                 if matches.isEmpty { continue }
                 return try await streamBest(source, matches, currentTarget, tier, atmosWanted: atmos, probe: probe)

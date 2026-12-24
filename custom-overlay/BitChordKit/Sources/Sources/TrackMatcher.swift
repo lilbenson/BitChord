@@ -46,6 +46,9 @@ public enum TrackMatcher {
         /// Preferred lossless edition (Explicit vs Clean) when the source track does not carry an
         /// authoritative `[E]` badge or Clean marker.
         public var editionPreference: LosslessEditionPreference
+        /// Optional artwork thumbnail URL for background perceptual-hash cover verification when
+        /// localized artist names differ across languages.
+        public var thumbnailUrl: String?
 
         public init(
             _ title: String,
@@ -59,7 +62,8 @@ public enum TrackMatcher {
             alternateArtist: String? = nil,
             artistId: String? = nil,
             artistIds: [String] = [],
-            editionPreference: LosslessEditionPreference = .explicitFirst
+            editionPreference: LosslessEditionPreference = .explicitFirst,
+            thumbnailUrl: String? = nil
         ) {
             self.title = title
             self.artist = artist
@@ -73,6 +77,7 @@ public enum TrackMatcher {
             self.artistId = artistId
             self.artistIds = artistIds
             self.editionPreference = editionPreference
+            self.thumbnailUrl = thumbnailUrl
         }
 
         /// Whether the display title or artist carries non-ASCII characters (e.g., translated
@@ -107,73 +112,147 @@ public enum TrackMatcher {
             isVideo: song.isVideo,
             videoId: song.videoId,
             artistId: song.artistId,
-            artistIds: song.artistIds ?? (song.artistId.map { [$0] } ?? [])
+            artistIds: song.artistIds ?? (song.artistId.map { [$0] } ?? []),
+            thumbnailUrl: song.thumbnailUrl
         )
     }
 
     // MARK: Asking
 
-    /// What to put to a source's search box, best query first.
-    ///
-    /// The raw title is deliberately not one of them: a YouTube title carries the packaging —
-    /// `Paniyon Sa (From "Satyamev Jayate")` or `All For You (《蜘蛛人：重返家園》電影中文主題曲)` —
-    /// and handing that to a catalogue that lists the track as `All For You` asks it to match on
-    /// words it has never stored. When canonical (`hl=en`) metadata is available alongside localized
-    /// (`hl=zh-TW`) names, queries for BOTH are emitted so international Hi-Res addons and CJK
-    /// catalogues both hit cleanly.
-    public static func queries(_ target: Target) -> [String] {
+    /// A structured search query emitted in 3-tier priority order so addons receive the right
+    /// title/artist hints (specifically an empty artist hint on Tier-3 pure-title fallback).
+    public struct SearchQuery: Hashable, Sendable {
+        public let query: String
+        public let titleHint: String
+        public let artistHint: String
+        public let isTitleOnly: Bool
+
+        public init(query: String, titleHint: String, artistHint: String, isTitleOnly: Bool) {
+            self.query = query
+            self.titleHint = titleHint
+            self.artistHint = artistHint
+            self.isTitleOnly = isTitleOnly
+        }
+    }
+
+    /// True when `text` contains any CJK / Han / Kana / Hangul character.
+    public static func containsCJK(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0x3040...0x30FF, // Hiragana & Katakana
+                 0x3400...0x4DBF, // CJK Extension A
+                 0x4E00...0x9FFF, // CJK Unified Ideographs
+                 0xAC00...0xD7AF, // Hangul Syllables
+                 0xF900...0xFAFF: // CJK Compatibility Ideographs
+                return true
+            default:
+                return false
+            }
+        }
+    }
+
+    /// True when the song title is non-CJK (e.g. English) while the artist name contains CJK
+    /// characters (e.g. `If You Could See Me Now · 手創樂團`), strongly indicating a localized
+    /// artist translation that should prefer canonical `hl=en / gl=US` metadata first.
+    public static func hasLocalizedArtistWithLatinTitle(title: String, artist: String) -> Bool {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty, !trimmedArtist.isEmpty else { return false }
+        return !containsCJK(trimmedTitle) && containsCJK(trimmedArtist)
+    }
+
+    /// Structured 3-tier search plan for lossless sources:
+    /// 1. **Tier 1 (Canonical English / original artist)**: `<cleanTitle> <canonicalArtist>` when
+    ///    canonical `hl=en / gl=US` metadata restored an original artist/title (e.g. `The Script`).
+    /// 2. **Tier 2 (Original keyword)**: `<cleanTitle> <originalArtist>` (plus Simplified Chinese
+    ///    variant when Traditional/Simplified differ).
+    /// 3. **Tier 3 (Title-only fallback)**: `<cleanTitle>` with an empty `artistHint` so addons
+    ///    do not filter out the international release on a localized artist string.
+    public static func searchQueries(_ target: Target) -> [SearchQuery] {
         let title = searchableTitle(target.title, artist: target.artist)
         let altTitle = target.alternateTitle.map { searchableTitle($0, artist: target.alternateArtist ?? target.artist) } ?? ""
         let artist = primaryArtist(target.artist)
         let altArtist = target.alternateArtist.map { primaryArtist($0) } ?? ""
+        let cleanTitleHint = stripRetryNoise(from: target.title).nonBlank ?? target.title
+        let cleanAltTitleHint = target.alternateTitle.flatMap { stripRetryNoise(from: $0).nonBlank } ?? cleanTitleHint
+        let cleanArtistHint = primaryArtistPreservingCase(target.artist)
+        let cleanAltArtistHint = target.alternateArtist.map { primaryArtistPreservingCase($0) } ?? cleanArtistHint
 
-        var list: [String] = []
-        func appendUnique(_ query: String) {
-            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty, !list.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-                list.append(trimmed)
+        var list: [SearchQuery] = []
+        var titleOnlyQueue: [SearchQuery] = []
+
+        func appendUnique(_ item: SearchQuery, to bucket: inout [SearchQuery]) {
+            let trimmed = item.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            if !list.contains(where: { $0.query.caseInsensitiveCompare(trimmed) == .orderedSame })
+                && !titleOnlyQueue.contains(where: { $0.query.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                bucket.append(SearchQuery(
+                    query: trimmed,
+                    titleHint: item.titleHint,
+                    artistHint: item.artistHint,
+                    isTitleOnly: item.isTitleOnly
+                ))
             }
         }
-        func appendPair(_ t: String, _ a: String) {
+
+        func appendWithArtist(_ t: String, _ a: String, titleHint: String, artistHint: String) {
             guard t.nonBlank != nil else { return }
-            if a.nonBlank == nil {
-                appendUnique(t)
-            } else {
-                appendUnique("\(t) \(a)")
-                appendUnique(t)
+            if a.nonBlank != nil {
+                appendUnique(
+                    SearchQuery(query: "\(t) \(a)", titleHint: titleHint, artistHint: artistHint, isTitleOnly: false),
+                    to: &list
+                )
             }
+            appendUnique(
+                SearchQuery(query: t, titleHint: titleHint, artistHint: "", isTitleOnly: true),
+                to: &titleOnlyQueue
+            )
         }
 
-        // Canonical English query first when localized display metadata is CJK/non-ASCII, since
-        // most lossless addons (Tidal/Qobuz/Apple backends) index international tracks by original
-        // English artist/title (e.g., "Human Nature Michael Jackson", "All For You Eric Chou").
         let canonicalTitle = altTitle.nonBlank ?? title
         let canonicalArtist = altArtist.nonBlank ?? artist
-        let preferCanonicalFirst = target.hasNonASCIIMetadata && (altTitle.nonBlank != nil || altArtist.nonBlank != nil)
+        let preferCanonicalFirst = (target.hasNonASCIIMetadata || hasLocalizedArtistWithLatinTitle(title: target.title, artist: target.artist))
+            && (altTitle.nonBlank != nil || altArtist.nonBlank != nil)
 
+        // Tier 1 & Tier 2: artist-qualified queries first.
         if preferCanonicalFirst {
-            appendPair(canonicalTitle, canonicalArtist)
+            appendWithArtist(canonicalTitle, canonicalArtist, titleHint: cleanAltTitleHint, artistHint: cleanAltArtistHint)
             if altArtist.nonBlank != nil, title.nonBlank != nil, title != canonicalTitle {
-                appendPair(title, altArtist)
+                appendWithArtist(title, altArtist, titleHint: cleanTitleHint, artistHint: cleanAltArtistHint)
             }
-            appendPair(title, artist)
+            appendWithArtist(title, artist, titleHint: cleanTitleHint, artistHint: cleanArtistHint)
         } else {
-            appendPair(title, artist)
+            appendWithArtist(title, artist, titleHint: cleanTitleHint, artistHint: cleanArtistHint)
             if altTitle.nonBlank != nil || altArtist.nonBlank != nil {
-                appendPair(canonicalTitle, canonicalArtist)
+                appendWithArtist(canonicalTitle, canonicalArtist, titleHint: cleanAltTitleHint, artistHint: cleanAltArtistHint)
             }
         }
 
-        // When YouTube Music serves Traditional Chinese (hl=zh-TW), some lossless backends index the
-        // same recording in Simplified Chinese. Append Simplified fallbacks only when they differ.
+        // Simplified Chinese fallback for Traditional (hl=zh-TW) metadata when scripts differ.
         if title.nonBlank != nil {
             let simplifiedTitle = normalizeScript(title)
             let simplifiedArtist = normalizeScript(artist)
             if simplifiedTitle != title || simplifiedArtist != artist {
-                appendPair(simplifiedTitle, simplifiedArtist)
+                appendWithArtist(simplifiedTitle, simplifiedArtist, titleHint: simplifiedTitle, artistHint: simplifiedArtist)
+            }
+        }
+
+        // Tier 3: pure title-only fallbacks strictly after artist-qualified queries.
+        for item in titleOnlyQueue {
+            if !list.contains(where: { $0.query.caseInsensitiveCompare(item.query) == .orderedSame }) {
+                list.append(item)
             }
         }
         return list
+    }
+
+    /// What to put to a source's search box, best query first.
+    ///
+    /// Emits queries in 3-tier order: canonical English (`title + canonicalArtist`) first when
+    /// available for localized tracks, then original (`title + artist`), and finally pure clean
+    /// title (`title`) as a fallback.
+    public static func queries(_ target: Target) -> [String] {
+        searchQueries(target).map(\.query)
     }
 
     /// The title with the packaging taken off, version markers kept.
@@ -454,6 +533,7 @@ public enum TrackMatcher {
     /// How confident this is the same recording, or nil when it is not one. Nil is the common and
     /// safe answer: it costs a source its turn, and YouTube still plays what was asked for.
     public static func score(_ candidate: Song, _ target: Target) -> Int? {
+        guard !hasDisallowedModification(candidate: candidate, target: target) else { return nil }
         let got = parseTitle(candidate.title, artist: candidate.artist)
         guard !got.core.isEmpty else { return nil }
 
@@ -549,6 +629,188 @@ public enum TrackMatcher {
     public static func withinSeconds(_ candidate: Song, _ target: Target, _ seconds: Double) -> Bool {
         guard let wanted = target.durationSec, let got = secondsOf(candidate.durationText) else { return false }
         return Double(abs(wanted - got)) <= seconds
+    }
+
+    /// Strict non-remix / non-cover / non-unofficial filter for lossless addon candidates.
+    ///
+    /// Rejects any candidate whose title carries modification or non-studio markers (`Remix`,
+    /// `Nightcore`, `Cover`, `Guitar`, `Acoustic`, `Live`, `Tribute`, `Slowed`, `Sped Up`,
+    /// `Instrumental`, `Karaoke`, `8D`, `Tłumaczenie`, `Official Video`) unless the target's own
+    /// title already carries that same marker — and rejects candidates whose artist credit injects
+    /// fan-edit/cover/tribute/karaoke tokens absent from the target.
+    public static func hasDisallowedModification(candidate: Song, target: Target) -> Bool {
+        hasDisallowedModification(
+            candidateTitle: candidate.title,
+            candidateArtist: candidate.artist,
+            targetTitle: target.title,
+            targetArtist: target.artist,
+            targetAlternateTitle: target.alternateTitle
+        )
+    }
+
+    public static func hasDisallowedModification(
+        candidateTitle: String,
+        candidateArtist: String,
+        targetTitle: String,
+        targetArtist: String,
+        targetAlternateTitle: String? = nil
+    ) -> Bool {
+        let candTitleTokens = foldedAlnumTokens(candidateTitle)
+        let candTitleMarkers = modificationMarkers(in: candTitleTokens)
+        if !candTitleMarkers.isEmpty {
+            let orderedTargetPrimary = modificationMarkers(in: foldedAlnumTokens(targetTitle))
+            let orderedTargetAlt = targetAlternateTitle.map { modificationMarkers(in: foldedAlnumTokens($0)) } ?? []
+            let allowed = orderedTargetPrimary.union(orderedTargetAlt)
+            if !candTitleMarkers.subtracting(allowed).isEmpty {
+                return true
+            }
+        }
+
+        let candArtistTokens = foldedAlnumTokens(candidateArtist)
+        let candArtistMarkers = artistModificationMarkers(in: candArtistTokens)
+        if !candArtistMarkers.isEmpty {
+            let allowedArtist = artistModificationMarkers(in: foldedAlnumTokens(targetArtist))
+                .union(artistModificationMarkers(in: foldedAlnumTokens(targetTitle)))
+                .union(targetAlternateTitle.map { artistModificationMarkers(in: foldedAlnumTokens($0)) } ?? [])
+            if !candArtistMarkers.subtracting(allowedArtist).isEmpty {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns candidates eligible for the background cover-visual similarity fast-track:
+    /// exact normalized title match, passes strict non-remix/non-cover filtering, compatible version
+    /// markers, duration within `maxDurationDriftSec` (5 s) when both runtimes are known (candidates
+    /// without a stated runtime are kept, not hard-rejected), and a non-empty `thumbnailUrl`.
+    public static func visualMatchCandidates(
+        _ candidates: [Song],
+        target: Target,
+        maxDurationDriftSec: Int = 5
+    ) -> [Song] {
+        var targetVariants = [parseTitle(target.title, artist: target.artist)]
+        if let alt = target.alternateTitle, alt.nonBlank != nil {
+            targetVariants.append(parseTitle(alt, artist: target.alternateArtist ?? target.artist))
+        }
+        targetVariants = targetVariants.filter { !$0.core.isEmpty }
+        guard !targetVariants.isEmpty else { return [] }
+
+        var eligible: [(song: Song, drift: Int)] = []
+        for candidate in candidates {
+            guard candidate.thumbnailUrl?.nonBlank != nil else { continue }
+            guard !hasDisallowedModification(candidate: candidate, target: target) else { continue }
+            let got = parseTitle(candidate.title, artist: candidate.artist)
+            guard !got.core.isEmpty else { continue }
+            guard targetVariants.contains(where: { $0.core == got.core && $0.versions == got.versions }) else {
+                continue
+            }
+            if let wanted = target.durationSec, let gotSec = secondsOf(candidate.durationText) {
+                let drift = abs(wanted - gotSec)
+                guard drift <= maxDurationDriftSec else { continue }
+                eligible.append((candidate, drift))
+            } else {
+                // Addon omitted runtime: keep eligible for visual cover verification, ranked after
+                // duration-confirmed rows.
+                eligible.append((candidate, maxDurationDriftSec + 10))
+            }
+        }
+        return eligible.enumerated()
+            .sorted {
+                if $0.element.drift != $1.element.drift { return $0.element.drift < $1.element.drift }
+                return $0.offset < $1.offset
+            }
+            .map(\.element.song)
+    }
+
+    private static let singleWordModMarkers: [String: String] = [
+        "remix": "remix", "remixes": "remix", "rmx": "remix",
+        "nightcore": "nightcore",
+        "cover": "cover", "covers": "cover",
+        "guitar": "guitar",
+        "acoustic": "acoustic",
+        "live": "live",
+        "tribute": "tribute",
+        "slowed": "slowed",
+        "spedup": "sped_up",
+        "instrumental": "instrumental",
+        "karaoke": "karaoke",
+        "8d": "8d",
+        "tlumaczenie": "tlumaczenie",
+    ]
+
+    private static let singleWordArtistModMarkers: [String: String] = [
+        "remix": "remix", "remixes": "remix", "rmx": "remix",
+        "nightcore": "nightcore",
+        "cover": "cover", "covers": "cover",
+        "guitar": "guitar",
+        "tribute": "tribute",
+        "slowed": "slowed",
+        "spedup": "sped_up",
+        "instrumental": "instrumental",
+        "karaoke": "karaoke",
+        "8d": "8d",
+        "tlumaczenie": "tlumaczenie",
+    ]
+
+    private static func foldedAlnumTokens(_ raw: String) -> [String] {
+        // Polish `ł`/`Ł` does not decompose under Unicode NFD `.diacriticInsensitive`, so fold it
+        // explicitly before folding accents (e.g. `Tłumaczenie` -> `tlumaczenie`).
+        let prefolded = raw
+            .replacingOccurrences(of: "ł", with: "l")
+            .replacingOccurrences(of: "Ł", with: "l")
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        var tokens: [String] = []
+        var current = ""
+        for scalar in prefolded.unicodeScalars {
+            if CharacterSet.alphanumerics.contains(scalar) {
+                current.unicodeScalars.append(scalar)
+            } else if !current.isEmpty {
+                tokens.append(current)
+                current = ""
+            }
+        }
+        if !current.isEmpty {
+            tokens.append(current)
+        }
+        return tokens
+    }
+
+    private static func modificationMarkers(in tokens: [String]) -> Set<String> {
+        var found = Set<String>()
+        for (idx, token) in tokens.enumerated() {
+            if let canonical = singleWordModMarkers[token] {
+                found.insert(canonical)
+            }
+            if idx + 1 < tokens.count {
+                let next = tokens[idx + 1]
+                if (token == "sped" || token == "speed") && next == "up" {
+                    found.insert("sped_up")
+                } else if token == "official" && (next == "video" || next == "mv") {
+                    found.insert("official_video")
+                }
+            }
+            if idx + 2 < tokens.count {
+                if token == "official" && tokens[idx + 1] == "music" && tokens[idx + 2] == "video" {
+                    found.insert("official_video")
+                } else if token == "official" && tokens[idx + 1] == "m" && tokens[idx + 2] == "v" {
+                    found.insert("official_video")
+                }
+            }
+        }
+        return found
+    }
+
+    private static func artistModificationMarkers(in tokens: [String]) -> Set<String> {
+        var found = Set<String>()
+        for (idx, token) in tokens.enumerated() {
+            if let canonical = singleWordArtistModMarkers[token] {
+                found.insert(canonical)
+            }
+            if idx + 1 < tokens.count, (token == "sped" || token == "speed") && tokens[idx + 1] == "up" {
+                found.insert("sped_up")
+            }
+        }
+        return found
     }
 
     /// Whether `candidate` and `target` are a high-confidence match on a standard studio recording

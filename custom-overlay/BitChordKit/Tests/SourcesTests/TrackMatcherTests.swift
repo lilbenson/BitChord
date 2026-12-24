@@ -463,4 +463,97 @@ final class TrackMatcherTests: XCTestCase {
         XCTAssertNotNil(TrackMatcher.score(candidate, target))
         XCTAssertTrue(TrackMatcher.sharesArtist("周杰倫", "周杰伦"))
     }
+
+    // MARK: 3-tier localized artist queries, non-remix filter & cover visual candidate pool
+
+    func testThreeTierQueriesPrioritizeCanonicalEnglishThenOriginalThenPureTitleWithEmptyArtistHint() {
+        let target = TrackMatcher.Target(
+            "If You Could See Me Now (Official Video)",
+            "手創樂團",
+            durationSec: 213,
+            alternateArtist: "The Script"
+        )
+        let plan = TrackMatcher.searchQueries(target)
+        XCTAssertTrue(TrackMatcher.hasLocalizedArtistWithLatinTitle(title: target.title, artist: target.artist))
+        // Tier 1: English canonical artist
+        XCTAssertEqual(plan.first?.query, "if you could see me now the script")
+        XCTAssertEqual(plan.first?.artistHint, "The Script")
+        XCTAssertEqual(plan.first?.isTitleOnly, false)
+        // Tier 2: Original localized artist appears before Tier 3 title-only
+        let originalIdx = plan.firstIndex { $0.query == "if you could see me now 手創樂團" }
+        let titleOnlyIdx = plan.firstIndex { $0.query == "if you could see me now" }
+        XCTAssertNotNil(originalIdx)
+        XCTAssertNotNil(titleOnlyIdx)
+        if let originalIdx, let titleOnlyIdx {
+            XCTAssertLessThan(originalIdx, titleOnlyIdx)
+            XCTAssertTrue(plan[titleOnlyIdx].isTitleOnly)
+            XCTAssertEqual(plan[titleOnlyIdx].artistHint, "")
+        }
+    }
+
+    func testRejectsDisallowedModificationCandidatesUnlessPresentInTarget() {
+        let target = TrackMatcher.Target("If You Could See Me Now", "The Script", durationSec: 213)
+        let disallowedTitles = [
+            "If You Could See Me Now (Remix)",
+            "If You Could See Me Now - Nightcore",
+            "If You Could See Me Now (Guitar Cover)",
+            "If You Could See Me Now (Acoustic)",
+            "If You Could See Me Now (Live)",
+            "If You Could See Me Now (Tribute Version)",
+            "If You Could See Me Now (Slowed)",
+            "If You Could See Me Now (Sped Up)",
+            "If You Could See Me Now (Instrumental)",
+            "If You Could See Me Now (Karaoke)",
+            "If You Could See Me Now (8D Audio)",
+            "If You Could See Me Now (Tłumaczenie)",
+            "If You Could See Me Now (Official Video)",
+        ]
+        for badTitle in disallowedTitles {
+            let cand = song(badTitle, "The Script", "3:33")
+            XCTAssertTrue(TrackMatcher.hasDisallowedModification(candidate: cand, target: target), "Expected rejection for: \(badTitle)")
+            XCTAssertNil(TrackMatcher.score(cand, target), "Expected nil score for: \(badTitle)")
+        }
+        // Clean studio recording passes.
+        let studio = song("If You Could See Me Now", "The Script", "3:33")
+        XCTAssertFalse(TrackMatcher.hasDisallowedModification(candidate: studio, target: target))
+        XCTAssertNotNil(TrackMatcher.score(studio, target))
+        // Target that genuinely contains "Live" in its own title is not falsely blocked.
+        let liveForeverTarget = TrackMatcher.Target("Live Forever", "Oasis", durationSec: 276)
+        let liveForeverCand = song("Live Forever", "Oasis", "4:36")
+        XCTAssertFalse(TrackMatcher.hasDisallowedModification(candidate: liveForeverCand, target: liveForeverTarget))
+    }
+
+    func testVisualMatchCandidatesKeepsExactTitleCleanTracksWithin5SecondsOrUnstatedDuration() {
+        let target = TrackMatcher.Target("If You Could See Me Now", "手創樂團", durationSec: 213)
+        var exactStudio = song("If You Could See Me Now", "The Script", "3:35") // +2 s
+        exactStudio.videoId = "studio"
+        exactStudio.thumbnailUrl = "https://example.com/script.jpg"
+
+        var noDurationStudio = song("If You Could See Me Now", "The Script", nil)
+        noDurationStudio.videoId = "nodur"
+        noDurationStudio.thumbnailUrl = "https://example.com/script2.jpg"
+
+        var tooFarDuration = song("If You Could See Me Now", "The Script", "3:50") // +17 s
+        tooFarDuration.videoId = "far"
+        tooFarDuration.thumbnailUrl = "https://example.com/script3.jpg"
+
+        var nightcore = song("If You Could See Me Now (Nightcore)", "Nightcore", "3:33")
+        nightcore.videoId = "nc"
+        nightcore.thumbnailUrl = "https://example.com/nc.jpg"
+
+        var officialVideo = song("If You Could See Me Now (Official Video)", "The Script", "3:33")
+        officialVideo.videoId = "ov"
+        officialVideo.thumbnailUrl = "https://example.com/ov.jpg"
+
+        var noThumb = song("If You Could See Me Now", "The Script", "3:33")
+        noThumb.videoId = "nothumb"
+        noThumb.thumbnailUrl = nil
+
+        let pool = TrackMatcher.visualMatchCandidates(
+            [nightcore, officialVideo, tooFarDuration, noThumb, noDurationStudio, exactStudio],
+            target: target,
+            maxDurationDriftSec: 5
+        )
+        XCTAssertEqual(pool.map(\.videoId), ["studio", "nodur"])
+    }
 }
