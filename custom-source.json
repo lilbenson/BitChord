@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.69",
-      "versionDate": "2026-12-24T17:46:30Z",
-      "versionDescription": "- 無損搜尋改為先以純歌名精準匹配、未命中再補歌手二次查詢，統一純 q 參數並放行未標記缺片長無損列",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.69-89.ipa",
-      "size": 36320078,
+      "version": "1.3.70",
+      "versionDate": "2026-12-24T19:57:35Z",
+      "versionDescription": "- 升級歌詞翻譯為 LLM 整首語境意譯（優先支援 Gemini 與 OpenAI 相容端點、Keychain 儲存與行號嚴格對齊）",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.70-90.ipa",
+      "size": 36423533,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.70",
+          "buildVersion": "90",
+          "date": "2026-12-24T19:57:35Z",
+          "localizedDescription": "- 升級歌詞翻譯為 LLM 整首語境意譯（優先支援 Gemini 與 OpenAI 相容端點、Keychain 儲存與行號嚴格對齊）",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.70-90.ipa",
+          "size": 36423533,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.69",
           "buildVersion": "89",
