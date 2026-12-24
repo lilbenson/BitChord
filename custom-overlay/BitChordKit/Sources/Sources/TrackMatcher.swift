@@ -294,6 +294,93 @@ public enum TrackMatcher {
         return list
     }
 
+    /// Title-first 2-stage search plan for lossless addons (e.g. Muzo Data):
+    /// 1. **Stage 1 (Title-first)**: queries the clean song title alone (`?q=<title>`) first so
+    ///    localized artists (`席亞拉`), strict artist-field mismatches (`sucker Jonas Brothers`),
+    ///    and parenthetical subtitles (`MONTERO (Call Me By Your Name)`) hit in 1 request while
+    ///    strict local matching still verifies artist / cover / non-remix rules.
+    /// 2. **Stage 2 (Title + Artist fallback)**: if Stage 1 misses (e.g. generic 1-word titles
+    ///    like `Sorry` or `Hello` crowded by other artists), falls back to `<cleanTitle> <artist>`
+    ///    (canonical English artist first when available, skipping redundant Simplified CJK artist
+    ///    queries on Latin-titled tracks).
+    public static func losslessSearchQueries(_ target: Target) -> [SearchQuery] {
+        let titleParts = parseTitle(target.title, artist: target.artist)
+        let title = (titleParts.words + titleParts.versions).joined(separator: " ")
+        let bare = titleParts.words.joined(separator: " ")
+        let altParts = target.alternateTitle.map { parseTitle($0, artist: target.alternateArtist ?? target.artist) }
+        let altTitle = altParts.map { ($0.words + $0.versions).joined(separator: " ") } ?? ""
+        let altBare = altParts.map { $0.words.joined(separator: " ") } ?? ""
+        let artist = primaryArtist(target.artist)
+        let altArtist = target.alternateArtist.map { primaryArtist($0) } ?? ""
+        let bareTitleHint = stripAllBrackets(from: target.title).nonBlank ?? target.title
+        let bareAltTitleHint = target.alternateTitle.flatMap { stripAllBrackets(from: $0).nonBlank } ?? bareTitleHint
+        let cleanArtistHint = primaryArtistPreservingCase(target.artist)
+        let cleanAltArtistHint = target.alternateArtist.map { primaryArtistPreservingCase($0) } ?? cleanArtistHint
+        let hasVerboseSuffix = hasVerboseBracketedSuffix(target.title, parsed: titleParts)
+        let preferredTitle = (hasVerboseSuffix && bare.nonBlank != nil) ? bare : title
+        let preferredAltTitle = (altBare.nonBlank != nil && altTitle != altBare) ? altBare : altTitle
+
+        let canonicalTitle = preferredAltTitle.nonBlank ?? preferredTitle
+        let canonicalArtist = altArtist.nonBlank ?? artist
+        let preferCanonicalFirst = (target.hasNonASCIIMetadata || hasLocalizedArtistWithLatinTitle(title: target.title, artist: target.artist))
+            && (altTitle.nonBlank != nil || altArtist.nonBlank != nil)
+
+        var list: [SearchQuery] = []
+        func appendUnique(_ query: String, titleHint: String, artistHint: String, isTitleOnly: Bool) {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            if !list.contains(where: { $0.query.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                list.append(SearchQuery(
+                    query: trimmed,
+                    titleHint: titleHint,
+                    artistHint: artistHint,
+                    isTitleOnly: isTitleOnly
+                ))
+            }
+        }
+
+        // Stage 1: Clean song title ONLY first.
+        if preferCanonicalFirst, canonicalTitle.nonBlank != nil {
+            appendUnique(canonicalTitle, titleHint: bareAltTitleHint, artistHint: "", isTitleOnly: true)
+        }
+        if preferredTitle.nonBlank != nil {
+            appendUnique(preferredTitle, titleHint: bareTitleHint, artistHint: "", isTitleOnly: true)
+        }
+        if bare.nonBlank != nil, bare != preferredTitle {
+            appendUnique(bare, titleHint: bareTitleHint, artistHint: "", isTitleOnly: true)
+        }
+        if containsCJK(preferredTitle) {
+            let simplifiedTitle = normalizeScript(preferredTitle)
+            if simplifiedTitle != preferredTitle {
+                appendUnique(simplifiedTitle, titleHint: simplifiedTitle, artistHint: "", isTitleOnly: true)
+            }
+        }
+
+        // Stage 2: Title + Artist secondary fallback when title-only missed.
+        if preferCanonicalFirst, canonicalTitle.nonBlank != nil, canonicalArtist.nonBlank != nil {
+            appendUnique("\(canonicalTitle) \(canonicalArtist)", titleHint: bareAltTitleHint, artistHint: cleanAltArtistHint, isTitleOnly: false)
+        }
+        if preferredTitle.nonBlank != nil, artist.nonBlank != nil {
+            appendUnique("\(preferredTitle) \(artist)", titleHint: bareTitleHint, artistHint: cleanArtistHint, isTitleOnly: false)
+        }
+        if bare.nonBlank != nil, bare != preferredTitle, artist.nonBlank != nil {
+            appendUnique("\(bare) \(artist)", titleHint: bareTitleHint, artistHint: cleanArtistHint, isTitleOnly: false)
+        }
+        if !preferCanonicalFirst, canonicalTitle.nonBlank != nil, canonicalArtist.nonBlank != nil {
+            appendUnique("\(canonicalTitle) \(canonicalArtist)", titleHint: bareAltTitleHint, artistHint: cleanAltArtistHint, isTitleOnly: false)
+        }
+        // Only add Simplified Chinese artist fallback when the title itself is CJK (never waste a
+        // request querying Simplified Chinese translated artist names for English songs).
+        if containsCJK(preferredTitle) {
+            let simplifiedTitle = normalizeScript(preferredTitle)
+            let simplifiedArtist = normalizeScript(artist)
+            if (simplifiedTitle != preferredTitle || simplifiedArtist != artist), simplifiedArtist.nonBlank != nil {
+                appendUnique("\(simplifiedTitle) \(simplifiedArtist)", titleHint: simplifiedTitle, artistHint: simplifiedArtist, isTitleOnly: false)
+            }
+        }
+        return list
+    }
+
     /// What to put to a source's search box, best query first.
     ///
     /// Emits queries in 3-tier order: canonical English (`title + canonicalArtist`) first when
@@ -669,9 +756,9 @@ public enum TrackMatcher {
         // so YouTube Official Audio trailing silence never costs a lossless master.
         let gotDurationSec = secondsOf(candidate.durationText)
         let duration: Int
-        if gotDurationSec == nil && creditedArtist != nil && isLosslessQualityCandidate(candidate) {
+        if gotDurationSec == nil && creditedArtist != nil && target.durationSec != nil && !isKnownLossyQuality(candidate) {
             // Addon omitted runtime (`duration == nil` or `0`), yet this is an exact-title,
-            // verified-artist, non-modified lossless/FLAC track: award full duration parity so a
+            // verified-artist, non-modified non-lossy track: award full duration parity so a
             // duration-bearing lossy/packaging row never outranks the official lossless master.
             duration = durationTight
         } else if let scoredDuration = durationScore(
@@ -769,6 +856,18 @@ public enum TrackMatcher {
         }
     }
 
+    /// True when a candidate explicitly advertises lossy quality (`.high` / `.low` AAC/MP3).
+    /// Returns `false` for `.hiRes`, `.lossless`, `.dolby`, and `nil` (unmarked rows whose true
+    /// codec is revealed by `/stream`).
+    public static func isKnownLossyQuality(_ candidate: Song) -> Bool {
+        switch candidate.sourceQuality {
+        case .high, .low:
+            return true
+        default:
+            return false
+        }
+    }
+
     /// True when the title has no parenthetical or bracketed suffix packaging (e.g. `Hold My Hand`
     /// rather than `Hold My Hand (Official Audio)` or `Hold My Hand [Lyric Video]`).
     public static func isPureCleanTitle(_ raw: String) -> Bool {
@@ -781,12 +880,13 @@ public enum TrackMatcher {
     }
 
     /// True when a candidate omits runtime (`durationText == nil` or `"0:00"`), yet satisfies high-
-    /// confidence official lossless identity: lossless/Hi-Res/Dolby quality + exact normalized title
-    /// + verified artist match + zero disallowed modification/packaging tags (Remix / Cover /
-    /// Lyric Video / Official Audio / Official Video / etc.).
+    /// confidence official lossless identity: non-lossy (`FLAC`/Hi-Res/Dolby or unmarked `nil` on
+    /// a lossless-capable addon — never `.high`/`.low` lossy) + exact normalized title + verified
+    /// artist match + zero disallowed modification/packaging tags (Remix / Cover / Lyric Video /
+    /// Official Audio / Official Video / etc.).
     public static func isVerifiedDurationlessLosslessMatch(_ candidate: Song, _ target: Target) -> Bool {
         guard secondsOf(candidate.durationText) == nil else { return false }
-        guard isLosslessQualityCandidate(candidate) else { return false }
+        guard !isKnownLossyQuality(candidate) else { return false }
         guard !hasDisallowedModification(candidate: candidate, target: target) else { return false }
         let got = parseTitle(candidate.title, artist: candidate.artist)
         guard !got.core.isEmpty else { return false }

@@ -610,4 +610,33 @@ final class TrackMatcherTests: XCTestCase {
         let picker = SourceResolver.initialPickerQuery(for: Song(videoId: "x", title: "I'll Never Love (Extended Version - Radio Edit)", artist: "Lady Gaga"))
         XCTAssertEqual(picker, "ill never love Lady Gaga")
     }
+
+    func testLosslessSearchQueriesTryTitleFirstThenArtistFallbackAndAllowUnmarkedDurationless() {
+        // Sucker - Jonas Brothers: pure title first, artist second.
+        let sucker = TrackMatcher.Target("Sucker", "Jonas Brothers", durationSec: 181)
+        let suckerPlan = TrackMatcher.losslessSearchQueries(sucker)
+        XCTAssertEqual(suckerPlan.map(\.query), ["sucker", "sucker jonas brothers"])
+        XCTAssertTrue(suckerPlan[0].isTitleOnly)
+        XCTAssertFalse(suckerPlan[1].isTitleOnly)
+
+        // Durationless row with unmarked `sourceQuality == nil` (e.g. addon only sends bitDepth/sampleRate)
+        // is accepted, while explicitly lossy `.high` is still rejected.
+        var unmarked = song("Sucker", "Jonas Brothers", nil)
+        unmarked.sourceQuality = nil
+        XCTAssertTrue(TrackMatcher.isVerifiedDurationlessLosslessMatch(unmarked, sucker))
+        var lossy = song("Sucker", "Jonas Brothers", nil)
+        lossy.sourceQuality = .high
+        XCTAssertFalse(TrackMatcher.isVerifiedDurationlessLosslessMatch(lossy, sucker))
+
+        // MONTERO (Call Me By Your Name) - Lil Nas X: clean title first, clean title + artist second.
+        let montero = TrackMatcher.Target("MONTERO (Call Me By Your Name)", "Lil Nas X", durationSec: 138)
+        let monteroPlan = TrackMatcher.losslessSearchQueries(montero)
+        XCTAssertEqual(monteroPlan.map(\.query), ["montero", "montero lil nas x"])
+
+        // Body Party - 席亞拉 (English title + CJK artist): title first, NO redundant Simplified CJK artist query.
+        let bodyParty = TrackMatcher.Target("Body Party", "席亞拉", durationSec: 234)
+        let bodyPartyPlan = TrackMatcher.losslessSearchQueries(bodyParty)
+        XCTAssertEqual(bodyPartyPlan.map(\.query), ["body party", "body party 席亞拉"])
+        XCTAssertFalse(bodyPartyPlan.contains { $0.query.contains("席亚拉") })
+    }
 }

@@ -1969,9 +1969,16 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
         var target = target
         target.editionPreference = await environment.losslessEditionPreference()
         var queryResultsCache: [String: [Song]] = [:]
+        let useLosslessTitleFirst = tier == .lossless && source.kind != .youtube
         func runQueries(for currentTarget: TrackMatcher.Target) async throws -> ResolvedStream? {
             var evaluatedInPass: Set<String> = []
-            for searchQuery in TrackMatcher.searchQueries(currentTarget) {
+            var deferredVisualPool: [Song] = []
+            var seenVisualIds: Set<String> = []
+            let plannedQueries = useLosslessTitleFirst
+                ? TrackMatcher.losslessSearchQueries(currentTarget)
+                : TrackMatcher.searchQueries(currentTarget)
+
+            for searchQuery in plannedQueries {
                 let query = searchQuery.query
                 let cacheKey = query.lowercased()
                 if !evaluatedInPass.insert(cacheKey).inserted { continue }
@@ -1979,11 +1986,10 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                 if let cached = queryResultsCache[cacheKey] {
                     candidates = cached
                 } else {
-                    // Hand addons the exact tier hint: Tier 1 passes canonical English artist,
-                    // Tier 2 passes original artist, Tier 2.5 passes bracket-stripped main title
-                    // + artist, and Tier 3 (pure-title fallback) passes an empty artist hint so
-                    // international catalogues are not filtered out by a localized artist string.
-                    let queryHint = TrackMatcher.Target(
+                    // For lossless addons, send pure `?q=` (`target: nil`) identical to the manual
+                    // lossless picker so extra `title=` / `artist=` parameters never cause empty
+                    // results on parenthetical titles or single-word title queries.
+                    let queryHint: TrackMatcher.Target? = useLosslessTitleFirst ? nil : TrackMatcher.Target(
                         searchQuery.titleHint,
                         searchQuery.artistHint,
                         durationSec: currentTarget.durationSec,
@@ -2025,8 +2031,8 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                 // Standing in for one specific recording:
                 // - When the addon states a runtime, enforce tight drift (3.5 s studio / 2.0 s take).
                 // - When a lossless addon omits runtime (`durationText == nil` or `"0:00"`), allow
-                //   verified official lossless rows (FLAC/Hi-Res/Dolby + exact title + verified
-                //   artist + zero modification/packaging tags) rather than rejecting them outright.
+                //   verified non-lossy rows (FLAC/Hi-Res/Dolby or unmarked `nil` + exact title +
+                //   verified artist + zero modification/packaging tags) rather than rejecting them.
                 if strictLength {
                     matches = matches.filter { candidate in
                         if TrackMatcher.secondsOf(candidate.durationText) == nil {
@@ -2043,28 +2049,35 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                     matches = matches.filter { Self.mayStartSongRow($0, currentTarget, from: source) }
                 }
 
-                // Cover visual similarity fast-track: when artist text differs (e.g. localized
-                // Chinese artist vs English catalogue artist on Tier-3 pure-title search) yet a
-                // clean non-modified candidate has an exact normalized title match and compatible
-                // runtime (<= 5 s drift or omitted), verify album artwork via background 8x8 dHash.
-                if matches.isEmpty, tier == .lossless, source.kind != .youtube {
-                    let visualPool = TrackMatcher.visualMatchCandidates(
+                if !matches.isEmpty {
+                    return try await streamBest(source, matches, currentTarget, tier, atmosWanted: atmos, probe: probe)
+                }
+
+                // Collect exact-title non-modified candidates for deferred background cover-visual
+                // verification so Stage-2 artist fallback is never stalled by hashing wrong-artist
+                // covers on generic single-word titles.
+                if useLosslessTitleFirst {
+                    let pool = TrackMatcher.visualMatchCandidates(
                         filteredCandidates,
                         target: currentTarget,
                         maxDurationDriftSec: 5
                     )
-                    if !visualPool.isEmpty,
-                       let visualHit = await CoverSimilarityMatcher.bestVisualMatch(
-                        targetThumbnailURL: resolvedThumbnailURL(for: currentTarget),
-                        targetVideoId: currentTarget.videoId,
-                        candidates: visualPool
-                       ) {
-                        SourcesLog.i("\(source.displayName) cover-visual fast-track HIT for '\(currentTarget.title)' (\(currentTarget.artist)) -> '\(visualHit.candidate.title)' by '\(visualHit.candidate.artist)' (dHash=\(visualHit.dHashDistance), aHash=\(visualHit.aHashDistance))")
-                        matches = [visualHit.candidate]
+                    for item in pool where seenVisualIds.insert(item.videoId).inserted {
+                        deferredVisualPool.append(item)
                     }
                 }
-                if matches.isEmpty { continue }
-                return try await streamBest(source, matches, currentTarget, tier, atmosWanted: atmos, probe: probe)
+            }
+
+            // Cover visual similarity fast-track (runs once after Stage-1 title & Stage-2 artist
+            // text matching both missed, e.g. localized Chinese artist vs English catalogue artist).
+            if useLosslessTitleFirst, !deferredVisualPool.isEmpty,
+               let visualHit = await CoverSimilarityMatcher.bestVisualMatch(
+                targetThumbnailURL: resolvedThumbnailURL(for: currentTarget),
+                targetVideoId: currentTarget.videoId,
+                candidates: deferredVisualPool
+               ) {
+                SourcesLog.i("\(source.displayName) cover-visual fast-track HIT for '\(currentTarget.title)' (\(currentTarget.artist)) -> '\(visualHit.candidate.title)' by '\(visualHit.candidate.artist)' (dHash=\(visualHit.dHashDistance), aHash=\(visualHit.aHashDistance))")
+                return try await streamBest(source, [visualHit.candidate], currentTarget, tier, atmosWanted: atmos, probe: probe)
             }
             return nil
         }
