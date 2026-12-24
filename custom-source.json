@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.70",
-      "versionDate": "2026-12-24T19:57:35Z",
-      "versionDescription": "- 升級歌詞翻譯為 LLM 整首語境意譯（優先支援 Gemini 與 OpenAI 相容端點、Keychain 儲存與行號嚴格對齊）",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.70-90.ipa",
-      "size": 36423533,
+      "version": "1.3.71",
+      "versionDate": "2026-12-24T20:48:18Z",
+      "versionDescription": "- 修復播放器大封面與歌詞模式切換時的封面縮放抖動、穿幫與高頻重繪問題",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.71-91.ipa",
+      "size": 36428966,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.71",
+          "buildVersion": "91",
+          "date": "2026-12-24T20:48:18Z",
+          "localizedDescription": "- 修復播放器大封面與歌詞模式切換時的封面縮放抖動、穿幫與高頻重繪問題",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.71-91.ipa",
+          "size": 36428966,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.70",
           "buildVersion": "90",
