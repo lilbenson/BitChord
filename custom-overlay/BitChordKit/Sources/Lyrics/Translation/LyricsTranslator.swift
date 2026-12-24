@@ -35,10 +35,9 @@ public final class LyricsTranslator: Sendable {
 
     static let endpoint = URL(string: "https://translate.googleapis.com/translate_a/single")!
     static let inputToolsEndpoint = URL(string: "https://inputtools.google.com/request")!
-    /// Version 5 invalidates v4 pure-machine cache entries so tracks upgrade to NetEase human
-    /// translations (`tlyric`) and context-aware whole-song machine fallbacks.
-    static let cacheVersion = 5
-    static let maxCacheBytes = 2 * 1024 * 1024
+    /// Version 6 upgrades translation cache for whole-song LLM context translation (`LLMLyricsClient`).
+    static let cacheVersion = 6
+    static let maxCacheBytes = 10 * 1024 * 1024
     /// Generous batch ceiling so a typical whole song goes in a single context-preserving request.
     static let maxBatchChars = 3_200
     static let maxBatchLines = 60
@@ -81,7 +80,19 @@ public final class LyricsTranslator: Sendable {
 
     public static var defaultCacheDirectory: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("lyrics_translation_v5", isDirectory: true)
+            .appendingPathComponent("lyrics_translation_v6", isDirectory: true)
+    }
+
+    /// Clears all in-memory and on-disk lyric translation caches (including legacy v4/v5 folders).
+    public func clearCache() async {
+        memory.removeAll()
+        await disk?.clearAll()
+        if let cachesRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            for legacy in ["lyrics_translation_v5", "lyrics_translation_v4"] {
+                let legacyDir = cachesRoot.appendingPathComponent(legacy, isDirectory: true)
+                try? FileManager.default.removeItem(at: legacyDir)
+            }
+        }
     }
 
     // MARK: Translation (3-Tier Pipeline)
@@ -93,9 +104,9 @@ public final class LyricsTranslator: Sendable {
 
     /// Runs the full 3-tier translation pipeline completely off the Main Thread:
     /// 1. Local memory + disk cache (keyed by `trackId + target + lyrics SHA-256`).
-    /// 2. NetEase `tlyric` human translation (cleaned title + primary artist, ~2.2 s budget,
-    ///    offset-compensated timestamp + text alignment, `Hans-Hant`).
-    /// 3. Whole-song context-aware machine translation fallback (newline / numbered-line / marker).
+    /// 2. Whole-song LLM context-aware translation (Gemini / OpenAI-compatible) whenever an API key
+    ///    is configured, using strict line-index JSON mapping so timestamps never drift.
+    /// 3. Existing machine translation fallback when no key is set or the LLM API fails.
     public func translateWithSource(
         trackId: String,
         lines: [LyricLine],
@@ -107,81 +118,101 @@ public final class LyricsTranslator: Sendable {
         let slots = Self.flatten(lines)
         if slots.isEmpty { return (.unavailable, nil) }
 
-        // Pre-check: skip redundant network requests when the lyrics are already predominantly Chinese.
+        // Pre-check: skip redundant API calls whenever the song is already predominantly Chinese
+        // (both Traditional and Simplified Chinese) and the target is Chinese.
         let wantsTraditionalChinese = Self.isTraditionalChineseTarget(target)
-        if wantsTraditionalChinese, Self.isPredominantlyChinese(slots) {
-            Self.logSource("略過（原文已是中文）", trackId: trackId, detail: "lines=\(slots.count)")
-            return (.sameLanguage("zh-TW"), nil)
+        let wantsChinese = Self.isChineseTarget(target)
+        if wantsChinese, Self.isPredominantlyChinese(slots) {
+            Self.logSource("略過（原文已是中文，不耗 API 額度）", trackId: trackId, detail: "lines=\(slots.count)")
+            return (.sameLanguage(target), nil)
         }
 
-        // Tier 1: Memory + disk cache hit.
+        let llmConfig = LLMLyricsConfigStore.shared.currentConfig()
+
+        // Tier 1: Memory + permanent disk cache hit.
+        // If LLM AI is now configured and the cached entry was an older machine fallback, upgrade
+        // it via LLM so adding an API key immediately improves previously visited songs.
         let key = Self.cacheKey(trackId: trackId, target: target, slots: slots)
         if let cached = await cached(key), cached.version == Self.cacheVersion, cached.texts.count == slots.count {
-            if Self.sameLanguage(cached.sourceLanguage, target) {
-                Self.logSource("快取（同語系）", trackId: trackId, detail: "src=\(cached.sourceLanguage)")
-                return (.sameLanguage(cached.sourceLanguage), .cache)
+            let shouldUpgradeCachedFallback = llmConfig.isConfigured && cached.origin == .machineFallback
+            if !shouldUpgradeCachedFallback {
+                if Self.sameLanguage(cached.sourceLanguage, target) {
+                    Self.logSource("快取（同語系）", trackId: trackId, detail: "src=\(cached.sourceLanguage)")
+                    return (.sameLanguage(cached.sourceLanguage), .cache)
+                }
+                let normalized = wantsTraditionalChinese
+                    ? cached.texts.map(Self.toTraditionalChinese)
+                    : cached.texts
+                let originLabel = cached.origin?.logLabel ?? "未知"
+                Self.logSource("快取", trackId: trackId, detail: "origin=\(originLabel), lines=\(slots.count)")
+                return (
+                    .translated(lines: Self.rebuild(lines, slots: slots, translated: normalized), sourceLanguage: cached.sourceLanguage, fromCache: true),
+                    .cache
+                )
             }
-            let normalized = wantsTraditionalChinese
-                ? cached.texts.map(Self.toTraditionalChinese)
-                : cached.texts
-            let originLabel = cached.origin?.logLabel ?? "未知"
-            Self.logSource("快取", trackId: trackId, detail: "origin=\(originLabel), lines=\(slots.count)")
-            return (
-                .translated(lines: Self.rebuild(lines, slots: slots, translated: normalized), sourceLanguage: cached.sourceLanguage, fromCache: true),
-                .cache
-            )
         }
 
-        // Tier 2: NetEase Cloud Music human translation (`tlyric`) with ~2.2 s deadline.
-        if wantsTraditionalChinese, let metadata, !metadata.title.kIsBlank {
-            if let human = await netease.fetch(metadata: metadata, lines: lines, slots: slots) {
+        // Tier 2: Whole-song context-aware LLM translation (strict line-index JSON alignment).
+        if llmConfig.isConfigured {
+            let started = ContinuousClock.now
+            do {
+                let mapped = try await LLMLyricsClient.translateSlots(
+                    slots,
+                    metadata: metadata,
+                    targetLanguage: target,
+                    config: llmConfig
+                )
                 var finalTexts = Array(repeating: "", count: slots.count)
                 var missingIndices: [Int] = []
                 for (index, slot) in slots.enumerated() {
-                    if let matched = human.slotTranslations[index], !matched.kIsBlank {
-                        finalTexts[index] = matched
+                    if let translated = mapped[index], !translated.kIsBlank {
+                        finalTexts[index] = wantsTraditionalChinese ? Self.toTraditionalChinese(translated) : translated
                     } else if slot.sectionHeader || !Self.hasLetters(slot.text) {
                         finalTexts[index] = slot.text
                     } else {
+                        // Keep original text as safe placeholder so subsequent indices NEVER drift.
                         finalTexts[index] = slot.text
                         missingIndices.append(index)
                     }
                 }
-                // Fill a small handful of extra Live / ad-lib lines with context fallback so the
-                // song has zero awkward untranslated gaps while keeping NetEase human quality.
-                if !missingIndices.isEmpty, missingIndices.count <= 20 {
+                // Silently patch any isolated 1..15 skipped lines via machine fallback by exact index.
+                if !missingIndices.isEmpty, missingIndices.count <= 15 {
                     let missingSlots = missingIndices.map { slots[$0] }
                     let missingBatch = Batch(slots: missingSlots, payload: Self.payload(missingSlots))
                     if let filled = try? await translateBatchResilient(missingBatch, target: target),
                        filled.translations.count == missingIndices.count {
                         for (offset, slotIndex) in missingIndices.enumerated() {
-                            let piece = Self.toTraditionalChinese(filled.translations[offset])
+                            let piece = wantsTraditionalChinese
+                                ? Self.toTraditionalChinese(filled.translations[offset])
+                                : filled.translations[offset]
                             if !piece.kIsBlank {
                                 finalTexts[slotIndex] = piece
                             }
                         }
                     }
                 }
-
                 let entry = CachedTranslation(
                     version: Self.cacheVersion,
                     sourceLanguage: "auto",
                     targetLanguage: target,
                     texts: finalTexts,
-                    origin: .neteaseHuman
+                    origin: .llmAI
                 )
                 await store(entry, key: key)
+                let elapsed = started.duration(to: .now)
+                let ms = Int(elapsed.components.seconds * 1_000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
                 Self.logSource(
-                    LyricsTranslationSource.neteaseHuman.logLabel,
+                    LyricsTranslationSource.llmAI.logLabel,
                     trackId: trackId,
-                    detail: "neteaseId=\(human.songId), matched=\(human.matchedCount)/\(human.totalCount), filled=\(missingIndices.count)"
+                    detail: "provider=\(llmConfig.provider.rawValue), model=\(llmConfig.effectiveModel), matched=\(mapped.count)/\(slots.count), filled=\(missingIndices.count), ms=\(ms)"
                 )
                 return (
                     .translated(lines: Self.rebuild(lines, slots: slots, translated: finalTexts), sourceLanguage: "auto", fromCache: false),
-                    .neteaseHuman
+                    .llmAI
                 )
+            } catch {
+                Self.logSource("AI 翻譯失敗，退回機翻兜底", trackId: trackId, detail: "provider=\(llmConfig.provider.rawValue), error=\(error.localizedDescription)")
             }
-            Self.logSource("網易雲未命中或逾時，退回機翻備援", trackId: trackId, detail: "title=\(LyricsTranslationTitleCleaner.cleanTitle(metadata.title))")
         }
 
         // Tier 3: Whole-song context-aware machine translation fallback.
@@ -653,8 +684,13 @@ public final class LyricsTranslator: Sendable {
         return lower == "zh-tw" || lower == "zh-hk" || lower == "zh-mo" || lower.contains("hant")
     }
 
-    /// Returns true when the lyric sheet is already predominantly Chinese (with negligible
-    /// Japanese Kana or Korean Hangul) so Chinese songs skip redundant translation.
+    static func isChineseTarget(_ tag: String) -> Bool {
+        let lower = tag.lowercased()
+        return lower == "zh" || lower.hasPrefix("zh-") || lower.hasPrefix("zh_")
+    }
+
+    /// Returns true when the lyric sheet is already predominantly Chinese (both Traditional and
+    /// Simplified, with negligible Japanese Kana or Korean Hangul) so Chinese songs skip LLM API calls.
     static func isPredominantlyChinese(_ slots: [TextSlot]) -> Bool {
         var han = 0
         var kanaOrHangul = 0
@@ -676,7 +712,7 @@ public final class LyricsTranslator: Sendable {
         }
         guard totalLetters > 0, han >= 6 else { return false }
         if kanaOrHangul * 20 >= totalLetters { return false }
-        return han * 100 >= totalLetters * 55
+        return han * 100 >= totalLetters * 50
     }
 
     static func hasLetters(_ text: String) -> Bool {
@@ -827,6 +863,12 @@ final class LyricsTranslationMemory: Sendable {
             }
         }
     }
+    func removeAll() {
+        state.withLock { state in
+            state.order.removeAll()
+            state.values.removeAll()
+        }
+    }
 }
 
 /// Compressed JSON files under a caches directory, trimmed least-recently-used first to
@@ -837,6 +879,13 @@ actor LyricsTranslationDiskCache {
     init(directory: URL) { self.directory = directory }
 
     private func file(_ key: String) -> URL { directory.appendingPathComponent(key + ".json.deflate") }
+
+    func clearAll() {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
+        for url in files where url.pathExtension == "deflate" {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
 
     func read(_ key: String) -> LyricsTranslator.CachedTranslation? {
         let url = file(key)

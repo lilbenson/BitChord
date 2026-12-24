@@ -53,9 +53,9 @@ enum SettingsRowID: String, CaseIterable, Hashable {
     // Appearance
     case theme, reduceAnimation, reduceDynamicBlur, fullScreenCoverArt, legacyMeshGradient,
          animatedCoverArt, animatedCoverCellular, spotifyCanvas, syncedLyrics, lyricsBlur,
-         lyricsSources, translationLanguage
+         lyricsSources, translationLanguage, aiLyricsTranslation
     // Storage
-    case songCacheLimit, clearSongCache, clearImageCache
+    case songCacheLimit, clearSongCache, clearImageCache, clearTranslationCache
     // Your data
     case replay, workOutGenres, exportData, importData
     // Miscellaneous
@@ -149,6 +149,7 @@ enum SettingsCatalog {
                 row(.lyricsBlur, L10n.blurUnfocusedLyrics, "lyrics", "blur"),
                 row(.lyricsSources, L10n.lyricsSources, "lyrics", "lrclib", "musixmatch"),
                 row(.translationLanguage, L10n.translationLanguage, "lyrics", "translate"),
+                row(.aiLyricsTranslation, LanguageBundle.isTraditionalChinese ? "AI 歌詞翻譯" : "AI Lyrics Translation", "lyrics", "translate", "ai", "llm", "gemini", "openai", "api key"),
             ]
         }
 
@@ -178,6 +179,7 @@ enum SettingsCatalog {
                 row(.songCacheLimit, L10n.songCacheLimit, "cache", "space"),
                 row(.clearSongCache, L10n.clearSongCache, "cache", "free space"),
                 row(.clearImageCache, L10n.clearImageCache, "cache", "artwork", "free space"),
+                row(.clearTranslationCache, LanguageBundle.isTraditionalChinese ? "清除翻譯快取" : "Clear Translation Cache", "cache", "lyrics", "translate", "ai"),
             ]),
             SettingsGroupSpec(id: "yourData", header: L10n.yourData, rows: [
                 row(.replay, L10n.replay, "stats", "history", "wrapped"),

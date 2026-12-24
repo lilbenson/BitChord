@@ -31,6 +31,8 @@ struct SettingsScreen: View {
     @State private var pickingLosslessEdition = false
     @State private var pickingLanguage = false
     @State private var openingSpotifyCanvas = false
+    @State private var showingAITranslationSettings = false
+    @State private var aiTranslationSubtitle: String?
     // What the last export or import did, shown on the row that did it rather than as a toast: a
     // backup is the one action here whose outcome nobody can check by looking at the app
     // afterwards. Held per direction, or an import's result reports itself under "Export".
@@ -78,6 +80,11 @@ struct SettingsScreen: View {
         .navigationBarTitleDisplayMode(.large)
         .navigationDestination(isPresented: $openingSpotifyCanvas) { SpotifyCanvasSetupScreen() }
         .task {
+            let isTC = LanguageBundle.isTraditionalChinese
+            let subtitle = await Task.detached(priority: .utility) {
+                Self.formatAITranslationSubtitle(LLMLyricsConfigStore.shared.currentConfig(), isTC: isTC)
+            }.value
+            aiTranslationSubtitle = subtitle
             (app.network as? NetworkMonitor)?.refreshNow()
             metered = app.network.status.isMetered
             for await status in app.network.statusUpdates() {
@@ -98,6 +105,13 @@ struct SettingsScreen: View {
         .sheet(isPresented: $pickingLanguage) {
             AppLanguagePicker(selected: AppLanguage.current()) { language in
                 app.setLanguage(language.code)
+            }
+        }
+        .sheet(isPresented: $showingAITranslationSettings, onDismiss: {
+            refreshAITranslationSubtitle()
+        }) {
+            LyricsAITranslationSheet { saved in
+                aiTranslationSubtitle = Self.formatAITranslationSubtitle(saved, isTC: LanguageBundle.isTraditionalChinese)
             }
         }
         // Asked before the picker opens rather than after a file is chosen: what is being
@@ -134,6 +148,29 @@ struct SettingsScreen: View {
                            syncedLyrics: settings.syncedLyrics,
                            alternateIcons: UIApplication.shared.supportsAlternateIcons,
                            diagnosticLog: settings.keepDiagnosticLog)
+    }
+
+    private func refreshAITranslationSubtitle() {
+        let isTC = LanguageBundle.isTraditionalChinese
+        Task {
+            let subtitle = await Task.detached(priority: .utility) {
+                Self.formatAITranslationSubtitle(LLMLyricsConfigStore.shared.currentConfig(), isTC: isTC)
+            }.value
+            aiTranslationSubtitle = subtitle
+        }
+    }
+
+    private nonisolated static func formatAITranslationSubtitle(_ config: LLMLyricsConfig, isTC: Bool) -> String {
+        let providerLabel = config.provider == .gemini ? "Gemini" : (isTC ? "OpenAI 相容" : "OpenAI-Compatible")
+        if config.isConfigured {
+            return isTC
+                ? "\(providerLabel) · \(config.effectiveModel)（已啟用）"
+                : "\(providerLabel) · \(config.effectiveModel) (Active)"
+        }
+        if !config.trimmedAPIKey.isEmpty && !config.enabled {
+            return isTC ? "已停用（使用機翻兜底）" : "Disabled (using fallback)"
+        }
+        return isTC ? "未設定 API Key（使用機翻兜底）" : "No API key (using fallback)"
     }
 
     private var backup: SettingsBackup {
@@ -309,6 +346,13 @@ struct SettingsScreen: View {
                             : TranslationLanguage.displayName(for: settings.translationLanguage, in: LanguageBundle.locale)) {
                 router.present(.translationLanguage)
             }
+        case .aiLyricsTranslation:
+            let isTC = LanguageBundle.isTraditionalChinese
+            SettingsRow(symbol: "sparkles",
+                        title: isTC ? "AI 歌詞翻譯" : "AI Lyrics Translation",
+                        subtitle: aiTranslationSubtitle ?? (isTC ? "設定 Gemini / OpenAI 相容 API 進行語境意譯" : "Configure Gemini or OpenAI-compatible API")) {
+                showingAITranslationSettings = true
+            }
 
         case .songCacheLimit:
             // Read straight off the setting (as Android's slider is), so a restored backup or any
@@ -336,6 +380,20 @@ struct SettingsScreen: View {
                     await SettingsStorage.clearImageCache(ArtworkImageCache.shared)
                     AudioVersionMatchCache.shared.clearAll()
                     player.notice = QueueNotice(message: L10n.imageCacheCleared, symbol: "trash")
+                }
+            }
+        case .clearTranslationCache:
+            let isTC = LanguageBundle.isTraditionalChinese
+            SettingsRow(symbol: "trash",
+                        title: isTC ? "清除翻譯快取" : "Clear translation cache",
+                        subtitle: isTC ? "移除已快取的歌詞翻譯，下次點擊時重新翻譯" : "Remove cached lyric translations to re-translate") {
+                Task {
+                    await LyricsTranslator.shared.clearCache()
+                    app.currentLyrics.translation.clearMemoryCache()
+                    player.notice = QueueNotice(
+                        message: isTC ? "已清除歌詞翻譯快取" : "Lyrics translation cache cleared",
+                        symbol: "trash"
+                    )
                 }
             }
 

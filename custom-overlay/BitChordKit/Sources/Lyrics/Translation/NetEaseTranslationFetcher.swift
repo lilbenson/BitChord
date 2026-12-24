@@ -19,6 +19,7 @@ public struct LyricsTranslationTrackMetadata: Hashable, Sendable {
 /// Which tier produced a lyric translation, recorded in cache and debug logs.
 public enum LyricsTranslationSource: String, Codable, Hashable, Sendable {
     case cache
+    case llmAI
     case neteaseHuman
     case machineFallback
     case embedded
@@ -26,6 +27,7 @@ public enum LyricsTranslationSource: String, Codable, Hashable, Sendable {
     public var logLabel: String {
         switch self {
         case .cache: return "快取"
+        case .llmAI: return "AI 語境意譯"
         case .neteaseHuman: return "網易雲人工翻譯"
         case .machineFallback: return "機翻備援"
         case .embedded: return "內嵌雙語"

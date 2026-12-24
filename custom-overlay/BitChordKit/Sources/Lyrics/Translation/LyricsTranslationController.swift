@@ -411,6 +411,23 @@ public final class LyricsTranslationController {
         }
     }
 
+    /// Clears in-memory per-track translated caches and resets current translation state so the
+    /// next toggle re-fetches fresh translations (used after clearing translation cache or changing
+    /// AI provider/model settings).
+    public func clearMemoryCache() {
+        trackCache.removeAll()
+        trackCacheOrder.removeAll()
+        translationTask?.cancel()
+        translationTask = nil
+        configuration += 1
+        translationState = .idle
+        translationSource = nil
+        if displayMode == .translated {
+            displayMode = .original
+        }
+        translationPreferred = false
+    }
+
     private func storeInTrackCache(key: String, fingerprint: String, lines: [LyricLine], source: LyricsTranslationSource?) {
         guard !key.isEmpty, !lines.isEmpty else { return }
         trackCache[key] = CachedTrackTranslation(fingerprint: fingerprint, lines: lines, source: source)
