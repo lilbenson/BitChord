@@ -181,17 +181,22 @@ public enum TrackMatcher {
         var list: [SearchQuery] = []
         var titleOnlyQueue: [SearchQuery] = []
 
-        func appendUnique(_ item: SearchQuery, to bucket: inout [SearchQuery]) {
+        func appendUnique(_ item: SearchQuery, toTitleOnly: Bool) {
             let trimmed = item.query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
-            if !list.contains(where: { $0.query.caseInsensitiveCompare(trimmed) == .orderedSame })
-                && !titleOnlyQueue.contains(where: { $0.query.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-                bucket.append(SearchQuery(
-                    query: trimmed,
-                    titleHint: item.titleHint,
-                    artistHint: item.artistHint,
-                    isTitleOnly: item.isTitleOnly
-                ))
+            let existsInList = list.contains(where: { $0.query.caseInsensitiveCompare(trimmed) == .orderedSame })
+            let existsInTitleOnly = titleOnlyQueue.contains(where: { $0.query.caseInsensitiveCompare(trimmed) == .orderedSame })
+            guard !existsInList && !existsInTitleOnly else { return }
+            let normalized = SearchQuery(
+                query: trimmed,
+                titleHint: item.titleHint,
+                artistHint: item.artistHint,
+                isTitleOnly: item.isTitleOnly
+            )
+            if toTitleOnly {
+                titleOnlyQueue.append(normalized)
+            } else {
+                list.append(normalized)
             }
         }
 
@@ -200,12 +205,12 @@ public enum TrackMatcher {
             if a.nonBlank != nil {
                 appendUnique(
                     SearchQuery(query: "\(t) \(a)", titleHint: titleHint, artistHint: artistHint, isTitleOnly: false),
-                    to: &list
+                    toTitleOnly: false
                 )
             }
             appendUnique(
                 SearchQuery(query: t, titleHint: titleHint, artistHint: "", isTitleOnly: true),
-                to: &titleOnlyQueue
+                toTitleOnly: true
             )
         }
 
