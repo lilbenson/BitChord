@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.66",
-      "versionDate": "2026-12-23T19:06:24Z",
-      "versionDescription": "- PROJECT_RULES：將已驗收的無損升級 120Hz 流暢度優化模組（方案 A＋B）列入永久凍結清單\n- 主播放頁底部控制區固定座標：於 NowPlayingScreen 測量 deckBase 時納入 PlayerDeck.lyricStripFootprint（28pt）正規化，確保切開／關閉歌詞時進度條、播放鍵與音量條原地不動零位移\n- 隨機播放雙向高亮與歌單直接開關：為 CircleIconButton 補上主題強調色高亮樣式，新增隔離的 PlaylistShuffleButton 套用於歌單／專輯／歌手頁，啟用隨機時明顯亮起，點擊可直接切換啟用／取消隨機（已播本歌單或取消隨機時不重頭重播）\n- 音樂庫「最近播放」真實比例封面：將 LibraryScreen 的 RecentlyPlayedCard 改為固定列高（148pt）、依實際圖片真實比例自適應寬度（1:1 正方、直式專輯不壓扁無灰底、16:9／4:3 去黑邊 MV 不裁切人臉），文字左緣對齊並保留 112pt 最小寬度保護",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.66-86.ipa",
-      "size": 36233677,
+      "version": "1.3.67",
+      "versionDate": "2026-12-24T16:46:40Z",
+      "versionDescription": "- 修復 TrackMatcher.searchQueries 中 list 與 titleOnlyQueue 的獨佔存取編譯錯誤\n- 優化無損搜尋三段式關鍵字防呆、嚴格剔除魔改曲目並加入背景封面視覺直通配對",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.67-87.ipa",
+      "size": 36292072,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.67",
+          "buildVersion": "87",
+          "date": "2026-12-24T16:46:40Z",
+          "localizedDescription": "- 修復 TrackMatcher.searchQueries 中 list 與 titleOnlyQueue 的獨佔存取編譯錯誤\n- 優化無損搜尋三段式關鍵字防呆、嚴格剔除魔改曲目並加入背景封面視覺直通配對",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.67-87.ipa",
+          "size": 36292072,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.66",
           "buildVersion": "86",
