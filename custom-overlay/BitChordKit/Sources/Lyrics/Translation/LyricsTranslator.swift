@@ -290,10 +290,10 @@ public final class LyricsTranslator: Sendable {
                     if let translated = mapped[index], !translated.kIsBlank {
                         finalTexts[index] = wantsTraditionalChinese ? Self.toTraditionalChinese(translated) : translated
                     } else if slot.sectionHeader || !Self.hasLetters(slot.text) {
-                        finalTexts[index] = slot.text
+                        finalTexts[index] = ""
                     } else {
-                        // Keep original text as safe placeholder so subsequent indices NEVER drift.
-                        finalTexts[index] = slot.text
+                        // Leave omitted slot explicitly blank so subsequent indices NEVER shift forward.
+                        finalTexts[index] = ""
                         missingIndices.append(index)
                     }
                 }
@@ -855,20 +855,35 @@ public final class LyricsTranslator: Sendable {
         var byLine = [Int: [(TextSlot, String)]]()
         for (slot, text) in zip(slots, translated) { byLine[slot.lineIndex, default: []].append((slot, text)) }
         return original.enumerated().map { index, line in
+            var rebuilt = line
+            guard !line.isGap else {
+                rebuilt.text = ""
+                rebuilt.words = []
+                rebuilt.timingSource = nil
+                return rebuilt
+            }
             let entries = byLine[index] ?? []
             let lead = entries.first { !$0.0.background }
             let backing = entries.first { $0.0.background }
-            let leadText = lead.map { $0.0.sectionHeader ? "[" + $0.1 + "]" : $0.1 } ?? line.text
-            var rebuilt = line
+            let leadText: String
+            if let lead {
+                if lead.1.kIsBlank {
+                    leadText = ""
+                } else {
+                    leadText = lead.0.sectionHeader ? "[" + lead.1 + "]" : lead.1
+                }
+            } else {
+                leadText = ""
+            }
             rebuilt.text = leadText
             rebuilt.words = retimeWords(line, leadText)
-            rebuilt.timingSource = line.isWordSynced ? line : nil
+            rebuilt.timingSource = (!leadText.isEmpty && line.isWordSynced) ? line : nil
             if let source = line.background {
                 var background = source
-                let text = backing?.1 ?? source.text
+                let text = (backing?.1.kIsBlank ?? true) ? "" : (backing?.1 ?? "")
                 background.text = text
                 background.words = retimeWords(source, text)
-                background.timingSource = source.isWordSynced ? source : nil
+                background.timingSource = (!text.isEmpty && source.isWordSynced) ? source : nil
                 rebuilt.background = background
             }
             return rebuilt

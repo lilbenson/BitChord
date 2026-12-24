@@ -290,6 +290,7 @@ struct LyricsPanelContent: View {
                     reduceMotion: reduceMotion,
                     systemReduceMotion: systemReduceMotion,
                     particleTrigger: reduceMotion ? 0 : translation.transition,
+                    translationRevision: translation.transition,
                     showsBottomDiscs: showsDiscs,
                     picking: picking,
                     picks: share?.picks ?? [],
@@ -455,6 +456,7 @@ private struct LyricsList: View {
     let reduceMotion: Bool
     let systemReduceMotion: Bool
     let particleTrigger: Int
+    let translationRevision: Int
     let showsBottomDiscs: Bool
     /// A pick is open: the page holds still, the lower-half tap stands down, and the rows light up
     /// rather than seek.
@@ -493,14 +495,85 @@ private struct LyricsList: View {
     @State private var lastDragY: CGFloat?
     /// A lower-half tap that brought the controls back rather than seeking.
     @State private var tapRevealedAt: Date?
+    /// Post-layout confirmation task for bilingual height changes; cancelled on track switch or disappear.
+    @State private var reanchorTask: Task<Void, Never>?
 
     private static let space = "lyrics.list"
+
+    /// Stable, unique identity per lyric row — strictly tied to `(track, lineIndex, timeMs)` and
+    /// NEVER to mutable translated text, so inserting or toggling translations preserves row identity.
+    private struct LyricRowID: Hashable {
+        let track: String
+        let index: Int
+        let timeMs: Int
+    }
+
+    private struct TranslationSyncKey: Equatable {
+        let track: String
+        let hasSubLines: Bool
+        let subLineCount: Int
+        let subContentHash: Int
+        let revision: Int
+    }
+
+    private func rowID(for index: Int) -> LyricRowID {
+        let timeMs = model.lines.indices.contains(index) ? model.lines[index].timeMs : -1
+        return LyricRowID(track: trackKey, index: index, timeMs: timeMs)
+    }
+
+    private var translationSyncKey: TranslationSyncKey {
+        guard let subs = subLines, !subs.isEmpty else {
+            return TranslationSyncKey(
+                track: trackKey,
+                hasSubLines: false,
+                subLineCount: 0,
+                subContentHash: 0,
+                revision: translationRevision
+            )
+        }
+        var hasher = Hasher()
+        hasher.combine(subs.count)
+        for line in subs {
+            hasher.combine(line.text)
+        }
+        return TranslationSyncKey(
+            track: trackKey,
+            hasSubLines: true,
+            subLineCount: subs.count,
+            subContentHash: hasher.finalize(),
+            revision: translationRevision
+        )
+    }
+
+    private func isRowOnScreen(_ index: Int) -> Bool {
+        if let top = rowTops.tops[index], viewportHeight > 0 {
+            return top >= -80 && top <= viewportHeight + 80
+        }
+        return visibleRows.contains(index)
+    }
+
+    private func topVisibleRow() -> Int? {
+        if !rowTops.tops.isEmpty {
+            let candidates = rowTops.tops.filter { $0.value >= -24 }
+            if let nearest = candidates.min(by: { abs($0.value - LyricsPanelMetrics.followTop) < abs($1.value - LyricsPanelMetrics.followTop) }) {
+                return nearest.key
+            }
+            if let last = rowTops.tops.max(by: { $0.value < $1.value }) {
+                return last.key
+            }
+        }
+        return visibleRows.min()
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                // Full eager VStack (typical songs have 30-100 lines): eliminates LazyVStack's
+                // off-screen row-height estimation drift when bilingual translations expand rows
+                // above the currently playing line.
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(model.lines.enumerated()), id: \.offset) { index, line in
+                        let id = LyricRowID(track: trackKey, index: index, timeMs: line.timeMs)
                         row(index: index, line: line, proxy: proxy)
                             .modifier(LyricFanOut(
                                 elapsedMs: fan.elapsedMs,
@@ -511,7 +584,7 @@ private struct LyricsList: View {
                                     durationMs: fan.durationMs
                                 )
                             ))
-                            .id(index)
+                            .id(id)
                             .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named(Self.space)).minY }) { rowTops.tops[index] = $0 }
                             .onAppear { visibleRows.insert(index) }
                             .onDisappear {
@@ -525,7 +598,7 @@ private struct LyricsList: View {
                 // scrolling to the end keeps the last original + translated line naturally in the
                 // lower half above the 110 pt bottom fade & globe/translate lane without 2/3 void.
                 .padding(.bottom, showsBottomDiscs ? 28 : 20)
-                .animation(reduceMotion ? nil : LyricMotion.easing(milliseconds: 360), value: subLines == nil)
+                .animation(reduceMotion ? nil : LyricMotion.easing(milliseconds: 280), value: translationSyncKey)
             }
             .scrollBounceBehavior(.basedOnSize)
             // The followed line rests at this margin, whatever its height: see followAnchor.
@@ -550,10 +623,20 @@ private struct LyricsList: View {
                 chrome.onRevealControls()
             })
             .onChange(of: followKey, initial: true) { follow(proxy) }
-            .onChange(of: subLines != nil) { _, _ in
-                reanchorForTranslationToggle(proxy)
+            .onChange(of: translationSyncKey) { _, _ in
+                reanchorForTranslationChange(proxy)
             }
-            .onChange(of: model.isScrolling) { _, scrolling in chrome.onScrollingChange(scrolling) }
+            .onChange(of: model.isScrolling) { _, scrolling in
+                if scrolling {
+                    reanchorTask?.cancel()
+                    reanchorTask = nil
+                }
+                chrome.onScrollingChange(scrolling)
+            }
+            .onDisappear {
+                reanchorTask?.cancel()
+                reanchorTask = nil
+            }
             .task(id: catchUpAt) {
                 guard let wake = catchUpAt else { return }
                 do { try await Task.sleep(for: .seconds(max(wake.timeIntervalSinceNow, 0))) } catch { return }
@@ -639,11 +722,12 @@ private struct LyricsList: View {
             catchUpAt = nil
             if fan.elapsedMs != 0 { endFan(run: fan.run) }
             let openingAnchor: UnitPoint = centerOnInitialOpen ? UnitPoint(x: 0.5, y: 0.42) : LyricsPanelMetrics.followAnchor
+            let targetRowID = rowID(for: focus)
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
                 openGap = gap
-                proxy.scrollTo(focus, anchor: openingAnchor)
+                proxy.scrollTo(targetRowID, anchor: openingAnchor)
             }
             let targetTrack = trackKey
             Task { @MainActor in
@@ -655,7 +739,7 @@ private struct LyricsList: View {
                 var settle = Transaction()
                 settle.disablesAnimations = true
                 withTransaction(settle) {
-                    proxy.scrollTo(focus, anchor: openingAnchor)
+                    proxy.scrollTo(rowID(for: focus), anchor: openingAnchor)
                     initialPlacementDone = true
                 }
             }
@@ -678,7 +762,7 @@ private struct LyricsList: View {
         let motion = LyricMotion.follow(
             placed: placedTrack == trackKey,
             systemReduceMotion: systemReduceMotion,
-            rowOnScreen: visibleRows.contains(focus),
+            rowOnScreen: isRowOnScreen(focus),
             leadMs: catchingUp
                 ? LyricMotion.catchUpMs(lineStartMs: model.lines[focus].timeMs, positionMs: clock.positionMs, runUpMs: runUp)
                 : runUp
@@ -689,12 +773,13 @@ private struct LyricsList: View {
         // staged or short-eased move) drops a fan still running, or its rows keep the old offsets
         // through the new move.
         if case .glide = motion {} else if fan.elapsedMs != 0 { endFan(run: fan.run) }
+        let targetRowID = rowID(for: focus)
         guard let animation = motion.animation else {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
                 openGap = gap
-                proxy.scrollTo(focus, anchor: LyricsPanelMetrics.followAnchor)
+                proxy.scrollTo(targetRowID, anchor: LyricsPanelMetrics.followAnchor)
             }
             return
         }
@@ -706,7 +791,7 @@ private struct LyricsList: View {
         // offset when a row above shrinks, where Android's list keeps the top line in place.
         withAnimation(animation) {
             openGap = gap
-            proxy.scrollTo(focus, anchor: LyricsPanelMetrics.followAnchor)
+            proxy.scrollTo(targetRowID, anchor: LyricsPanelMetrics.followAnchor)
         }
     }
 
@@ -756,37 +841,85 @@ private struct LyricsList: View {
         }
     }
 
-    /// Keeps the currently sung (or topmost visible) line pinned cleanly in place when bilingual
-    /// translations expand or collapse rows above it.
-    private func reanchorForTranslationToggle(_ proxy: ScrollViewProxy) {
-        guard chrome.active, viewportHeight > 0, !picking else { return }
-        let target: Int?
+    private func resolveActiveRow() -> Int? {
         if model.isSynced {
-            if model.focusLine >= 0 {
-                target = model.focusLine
-            } else if model.scrollLine >= 0 {
-                target = model.scrollLine
-            } else {
-                target = visibleRows.min()
+            if model.lines.indices.contains(model.focusLine) {
+                return model.focusLine
             }
-        } else {
-            target = visibleRows.min()
+            if model.lines.indices.contains(model.scrollLine) {
+                return model.scrollLine
+            }
+            let posMs = clock.positionMs > 0 ? clock.positionMs : initialPositionMs
+            if let active = LyricFocus.activeRows(model.lines, positionMs: posMs).first,
+               model.lines.indices.contains(active) {
+                return active
+            }
+            return model.lines.isEmpty ? nil : 0
         }
-        guard let anchorRow = target, model.lines.indices.contains(anchorRow) else { return }
+        return topVisibleRow()
+    }
+
+    /// Keeps the currently sung (or topmost visible) line locked cleanly to the focal anchor when
+    /// AI translations finish loading or bilingual display is toggled. Runs on the next main-thread
+    /// layout cycle (`DispatchQueue.main.async`) plus a quiet post-animation drift check, and
+    /// strictly yields whenever the listener is manually scrolling or browsing.
+    private func reanchorForTranslationChange(_ proxy: ScrollViewProxy) {
+        reanchorTask?.cancel()
+        reanchorTask = nil
+        guard chrome.active, viewportHeight > 0, !picking, !model.browsing, !model.isScrolling else { return }
+        guard resolveActiveRow() != nil else { return }
+
+        catchUpAt = nil
+        followScroll.reset()
+        if fan.elapsedMs != 0 { endFan(run: fan.run) }
+
+        let targetTrack = trackKey
         let shouldAnimate = !reduceMotion && !systemReduceMotion
-        Task { @MainActor in
-            await Task.yield()
-            guard chrome.active, model.lines.indices.contains(anchorRow) else { return }
+
+        // Pass 1: Next main-thread run-loop cycle after VStack lays out the newly inserted/removed
+        // bilingual rows — pulls the active line immediately back to `followAnchor`.
+        DispatchQueue.main.async {
+            guard trackKey == targetTrack,
+                  chrome.active,
+                  !picking,
+                  !model.browsing,
+                  !model.isScrolling,
+                  let anchorRow = resolveActiveRow() else { return }
+            let id = rowID(for: anchorRow)
             if shouldAnimate {
-                withAnimation(LyricMotion.easing(milliseconds: 340)) {
-                    proxy.scrollTo(anchorRow, anchor: LyricsPanelMetrics.followAnchor)
+                withAnimation(LyricMotion.easing(milliseconds: 240)) {
+                    proxy.scrollTo(id, anchor: LyricsPanelMetrics.followAnchor)
                 }
             } else {
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
                 withTransaction(transaction) {
-                    proxy.scrollTo(anchorRow, anchor: LyricsPanelMetrics.followAnchor)
+                    proxy.scrollTo(id, anchor: LyricsPanelMetrics.followAnchor)
                 }
+            }
+        }
+
+        // Pass 2: Quiet precision check right after the 280 ms row-height animation completes.
+        // Only corrects if the live active line drifted > 4 pt from `followTop`.
+        reanchorTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled,
+                  trackKey == targetTrack,
+                  chrome.active,
+                  !picking,
+                  !model.browsing,
+                  !model.isScrolling,
+                  let liveRow = resolveActiveRow() else { return }
+            let drifted: Bool = {
+                guard let top = rowTops.tops[liveRow] else { return true }
+                return abs(top - LyricsPanelMetrics.followTop) > 4
+            }()
+            guard drifted else { return }
+            let id = rowID(for: liveRow)
+            var settle = Transaction()
+            settle.disablesAnimations = true
+            withTransaction(settle) {
+                proxy.scrollTo(id, anchor: LyricsPanelMetrics.followAnchor)
             }
         }
     }
@@ -845,7 +978,12 @@ private struct LyricsList: View {
                 )
             } else {
                 let focus = model.focusLine
-                let matchedSub = Self.matchedSubLine(at: index, for: line, in: subLines, isSynced: synced)
+                let matchedSub = Self.matchedSubLine(
+                    at: index,
+                    for: line,
+                    in: subLines,
+                    expectedCount: model.lines.count
+                )
                 LyricRow(
                     line: line,
                     sub: matchedSub,
@@ -889,38 +1027,30 @@ private struct LyricsList: View {
             followScroll.began(track: trackKey, now: Date(), duration: 0.28)
             withAnimation(LyricMotion.easing(milliseconds: 280, reduceMotion: systemReduceMotion)) {
                 openGap = gap
-                proxy.scrollTo(index, anchor: LyricsPanelMetrics.followAnchor)
+                proxy.scrollTo(rowID(for: index), anchor: LyricsPanelMetrics.followAnchor)
             }
             onSeek(line.timeMs)
         }
     }
 
-    /// Matches a translated / romanized sub-line by stable line index with a ±150 ms timestamp
-    /// tolerance (and nearby index fallback) so minor timestamp drift never hides translations.
-    private static func matchedSubLine(at index: Int, for line: LyricLine, in subLines: [LyricLine]?, isSynced: Bool) -> LyricLine? {
-        guard let subs = subLines, !subs.isEmpty else { return nil }
-        if subs.indices.contains(index) {
-            let direct = subs[index]
-            if !isSynced || abs(direct.timeMs - line.timeMs) <= 150 {
-                return direct
-            }
-        }
-        guard isSynced else { return nil }
-        let lower = max(0, index - 3)
-        let upper = min(subs.count - 1, index + 3)
-        var best: LyricLine?
-        var bestDelta = 151
-        if lower <= upper {
-            for candidateIndex in lower...upper {
-                let candidate = subs[candidateIndex]
-                let delta = abs(candidate.timeMs - line.timeMs)
-                if delta < bestDelta {
-                    bestDelta = delta
-                    best = candidate
-                }
-            }
-        }
-        return best
+    /// Strictly 1-to-1 lookup of a translated / romanized sub-line by exact original row index.
+    /// Never borrows a translation from neighboring rows (`index ± N`): if the original row is an
+    /// instrumental gap or the AI omitted this line, the row stays cleanly blank so subsequent
+    /// lyrics can never shift out of sync.
+    private static func matchedSubLine(
+        at index: Int,
+        for line: LyricLine,
+        in subLines: [LyricLine]?,
+        expectedCount: Int
+    ) -> LyricLine? {
+        guard !line.isGap,
+              let subs = subLines,
+              subs.count == expectedCount,
+              subs.indices.contains(index) else { return nil }
+        let direct = subs[index]
+        let hasLead = !direct.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasBackground = !(direct.background?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        return (hasLead || hasBackground) ? direct : nil
     }
 }
 
@@ -997,6 +1127,11 @@ final class FollowScroll {
     func began(track: String, now: Date, duration: TimeInterval) {
         busyTrack = track
         busyUntil = now.addingTimeInterval(duration)
+    }
+
+    func reset() {
+        busyTrack = nil
+        busyUntil = nil
     }
 }
 

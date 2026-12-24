@@ -263,13 +263,29 @@ public final class LyricsTranslationController {
     public var showingRomanization: Bool { displayMode == .romanized }
 
     /// What the one-line strip over the scrubber shows: the chosen version, or the original.
+    /// If a specific row was left blank (e.g. instrumental gap or AI omitted a line to preserve
+    /// strict 1-to-1 line alignment), falls back to the original line at that exact index.
     public var displayedLines: [LyricLine] {
+        let orig = primaryLines ?? lines ?? []
         switch displayMode {
-        case .translated: if case .ready(let lines) = translationState { return lines }
-        case .romanized: if case .ready(let lines) = romanizationState { return lines }
-        case .original: break
+        case .translated:
+            if case .ready(let ready) = translationState {
+                guard ready.count == orig.count else { return ready }
+                return zip(orig, ready).map { original, translated in
+                    translated.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? original : translated
+                }
+            }
+        case .romanized:
+            if case .ready(let ready) = romanizationState {
+                guard ready.count == orig.count else { return ready }
+                return zip(orig, ready).map { original, romanized in
+                    romanized.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? original : romanized
+                }
+            }
+        case .original:
+            break
         }
-        return primaryLines ?? lines ?? []
+        return orig
     }
 
     /// What the panel draws in small type under each original line, Apple Music style. The
@@ -457,14 +473,16 @@ public final class LyricsTranslationController {
     private static func rebind(_ translated: [LyricLine], onto source: [LyricLine]) -> [LyricLine]? {
         guard !translated.isEmpty, translated.count == source.count else { return nil }
         return zip(source, translated).map { orig, trans in
-            LyricLine(
+            let safeText = orig.isGap ? "" : trans.text
+            let safeWords = orig.isGap || safeText.isEmpty ? [] : trans.words
+            return LyricLine(
                 timeMs: orig.timeMs,
-                text: trans.text,
-                words: trans.words,
+                text: safeText,
+                words: safeWords,
                 sungUntilMs: orig.sungUntilMs,
-                background: trans.background,
+                background: orig.isGap ? nil : trans.background,
                 alignment: orig.alignment,
-                timingSource: orig
+                timingSource: (orig.isGap || safeText.isEmpty) ? nil : orig
             )
         }
     }

@@ -117,4 +117,28 @@ final class LLMLyricsTranslatorTests: XCTestCase {
         XCTAssertEqual(deduped.duplicateGroups[1], [1, 5])
         XCTAssertEqual(deduped.duplicateGroups[4], [4])
     }
+
+    func testRebuildPreservesStrictOneToOneIndexMappingWithGapsAndOmittedLines() {
+        let original = [
+            LyricLine(timeMs: 1_000, text: "Hold my hand"),
+            LyricLine(timeMs: 4_000, text: ""), // instrumental gap
+            LyricLine(timeMs: 8_000, text: "Everything will be okay"),
+            LyricLine(timeMs: 12_000, text: "Hold my hand"),
+        ]
+        let slots = LyricsTranslator.flatten(original)
+        // Simulate AI omitting slot 1 (original row 2) while returning translations for slot 0 and 2.
+        let translatedSlots = ["握緊我的手", "", "握緊我的手"]
+        let rebuilt = LyricsTranslator.rebuild(original, slots: slots, translated: translatedSlots)
+
+        XCTAssertEqual(rebuilt.count, original.count)
+        XCTAssertEqual(rebuilt[0].text, "握緊我的手")
+        XCTAssertEqual(rebuilt[0].timeMs, 1_000)
+        XCTAssertTrue(rebuilt[1].isGap)
+        XCTAssertEqual(rebuilt[1].timeMs, 4_000)
+        // Omitted row stays blank instead of shifting row 3 forward.
+        XCTAssertEqual(rebuilt[2].text, "")
+        XCTAssertEqual(rebuilt[2].timeMs, 8_000)
+        XCTAssertEqual(rebuilt[3].text, "握緊我的手")
+        XCTAssertEqual(rebuilt[3].timeMs, 12_000)
+    }
 }
