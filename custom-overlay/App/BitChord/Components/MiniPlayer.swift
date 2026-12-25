@@ -57,7 +57,7 @@ struct MiniPlayer: View {
     @GestureState private var dragging = false
 
     private var artworkSize: CGFloat {
-        isInline ? 30 : 36
+        isInline ? 32 : 40
     }
 
     private var artworkCorner: CGFloat {
@@ -77,14 +77,15 @@ struct MiniPlayer: View {
         let nextDim: CGFloat = 34
 
         let isMV = song.isWidescreenMVCover
-        let artHeight: CGFloat = artworkSize
-        let artWidth: CGFloat = isMV ? (isInline ? 46 : 56) : artworkSize
+        // Fixed square safe area in the bottom-left of MiniPlayer so 1:1, portrait, and 16:9
+        // covers all render via `.scaledToFit()` centered inside the same safe box and shrink
+        // purely proportionally from full-screen without stretching or shifting the song title.
+        let artBoxSize: CGFloat = artworkSize
         let effectiveCorner: CGFloat = isMV ? min(artworkCorner, 6) : artworkCorner
 
         let bar = HStack(spacing: isInline ? 8 : 10) {
             ArtworkImage(song: song, pixels: ArtworkSize.row, cornerRadius: effectiveCorner, preserveAspectRatio: true)
-                .frame(width: artWidth, height: artHeight, alignment: .center)
-                .animation(.spring(response: 0.42, dampingFraction: 0.86), value: isMV)
+                .frame(width: artBoxSize, height: artBoxSize, alignment: .center)
                 .opacity(router.nowPlaying.coversMiniArt ? 0 : 1)
                 .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { rect in
                     guard rect.width > 0, rect.height > 0 else { return }

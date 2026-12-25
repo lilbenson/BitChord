@@ -538,6 +538,11 @@ private struct PortraitPlayer: View {
                     let w = max((h * min(max(natural, 0.56), 0.90)).rounded(), 28)
                     return CGSize(width: w, height: h)
                 }
+                if natural > 1.12 {
+                    let w = NowPlayingLayout.thumbSize
+                    let h = max((w / min(natural, 1.80)).rounded(), 28)
+                    return CGSize(width: w, height: h)
+                }
             }
             return CGSize(width: NowPlayingLayout.thumbSize, height: NowPlayingLayout.thumbSize)
         }()

@@ -59,13 +59,43 @@ struct DockFrame: Equatable {
         }
         let shown = shape.dissolves ? t : 0
         func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a * (1 - t) + b * t }
+        // Preserve the cover's true natural aspect ratio all the way down into MiniPlayer's
+        // fixed square safe zone so portrait or 16:9 covers scale purely proportionally without
+        // ever stretching horizontally mid-flight or snapping back on landing.
+        let targetMiniRect = shape.dissolves ? mini.rect : Self.aspectMatchedMiniRect(for: open, inside: mini.rect)
         return ArtworkPlacement(
-            rect: PlayerDockMotion.rect(open: open, mini: mini.rect, t: t, travel: travel),
+            rect: PlayerDockMotion.rect(open: open, mini: targetMiniRect, t: t, travel: travel),
             corner: lerp(mini.corner, shape.dissolves ? PlayerDockMotion.cardCorner * (1 - shown) : shape.corner),
             shadow: shape.castsShadow ? max(1 - 2 * shown, 0) * t : 0,
             dissolve: shown,
             scale: 1 - t + pose.scale * t,
             offset: CGSize(width: pose.offset.width * t, height: pose.offset.height * t)
+        )
+    }
+
+    /// Computes the centered sub-rect inside `miniRect` that matches `open`'s exact aspect ratio,
+    /// mirroring `.scaledToFit()` inside MiniPlayer's fixed square thumbnail slot.
+    private static func aspectMatchedMiniRect(for open: CGRect, inside miniRect: CGRect) -> CGRect {
+        guard open.width > 0, open.height > 0, miniRect.width > 0, miniRect.height > 0 else {
+            return miniRect
+        }
+        let openAspect = open.width / open.height
+        let miniAspect = miniRect.width / miniRect.height
+        guard abs(openAspect - miniAspect) > 0.02 else { return miniRect }
+        let fittedW: CGFloat
+        let fittedH: CGFloat
+        if openAspect > miniAspect {
+            fittedW = miniRect.width
+            fittedH = miniRect.width / openAspect
+        } else {
+            fittedH = miniRect.height
+            fittedW = miniRect.height * openAspect
+        }
+        return CGRect(
+            x: miniRect.midX - fittedW / 2,
+            y: miniRect.midY - fittedH / 2,
+            width: fittedW,
+            height: fittedH
         )
     }
 }

@@ -315,13 +315,24 @@ struct PlayerSleeve: View, Equatable {
         (image == nil ? Color.black.opacity(0.18) : Color.clear)
             .overlay {
                 if let image {
-                    // `fittedSize` matches the slot's bounds tightly to the image's real aspect
-                    // ratio (1:1 album, portrait album, or 16:9 MV), so `.fill` fills the exact
-                    // clipped rounded card edge-to-edge (and trims ONLY baked-in top/bottom black
-                    // bars on 4:3 `sddefault`/`hqdefault` YouTube fallbacks).
-                    Image(uiImage: image)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
+                    // Only 4:3 letterboxed YouTube fallback frames (`sddefault`/`hqdefault`/`0.jpg`)
+                    // need `.fill` inside their 16:9 slot to trim baked-in top/bottom black bars.
+                    // All official 1:1, portrait, and native 16:9 covers use `.scaledToFit()` so
+                    // non-1:1 artwork can NEVER be horizontally stretched during any transition.
+                    let isBarred4x3 = isWidescreenMV && Artwork.isLetterboxedYouTube4x3(
+                        width: Double(image.size.width),
+                        height: Double(image.size.height),
+                        urlString: imageURL?.absoluteString
+                    )
+                    if isBarred4x3 {
+                        Image(uiImage: image)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                    } else {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                    }
                 } else {
                     Image(systemName: AppSymbol.musicNote)
                         .font(.system(size: 40, weight: .medium))

@@ -15,6 +15,7 @@ import InnerTube
 import Observation
 import Sources
 import SwiftUI
+import UIKit
 
 struct PlaylistReorderSheet: View {
     let item: BrowseItem
@@ -35,6 +36,13 @@ struct PlaylistReorderSheet: View {
     @State private var showingCoverPicker = false
     @State private var deleting = false
     @State private var committing = false
+    @State private var dragVisual = ReorderDragVisualState()
+    @State private var dragController = PlaylistReorderDragController()
+    @State private var didScrollInitialFocus = false
+
+    private static let editRowHeight: CGFloat = 60
+    private static let editRowDividerHeight: CGFloat = 0.5
+    private static let editRowStride: CGFloat = editRowHeight + editRowDividerHeight
 
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
     private var page: DetailPage? { store.page(item.browseId) }
@@ -277,53 +285,126 @@ struct PlaylistReorderSheet: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollViewReader { proxy in
-                List {
-                    ForEach(rows) { row in
-                        let isFocused: Bool = focusedRowId == row.id
-                        EditTrackRow(
-                            song: row.song,
-                            isSelected: selected.contains(row.id),
-                            isFocused: isFocused
-                        ) {
-                            toggleSelection(row.id)
-                            focusedRowId = row.id
+                ZStack(alignment: .top) {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(rows) { row in
+                                let isFocused: Bool = focusedRowId == row.id
+                                let isDraggedSlot: Bool = dragVisual.draggingId == row.id
+                                VStack(spacing: 0) {
+                                    EditTrackRow(
+                                        song: row.song,
+                                        isSelected: selected.contains(row.id),
+                                        isFocused: isFocused,
+                                        showHandle: canMove
+                                    ) {
+                                        guard !dragVisual.isDragging else { return }
+                                        toggleSelection(row.id)
+                                        focusedRowId = row.id
+                                    }
+                                    .frame(height: Self.editRowHeight)
+                                    .padding(.leading, 20)
+                                    .padding(.trailing, canMove ? 8 : 20)
+                                    .background(isFocused ? Color.accentColor.opacity(0.16) : Color.clear)
+
+                                    Rectangle()
+                                        .fill(Color.primary.opacity(0.08))
+                                        .frame(height: Self.editRowDividerHeight)
+                                        .padding(.leading, 64)
+                                }
+                                .frame(height: Self.editRowStride)
+                                .opacity(isDraggedSlot ? 0 : 1)
+                                .id(row.id)
+                            }
                         }
-                        .id(row.id)
-                        .listRowBackground(isFocused ? Color.accentColor.opacity(0.16) : Color.clear)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 12))
-                        .listRowSeparatorTint(.primary.opacity(0.08))
-                        .deleteDisabled(true)
-                        .moveDisabled(!canMove)
-                    }
-                    .onMove { offsets, destination in
-                        guard canMove else { return }
-                        Haptics.shared.play(.select)
-                        rows.move(fromOffsets: offsets, toOffset: destination)
-                    }
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .environment(\.editMode, canMove ? .constant(.active) : .constant(.inactive))
-                .accessibilityIdentifier("playlistEdit.list")
-                .onChange(of: focusScrollNonce) { _, _ in
-                    guard let targetId = focusedRowId else { return }
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(80))
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            proxy.scrollTo(targetId, anchor: .center)
+                        .background {
+                            ReorderScrollViewAnchor(controller: dragController)
                         }
                     }
+                    .accessibilityIdentifier("playlistEdit.list")
+
+                    // Isolated 1-row floating preview driven directly by the drag controller so
+                    // high-frequency vertical finger tracking never invalidates the whole list.
+                    FloatingReorderRowOverlay(
+                        visual: dragVisual,
+                        rowHeight: Self.editRowHeight
+                    )
                 }
+                .clipped()
                 .onAppear {
-                    guard let targetId = focusedRowId else { return }
+                    configureDragController()
+                    guard !didScrollInitialFocus, let targetId = focusedRowId else { return }
+                    didScrollInitialFocus = true
                     Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(120))
+                        guard !dragVisual.isDragging else { return }
                         withAnimation(.easeInOut(duration: 0.25)) {
                             proxy.scrollTo(targetId, anchor: .center)
                         }
                     }
                 }
+                .onChange(of: canMove) { _, _ in
+                    configureDragController()
+                }
+                .onChange(of: rows.count) { _, _ in
+                    configureDragController()
+                }
+                .onChange(of: focusScrollNonce) { _, _ in
+                    guard !dragVisual.isDragging, let targetId = focusedRowId else { return }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(80))
+                        guard !dragVisual.isDragging else { return }
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo(targetId, anchor: .center)
+                        }
+                    }
+                }
+                .onDisappear {
+                    dragController.tearDown()
+                    dragVisual.clear()
+                }
             }
+        }
+    }
+
+    private func configureDragController() {
+        dragController.rowStride = Self.editRowStride
+        dragController.canMove = canMove
+        dragController.rowCount = rows.count
+        dragController.onBeginDrag = { startIndex, initialY in
+            guard rows.indices.contains(startIndex) else { return false }
+            let track = rows[startIndex]
+            dragVisual.begin(
+                track: track,
+                isSelected: selected.contains(track.id),
+                isFocused: focusedRowId == track.id,
+                floatingY: initialY
+            )
+            return true
+        }
+        dragController.onUpdateFloatingY = { y in
+            dragVisual.floatingY = y
+        }
+        dragController.onMove = { fromIndex, toIndex, fastAutoScrolling in
+            guard rows.indices.contains(fromIndex),
+                  rows.indices.contains(toIndex),
+                  fromIndex != toIndex else { return }
+            let destination = toIndex > fromIndex ? toIndex + 1 : toIndex
+            if fastAutoScrolling {
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant) {
+                    rows.move(fromOffsets: IndexSet(integer: fromIndex), toOffset: destination)
+                }
+            } else {
+                withAnimation(.easeOut(duration: 0.12)) {
+                    rows.move(fromOffsets: IndexSet(integer: fromIndex), toOffset: destination)
+                }
+            }
+        }
+        dragController.onEndDrag = {
+            dragVisual.clear()
+            syncFromStore()
         }
     }
 
@@ -462,6 +543,8 @@ struct PlaylistReorderSheet: View {
     /// restates `serverRows`, while a local reorder in progress keeps its order — tracks added
     /// behind the sheet append, tracks removed behind it drop out.
     private func syncFromStore() {
+        // Never mutate `rows` or disturb scroll offset while the user is actively dragging a row.
+        guard !dragVisual.isDragging else { return }
         var counts: [String: Int] = [:]
         let storeTracks = storeSongs.map { song in
             let rowId: String
@@ -517,12 +600,12 @@ private struct ReorderTrack: Identifiable {
     let song: Song
 }
 
-/// One editable track: selection circle, artwork, title/artist. The drag handle on the right is
-/// the List edit mode's own.
+/// One editable track: selection circle, artwork, title/artist, and right-side drag handle.
 private struct EditTrackRow: View {
     let song: Song
     let isSelected: Bool
     var isFocused = false
+    var showHandle = false
     let onToggle: () -> Void
 
     var body: some View {
@@ -553,9 +636,467 @@ private struct EditTrackRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if showHandle {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.secondary.opacity(0.65))
+                    .frame(width: 44, height: 56)
+                    .contentShape(Rectangle())
+                    .accessibilityLabel("Reorder")
+            }
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: onToggle)
+    }
+}
+
+/// Isolated visual state for the single elevated row currently being dragged so per-frame Y updates
+/// only invalidate `FloatingReorderRowOverlay` and never trigger full-list SwiftUI redraws.
+@MainActor
+@Observable
+private final class ReorderDragVisualState {
+    var draggingId: String?
+    var draggingTrack: ReorderTrack?
+    var isSelected = false
+    var isFocused = false
+    var floatingY: CGFloat = 0
+
+    var isDragging: Bool { draggingId != nil }
+
+    func begin(track: ReorderTrack, isSelected: Bool, isFocused: Bool, floatingY: CGFloat) {
+        self.draggingId = track.id
+        self.draggingTrack = track
+        self.isSelected = isSelected
+        self.isFocused = isFocused
+        self.floatingY = floatingY
+    }
+
+    func clear() {
+        draggingId = nil
+        draggingTrack = nil
+        isSelected = false
+        isFocused = false
+    }
+}
+
+/// Elevated preview of the dragged row, completely decoupled from the scrollable track stack.
+private struct FloatingReorderRowOverlay: View {
+    let visual: ReorderDragVisualState
+    let rowHeight: CGFloat
+
+    var body: some View {
+        if let track = visual.draggingTrack {
+            EditTrackRow(
+                song: track.song,
+                isSelected: visual.isSelected,
+                isFocused: visual.isFocused,
+                showHandle: true,
+                onToggle: {}
+            )
+            .frame(height: rowHeight)
+            .padding(.leading, 20)
+            .padding(.trailing, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(.regularMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
+                    )
+                    .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
+            )
+            .padding(.horizontal, 4)
+            .scaleEffect(1.015)
+            .offset(y: visual.floatingY)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Zero-size UIKit anchor placed inside the edit sheet's `ScrollView` to locate its owning
+/// `UIScrollView` reliably across iOS versions.
+private struct ReorderScrollViewAnchor: UIViewRepresentable {
+    let controller: PlaylistReorderDragController
+
+    func makeUIView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.controller = controller
+        return view
+    }
+
+    func updateUIView(_ uiView: AnchorView, context: Context) {
+        uiView.controller = controller
+        uiView.locateScrollView()
+    }
+
+    final class AnchorView: UIView {
+        weak var controller: PlaylistReorderDragController?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            locateScrollView()
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            locateScrollView()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            locateScrollView()
+        }
+
+        func locateScrollView() {
+            var current = superview
+            while let candidate = current {
+                if let scrollView = candidate as? UIScrollView {
+                    controller?.attach(to: scrollView)
+                    return
+                }
+                current = candidate.superview
+            }
+        }
+    }
+}
+
+/// Spotify-style continuous 60/120fps drag-to-reorder engine driving the underlying `UIScrollView`
+/// directly via `CADisplayLink`.
+///
+/// Key guarantees:
+/// - Attached to the persistent `UIScrollView` (never a recycled row), so dragging above the list
+///   into the fixed Header / Cover / TopBar area (or below into the bottom bar) NEVER interrupts
+///   auto-scroll or cancels the drag.
+/// - Locks `contentOffset.y` every frame throughout the drag and across row swaps so SwiftUI
+///   state updates can never jump the list back to its previous scroll position.
+/// - Fires a crisp `UIImpactFeedbackGenerator(style: .light)` tick on each adjacent row swap.
+@MainActor
+private final class PlaylistReorderDragController: NSObject, UIGestureRecognizerDelegate {
+    var rowStride: CGFloat = 60.5
+    var canMove = false
+    var rowCount = 0
+    var onBeginDrag: ((Int, CGFloat) -> Bool)?
+    var onUpdateFloatingY: ((CGFloat) -> Void)?
+    var onMove: ((Int, Int, Bool) -> Void)?
+    var onEndDrag: (() -> Void)?
+
+    private weak var scrollView: UIScrollView?
+    private var reorderPan: UIPanGestureRecognizer?
+    nonisolated(unsafe) private var displayLink: CADisplayLink?
+    private let haptic = UIImpactFeedbackGenerator(style: .light)
+
+    private var activeIndex: Int?
+    private var grabOffsetY: CGFloat = 30
+    private var latestViewportY: CGFloat = 0
+    private var lockedOffsetY: CGFloat = 0
+    private var lastAutoScrollSpeed: CGFloat = 0
+
+    /// Width of the right-hand `≡` drag-handle touch strip in points.
+    private static let handleHitWidth: CGFloat = 60
+    /// Edge auto-scroll hot zone inside the top and bottom of the list viewport.
+    private static let edgeHotZone: CGFloat = 80
+    /// Continuous speed bounds (pt/s): gentle ramp inside the 80pt edge zone, rapid climb when
+    /// pushed past the list boundary into the Header or Bottom Bar.
+    private static let edgeMinSpeed: CGFloat = 65
+    private static let edgeBoundarySpeed: CGFloat = 440
+    private static let outsideMaxSpeed: CGFloat = 980
+
+    func attach(to scrollView: UIScrollView) {
+        if self.scrollView === scrollView, reorderPan != nil { return }
+        detachGesture()
+        self.scrollView = scrollView
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = true
+        pan.delegate = self
+        scrollView.addGestureRecognizer(pan)
+        reorderPan = pan
+    }
+
+    func tearDown() {
+        stopDisplayLink()
+        if let scrollView {
+            scrollView.isScrollEnabled = true
+        }
+        activeIndex = nil
+        detachGesture()
+    }
+
+    private func detachGesture() {
+        if let pan = reorderPan, let scrollView {
+            scrollView.removeGestureRecognizer(pan)
+        }
+        reorderPan = nil
+        scrollView = nil
+    }
+
+    deinit {
+        displayLink?.invalidate()
+    }
+
+    // MARK: UIGestureRecognizerDelegate
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === reorderPan,
+              canMove,
+              rowCount >= 2,
+              let scrollView else { return false }
+        let point = gestureRecognizer.location(in: scrollView)
+        let viewportX = point.x - scrollView.bounds.minX
+        let isRTL = scrollView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        if isRTL {
+            return viewportX <= Self.handleHitWidth
+        } else {
+            return viewportX >= scrollView.bounds.width - Self.handleHitWidth
+        }
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        // Give the drag-handle pan strict priority over UIScrollView scrolling AND
+        // UISheetPresentationController's pull-to-dismiss pan while dragging a track handle.
+        gestureRecognizer === reorderPan
+    }
+
+    // MARK: Pan Handling
+
+    private func viewportY(from pan: UIPanGestureRecognizer, in scrollView: UIScrollView) -> CGFloat {
+        if let window = scrollView.window {
+            let fingerInWindow = pan.location(in: window)
+            let scrollFrameInWindow = scrollView.convert(scrollView.bounds, to: window)
+            return fingerInWindow.y - scrollFrameInWindow.minY
+        }
+        if let superview = scrollView.superview {
+            return pan.location(in: superview).y - scrollView.frame.minY
+        }
+        return pan.location(in: scrollView).y - scrollView.bounds.minY
+    }
+
+    @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+        guard let scrollView else { return }
+        switch pan.state {
+        case .began:
+            guard canMove, rowCount >= 2 else { return }
+            let vpY = viewportY(from: pan, in: scrollView)
+            let minOffset = -scrollView.adjustedContentInset.top
+            let maxOffset = max(minOffset, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+            lockedOffsetY = min(max(scrollView.contentOffset.y, minOffset), maxOffset)
+            // Kill any lingering momentum scroll and lock UIScrollView to our display link.
+            scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: lockedOffsetY), animated: false)
+            scrollView.isScrollEnabled = false
+
+            let contentY = vpY + lockedOffsetY
+            let startIndex = min(max(Int(floor(contentY / rowStride)), 0), rowCount - 1)
+            let rowTopInViewport = CGFloat(startIndex) * rowStride - lockedOffsetY
+            grabOffsetY = min(max(vpY - rowTopInViewport, 0), rowStride)
+            latestViewportY = vpY
+            lastAutoScrollSpeed = 0
+
+            let initialFloatingY = clampedFloatingY(forViewportY: vpY, in: scrollView)
+            guard onBeginDrag?(startIndex, initialFloatingY) == true else {
+                scrollView.isScrollEnabled = true
+                return
+            }
+            activeIndex = startIndex
+            haptic.prepare()
+            haptic.impactOccurred()
+            haptic.prepare()
+            startDisplayLink()
+
+        case .changed:
+            guard activeIndex != nil else { return }
+            let vpY = viewportY(from: pan, in: scrollView)
+            latestViewportY = vpY
+            onUpdateFloatingY?(clampedFloatingY(forViewportY: vpY, in: scrollView))
+            enforceLockedOffset(in: scrollView)
+            evaluateSwapIfNeeded(in: scrollView)
+
+        case .ended, .cancelled, .failed:
+            finishDrag(in: scrollView)
+
+        default:
+            break
+        }
+    }
+
+    private func clampedFloatingY(forViewportY vpY: CGFloat, in scrollView: UIScrollView) -> CGFloat {
+        let maxY = max(scrollView.frame.height - rowStride + 6, 0)
+        return min(max(vpY - grabOffsetY, -6), maxY)
+    }
+
+    private func enforceLockedOffset(in scrollView: UIScrollView) {
+        if abs(scrollView.contentOffset.y - lockedOffsetY) > 0.25 {
+            scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: lockedOffsetY)
+        }
+    }
+
+    // MARK: Continuous 60/120fps Auto-Scroll
+
+    private func startDisplayLink() {
+        guard displayLink == nil else { return }
+        let proxy = ReorderDisplayLinkProxy { [weak self] link in
+            guard let self else {
+                link.invalidate()
+                return
+            }
+            self.handleDisplayLink(link)
+        }
+        let link = CADisplayLink(target: proxy, selector: #selector(ReorderDisplayLinkProxy.fire(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    private func stopDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+        lastAutoScrollSpeed = 0
+    }
+
+    private func handleDisplayLink(_ link: CADisplayLink) {
+        guard activeIndex != nil, let scrollView else {
+            stopDisplayLink()
+            return
+        }
+        let rawDt = link.targetTimestamp - link.timestamp
+        let dt = CGFloat(min(max(rawDt, 1.0 / 120.0), 1.0 / 24.0))
+        let viewportHeight = max(scrollView.frame.height, 1)
+        let minOffsetY = -scrollView.adjustedContentInset.top
+        let maxOffsetY = max(
+            minOffsetY,
+            scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
+        )
+
+        let velocity = autoScrollVelocity(forViewportY: latestViewportY, viewportHeight: viewportHeight)
+        lastAutoScrollSpeed = abs(velocity)
+
+        if velocity != 0 {
+            let nextOffset = min(max(lockedOffsetY + velocity * dt, minOffsetY), maxOffsetY)
+            lockedOffsetY = nextOffset
+        } else {
+            lockedOffsetY = min(max(lockedOffsetY, minOffsetY), maxOffsetY)
+        }
+
+        enforceLockedOffset(in: scrollView)
+        evaluateSwapIfNeeded(in: scrollView)
+    }
+
+    /// Computes continuous scroll velocity (pt/s):
+    /// - Inside top 80pt hot zone (`0 <= y < 80`): smooth quadratic ramp `65 -> 440 pt/s`.
+    /// - Above the list top lip (`y < 0`, e.g., inside the fixed Header / Cover / TopBar):
+    ///   keeps scrolling continuously upward and ramps up to `980 pt/s` until `contentOffset.y <= 0`.
+    /// - Symmetrically mirrors for bottom 80pt hot zone and below the list bottom edge.
+    private func autoScrollVelocity(forViewportY y: CGFloat, viewportHeight: CGFloat) -> CGFloat {
+        let hotZone = Self.edgeHotZone
+        if y < hotZone {
+            if y >= 0 {
+                let progress = (hotZone - y) / hotZone
+                let speed = Self.edgeMinSpeed + (Self.edgeBoundarySpeed - Self.edgeMinSpeed) * (progress * progress)
+                return -speed
+            } else {
+                let overshoot = min(-y / 110.0, 1.0)
+                let speed = Self.edgeBoundarySpeed + (Self.outsideMaxSpeed - Self.edgeBoundarySpeed) * overshoot
+                return -speed
+            }
+        }
+        let bottomThreshold = viewportHeight - hotZone
+        if y > bottomThreshold {
+            if y <= viewportHeight {
+                let progress = (y - bottomThreshold) / hotZone
+                let speed = Self.edgeMinSpeed + (Self.edgeBoundarySpeed - Self.edgeMinSpeed) * (progress * progress)
+                return speed
+            } else {
+                let overshoot = min((y - viewportHeight) / 110.0, 1.0)
+                let speed = Self.edgeBoundarySpeed + (Self.outsideMaxSpeed - Self.edgeBoundarySpeed) * overshoot
+                return speed
+            }
+        }
+        return 0
+    }
+
+    private func evaluateSwapIfNeeded(in scrollView: UIScrollView) {
+        guard let currentIndex = activeIndex, rowCount >= 2 else { return }
+        let viewportHeight = max(scrollView.frame.height, 1)
+        let minOffsetY = -scrollView.adjustedContentInset.top
+        let maxOffsetY = max(
+            minOffsetY,
+            scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
+        )
+
+        let targetIndex: Int
+        if lockedOffsetY <= minOffsetY + 1 && latestViewportY <= 24 {
+            targetIndex = 0
+        } else if lockedOffsetY >= maxOffsetY - 1 && latestViewportY >= viewportHeight - 24 {
+            targetIndex = rowCount - 1
+        } else {
+            let clampedViewportY = min(max(latestViewportY, 4), max(viewportHeight - 4, 4))
+            let contentY = clampedViewportY + lockedOffsetY
+            targetIndex = min(max(Int(floor(contentY / rowStride)), 0), rowCount - 1)
+        }
+
+        guard targetIndex != currentIndex else { return }
+        // Step one adjacent row at a time when moving slowly or jump cleanly during fast climb,
+        // giving crisp light haptic feedback on each position exchange.
+        let fastAuto = lastAutoScrollSpeed > 260
+        let nextIndex = fastAuto ? targetIndex : (targetIndex > currentIndex ? currentIndex + 1 : currentIndex - 1)
+        activeIndex = nextIndex
+        onMove?(currentIndex, nextIndex, fastAuto)
+        haptic.impactOccurred()
+        haptic.prepare()
+        // Immediately lock contentOffset.y so SwiftUI's reorder pass cannot jump the list back.
+        enforceLockedOffset(in: scrollView)
+        DispatchQueue.main.async { [weak self, weak scrollView] in
+            MainActor.assumeIsolated {
+                guard let self, let scrollView, self.activeIndex != nil else { return }
+                self.enforceLockedOffset(in: scrollView)
+            }
+        }
+    }
+
+    private func finishDrag(in scrollView: UIScrollView) {
+        let finalOffsetY = lockedOffsetY
+        stopDisplayLink()
+        activeIndex = nil
+        scrollView.isScrollEnabled = true
+        scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: finalOffsetY)
+        onEndDrag?()
+        // Keep the exact landing scroll position on the next layout pass after the floating card drops.
+        DispatchQueue.main.async { [weak scrollView] in
+            MainActor.assumeIsolated {
+                guard let scrollView else { return }
+                let minY = -scrollView.adjustedContentInset.top
+                let maxY = max(minY, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+                let clamped = min(max(finalOffsetY, minY), maxY)
+                if abs(scrollView.contentOffset.y - clamped) > 0.5 {
+                    scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: clamped)
+                }
+            }
+        }
+    }
+}
+
+/// Weak-capturing `CADisplayLink` target breaking any retain cycle with `PlaylistReorderDragController`.
+@MainActor
+private final class ReorderDisplayLinkProxy: NSObject {
+    private let onTick: @MainActor (CADisplayLink) -> Void
+
+    init(onTick: @escaping @MainActor (CADisplayLink) -> Void) {
+        self.onTick = onTick
+    }
+
+    @objc func fire(_ link: CADisplayLink) {
+        onTick(link)
     }
 }
 
