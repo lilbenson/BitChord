@@ -856,10 +856,10 @@ extension View {
 
 /// Shared layout & visual metrics for the Spotify-style two-stage playlist fast scrubber.
 enum PlaylistTrackScrubberMetrics {
-    /// Localized right-edge hot zone width around the active thumb (24–28 pt range).
-    static let hitZoneWidth: CGFloat = 26
-    /// Vertical hot-zone expansion above and below the current thumb pill ONLY (never full height).
-    static let hitZoneVerticalPadding: CGFloat = 12
+    /// Enlarged invisible hit area; the painted thumb stays the same width.
+    static let hitZoneWidth: CGFloat = 36
+    /// Local expansion above and below the thumb, never the whole scroll track.
+    static let hitZoneVerticalPadding: CGFloat = 18
     /// Hairline frosted-white width while scrolling normally.
     static let restWidth: CGFloat = 3.0
     /// Expanded frosted gray-white capsule width while actively dragging (7–8 pt range).
@@ -870,12 +870,12 @@ enum PlaylistTrackScrubberMetrics {
     static let maxThumbHeight: CGFloat = 92.0
     static let restOpacity: Float = 0.62
     static let activeOpacity: Float = 0.92
-    /// Idle delay before fading out cleanly (1.0–1.5 s range).
-    static let idleFadeDelayMs: Int = 1_300
+    /// Idle delay before fading out, leaving time to catch the thumb.
+    static let idleFadeDelayMs: Int = 2_200
     /// Hold duration before a stationary press on the thumb expands & grabs (short taps pass through).
-    static let holdDuration: TimeInterval = 0.14
+    static let holdDuration: TimeInterval = 0.09
     /// Minimum vertical movement on the thumb to start dragging immediately.
-    static let dragSlop: CGFloat = 5.0
+    static let dragSlop: CGFloat = 3.0
 }
 
 /// Plain (non-`@Observable`) UIKit bridge connecting a SwiftUI `ScrollView`'s underlying
@@ -985,10 +985,10 @@ private struct PlaylistTrackScrubberRepresentable: UIViewRepresentable {
 
 /// Custom UIKit gesture recognizer installed on `UIScrollView` that:
 /// - Fails IMMEDIATELY in `touchesBegan` for any touch outside the visible thumb's localized
-///   `26 pt × (thumb + 24 pt)` box (zero latency to normal list scrolling or tapping).
+///   `36 pt × (thumb + 36 pt)` box (zero latency to normal list scrolling or tapping).
 /// - Fails cleanly in `touchesEnded` for quick taps inside that box, letting short taps pass
 ///   straight through to `•••` buttons underneath.
-/// - Begins immediately on vertical drag (>= 5 pt) or a brief hold (0.14 s), cancelling the
+/// - Begins immediately on vertical drag (≥ 3 pt) or a brief hold (0.09 s), cancelling the
 ///   underlying button press and scroll pan to drive smooth 120 Hz UIKit scrubbing.
 @MainActor
 private final class PlaylistScrubGestureRecognizer: UIGestureRecognizer {
@@ -1008,7 +1008,7 @@ private final class PlaylistScrubGestureRecognizer: UIGestureRecognizer {
             state = .failed
             return
         }
-        initialPoint = touch.location(in: view)
+        initialPoint = touch.location(in: view?.window)
         holdTask?.cancel()
         let delayMs = Int(PlaylistTrackScrubberMetrics.holdDuration * 1_000)
         holdTask = Task { @MainActor [weak self] in
@@ -1022,7 +1022,7 @@ private final class PlaylistScrubGestureRecognizer: UIGestureRecognizer {
         super.touchesMoved(touches, with: event)
         guard let touch = touches.first else { return }
         if state == .possible {
-            let current = touch.location(in: view)
+            let current = touch.location(in: view?.window)
             let dx = abs(current.x - initialPoint.x)
             let dy = abs(current.y - initialPoint.y)
             if dx > 14 && dx > dy * 1.5 {
@@ -1094,6 +1094,7 @@ final class PlaylistTrackScrubberUIView: UIView, UIGestureRecognizerDelegate {
     private var currentThumbTop: CGFloat = 0
     private var currentThumbHeight: CGFloat = PlaylistTrackScrubberMetrics.minThumbHeight
     private var grabOffsetY: CGFloat = 0
+    private var pendingGrabOffsetY: CGFloat = 0
     private var idleFadeTask: Task<Void, Never>?
 
     private static let restFillColor = UIColor.white.cgColor
@@ -1131,7 +1132,7 @@ final class PlaylistTrackScrubberUIView: UIView, UIGestureRecognizerDelegate {
 
     /// Never participate in touch hit-testing: taps and vertical scrolls always pass straight
     /// through to the underlying `UIScrollView` and song rows; only `PlaylistScrubGestureRecognizer`
-    /// intercepts holds/vertical drags inside the active thumb's localized 26 pt box.
+    /// intercepts holds/vertical drags inside the active thumb's localized 36 pt box.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
 
     func configure(topInset: CGFloat, bottomInset: CGFloat, trackStartOffset: CGFloat) {
@@ -1205,7 +1206,12 @@ final class PlaylistTrackScrubberUIView: UIView, UIGestureRecognizerDelegate {
     // MARK: - Localized thumb hot-zone & UIGestureRecognizerDelegate
 
     private func isTouchInThumbHotZone(_ touch: UITouch) -> Bool {
-        guard isThumbVisible, window != nil else { return false }
+        guard let scrollView, window != nil else { return false }
+        let metrics = scrollMetrics(for: scrollView)
+        guard metrics.scrollable > 24,
+              scrollView.contentOffset.y - metrics.minY >= activationThreshold(),
+              isThumbVisible || (thumbLayer.presentation()?.opacity ?? thumbLayer.opacity) > 0.12
+        else { return false }
         let pt = touch.location(in: self)
         let rightSafe = max(safeAreaInsets.right, 0)
         let maxX = bounds.width - rightSafe
@@ -1213,7 +1219,14 @@ final class PlaylistTrackScrubberUIView: UIView, UIGestureRecognizerDelegate {
         let padY = PlaylistTrackScrubberMetrics.hitZoneVerticalPadding
         let minY = currentThumbTop - padY
         let maxY = currentThumbTop + currentThumbHeight + padY
-        return pt.x >= minX && pt.x <= maxX && pt.y >= minY && pt.y <= maxY
+        guard pt.x >= minX && pt.x <= maxX && pt.y >= minY && pt.y <= maxY else { return false }
+        // Keep the visible handle alive while the hold/drag threshold is being recognised.
+        // Retain the original grab point so crossing the threshold does not eat finger movement.
+        pendingGrabOffsetY = pt.y - currentThumbTop
+        isThumbVisible = true
+        animateThumbOpacity(to: PlaylistTrackScrubberMetrics.restOpacity, duration: 0.08)
+        scheduleIdleFadeOut()
+        return true
     }
 
     func gestureRecognizer(
@@ -1221,7 +1234,7 @@ final class PlaylistTrackScrubberUIView: UIView, UIGestureRecognizerDelegate {
         shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
         // Only the owning scroll view's pan waits on the scrub recognizer — and for any touch
-        // outside the 26 pt thumb box, `PlaylistScrubGestureRecognizer` fails immediately on
+        // outside the 36 pt thumb box, `PlaylistScrubGestureRecognizer` fails immediately on
         // `touchesBegan` so normal scrolling has zero delay.
         gestureRecognizer === scrubGesture && otherGestureRecognizer === scrollView?.panGestureRecognizer
     }
@@ -1422,7 +1435,7 @@ final class PlaylistTrackScrubberUIView: UIView, UIGestureRecognizerDelegate {
             impactGenerator.impactOccurred(intensity: 0.65)
             impactGenerator.prepare()
 
-            grabOffsetY = min(max(location.y - currentThumbTop, 0), currentThumbHeight)
+            grabOffsetY = pendingGrabOffsetY
 
             animateThumbMorph(
                 toWidth: PlaylistTrackScrubberMetrics.activeWidth,
@@ -1430,6 +1443,7 @@ final class PlaylistTrackScrubberUIView: UIView, UIGestureRecognizerDelegate {
                 fill: Self.activeFillColor,
                 duration: 0.16
             )
+            applyScrub(atY: location.y, scrollView: scrollView)
 
         case .changed:
             guard isDragging else { return }

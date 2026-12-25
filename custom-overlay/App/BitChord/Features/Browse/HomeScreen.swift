@@ -141,15 +141,78 @@ struct HomeScreen: View {
         .accessibilityIdentifier("screen.home")
     }
 
+    private func recommendations(_ shelves: [HomeShelf]) -> [HomeShelf] {
+        var rows = HomeFeedModel.ordered(shelves)
+        guard model.accounts.isSignedIn else { return rows }
+        let history = Array((collectionsStore.history.value ?? []).prefix(150))
+        let likes = Array((collectionsStore.library.value?.likedSongs ?? []).prefix(300))
+        var weights: [String: Int] = [:]
+        var known = Set<String>()
+        func credit(_ name: String, _ points: Int) {
+            let key = HomePersonalizationContext.normalizeArtist(name)
+            if !key.isEmpty { weights[key, default: 0] += points }
+        }
+        for (index, song) in history.enumerated() {
+            known.insert(song.videoId)
+            credit(song.artist, index < 30 ? 3 : 1)
+        }
+        for song in likes {
+            known.insert(song.videoId)
+            credit(song.artist, 4)
+        }
+        guard !weights.isEmpty else { return rows }
+        func affinity(_ item: ShelfItem) -> (artist: String, score: Int) {
+            var best = (artist: "", score: 0)
+            for part in item.subtitle.components(separatedBy: CharacterSet(charactersIn: "•·,，、")) {
+                let key = HomePersonalizationContext.normalizeArtist(part)
+                if let score = weights[key], score > best.score { best = (key, score) }
+            }
+            return best
+        }
+        var candidates: [(item: ShelfItem, artist: String, score: Int)] = []
+        for index in rows.indices {
+            let priority = HomeFeedModel.priority(rows[index])
+            if priority == 0 { continue }
+            if priority <= 2 {
+                let ranked = rows[index].items.map { ($0, affinity($0).score) }
+                rows[index].items = ranked.sorted { $0.1 > $1.1 }.map { $0.0 }
+            }
+            for item in rows[index].items {
+                guard let id = item.videoId, !id.isEmpty, item.browseId == nil,
+                      !known.contains(id) else { continue }
+                let match = affinity(item)
+                if match.score > 0 {
+                    known.insert(id)
+                    candidates.append((item, match.artist, match.score))
+                }
+            }
+        }
+        var counts: [String: Int] = [:]
+        var picks: [ShelfItem] = []
+        for entry in candidates.sorted(by: { $0.score > $1.score }) {
+            guard counts[entry.artist, default: 0] < 2 else { continue }
+            counts[entry.artist, default: 0] += 1
+            picks.append(entry.item)
+            if picks.count == 12 { break }
+        }
+        let title = LanguageBundle.isTraditionalChinese ? "從常聽歌手探索更多" : "More from your favorites"
+        if picks.count >= 3, !rows.contains(where: { $0.title == title }) {
+            let position = rows.firstIndex { HomeFeedModel.priority($0) >= 2 } ?? rows.endIndex
+            rows.insert(HomeShelf(title: title, items: picks), at: position)
+        }
+        return rows
+    }
+
     private func shelfList(_ shelves: [HomeShelf], width: CGFloat) -> some View {
         let libraryShelf = homeLibraryPlaylistsShelf()
         // When our top "你的媒體庫" shelf is displayed right beneath Recents, filter out any
         // duplicate "From your library / 你的媒體庫" shelf YouTube appends further down the feed.
-        let filteredShelves: [HomeShelf] = libraryShelf == nil
+        let available: [HomeShelf] = libraryShelf == nil
             ? shelves
             : shelves.filter { shelf in
                 shelf.feedKey != libraryShelf?.feedKey && !HomeFeedModel.isDuplicateLibraryShelf(shelf.title)
             }
+        let filteredShelves = recommendations(available)
         let leadsWithRecents = filteredShelves.first?.title.caseInsensitiveCompare(Self.recentsTitle) == .orderedSame
         let albumsShelfIndex = filteredShelves.firstIndex { HomeFeedModel.isAlbumsOrNewReleasesShelf($0.title) }
         let seasonalInsertIndex: Int? = {
