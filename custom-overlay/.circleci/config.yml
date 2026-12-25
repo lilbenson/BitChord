@@ -4,14 +4,13 @@ parameters:
   manual_build:
     type: boolean
     default: true
-    description: "Defaults to true so pushes to custom-ui-1.3.4 automatically build and publish the IPA (include [skip ci] in the commit message to skip). Kept for compatibility with manual triggers."
+    description: "Build the isolated native-rate test IPA only, without release or SideStore updates."
   xcode_version:
     type: string
     default: "26.4.0"
-    description: "CircleCI macOS Xcode image version used for the custom IPA build."
 
 jobs:
-  build-custom-ipa:
+  build-native-rate-test-ipa:
     macos:
       xcode: << pipeline.parameters.xcode_version >>
     resource_class: m4pro.medium
@@ -19,39 +18,72 @@ jobs:
       - checkout
 
       - run:
-          name: Apply custom-overlay files to workspace
+          name: Check native-rate policy
           command: |
             set -euo pipefail
-            echo "Syncing custom-overlay/ into workspace..."
-            cp -R custom-overlay/. .
-            ls -la custom-overlay/App/BitChord/Features/Browse/HomeScreen.swift \
-                   custom-overlay/App/BitChord/Features/Collections/LibraryScreen.swift \
-                   custom-overlay/App/BitChord/Features/Collections/CollectionsStore.swift
+            python3 - <<'PY'
+            from pathlib import Path
+            source = Path("custom-overlay/BitChordKit/Sources/Playback/System/AudioSessionEvents.swift").read_text()
+            policy = source.split("enum PreferredSampleRatePolicy {", 1)[1].split("#if os(iOS)", 1)[0]
+            harness = """
+            enum AudioRouting { enum Kind { case usb, wired, phone, bluetooth, airPlay, hdmi } }
+            """
+            checks = """
+            for kind in [AudioRouting.Kind.usb, .wired] {
+                for rate in [44100.0, 48000.0, 96000.0, 192000.0] {
+                    precondition(PreferredSampleRatePolicy.preferredSampleRate(outputs: [kind], trackSampleRate: rate) == rate)
+                }
+            }
+            for kind in [AudioRouting.Kind.phone, .bluetooth, .airPlay, .hdmi] {
+                precondition(PreferredSampleRatePolicy.preferredSampleRate(outputs: [kind], trackSampleRate: 48000) == nil)
+            }
+            precondition(PreferredSampleRatePolicy.preferredSampleRate(outputs: [.usb, .bluetooth], trackSampleRate: 48000) == nil)
+            precondition(PreferredSampleRatePolicy.preferredSampleRate(outputs: [.usb], trackSampleRate: .infinity) == nil)
+            precondition(PreferredSampleRatePolicy.needsRequest(target: 48000, preferred: 48000, actual: 44100, isActive: true))
+            precondition(!PreferredSampleRatePolicy.needsRequest(target: 48000, preferred: 48000, actual: 44100, isActive: false))
+            precondition(!PreferredSampleRatePolicy.needsRequest(target: 48000, preferred: 48000, actual: 48000, isActive: true))
+            print("Native-rate policy checks passed")
+            """
+            Path("/tmp/native-rate-check.swift").write_text(harness + "\n enum PreferredSampleRatePolicy {" + policy + checks)
+            PY
+            swift /tmp/native-rate-check.swift
 
       - run:
-          name: Build unsigned custom IPA
+          name: Build unsigned test IPA
           no_output_timeout: 30m
           command: |
             set -euo pipefail
             xcodebuild -version
-            bash scripts/build-custom-ipa.sh
-
-      - store_artifacts:
-          path: build
-          destination: ipa
+            CUSTOM_VERSION=1.3.77 CUSTOM_BUILD=97 bash scripts/build-custom-ipa.sh
 
       - run:
-          name: Publish IPA to GitHub Releases and prune old IPAs (keep latest 3)
+          name: Verify IPA version and bundle
           command: |
             set -euo pipefail
-            KEEP_LATEST_IPAS=3 bash scripts/circleci_publish_release.sh
+            python3 - <<'PY'
+            import zipfile, plistlib
+            from pathlib import Path
+            p = Path("build/BitChord-1.3.77-97.ipa")
+            with zipfile.ZipFile(p) as z:
+                assert z.testzip() is None
+                info = plistlib.loads(z.read("Payload/BitChord.app/Info.plist"))
+                assert info["CFBundleIdentifier"] == "com.music.bitchord", info
+                assert info["CFBundleShortVersionString"] == "1.3.77", info
+                assert str(info["CFBundleVersion"]) == "97", info
+            print(p, p.stat().st_size)
+            PY
+            shasum -a 256 build/BitChord-1.3.77-97.ipa
+
+      - store_artifacts:
+          path: build/BitChord-1.3.77-97.ipa
+          destination: BitChord-1.3.77-97.ipa
 
 workflows:
-  build-custom-ipa:
+  build-test-ipa-only:
     when: << pipeline.parameters.manual_build >>
     jobs:
-      - build-custom-ipa:
+      - build-native-rate-test-ipa:
           filters:
             branches:
               only:
-                - custom-ui-1.3.4
+                - dot/bitperfect-circleci-1.3.77
