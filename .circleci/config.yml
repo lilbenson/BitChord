@@ -21,7 +21,7 @@ jobs:
           name: Check native-rate policy
           command: |
             set -euo pipefail
-            python3 - <<'PY'
+            python3 - \<<'PY'
             from pathlib import Path
             source = Path("custom-overlay/BitChordKit/Sources/Playback/System/AudioSessionEvents.swift").read_text()
             policy = source.split("enum PreferredSampleRatePolicy {", 1)[1].split("#if os(iOS)", 1)[0]
@@ -60,7 +60,7 @@ jobs:
           name: Verify IPA version and bundle
           command: |
             set -euo pipefail
-            python3 - <<'PY'
+            python3 - \<<'PY'
             import zipfile, plistlib
             from pathlib import Path
             p = Path("build/BitChord-1.3.77-97.ipa")
