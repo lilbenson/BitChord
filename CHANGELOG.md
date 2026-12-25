@@ -1,6 +1,7 @@
 # BitChord 更新紀錄
 
 ## [Unreleased]
+- 改善 USB DAC／有線輸出的原生取樣率協商，依歌曲格式請求取樣率並讀回 iOS 實際硬體取樣率；未支援時沿用系統輸出，不改動 UI 或其他播放功能。
 
 ## [1.3.64] - 2026-12-22
 - 正式將已驗收通過（Perfect）的歌單列表（`SongRow`）／`MiniPlayer` 真實比例排版、主播放頁 1:1 滿版大封面／直式無灰框／封面↔歌詞轉場、以及跨語系 `browseId` 配對守門員與 `AudioVersionMatchCache` 寫入 `PROJECT_RULES.md` 永久凍結禁區
