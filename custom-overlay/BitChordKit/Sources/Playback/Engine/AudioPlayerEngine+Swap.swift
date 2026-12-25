@@ -85,7 +85,7 @@ extension AudioPlayerEngine {
         swapTask = Task { [weak self] in
             guard let self, !Task.isCancelled, self.swapGeneration == generation else { return }
             // Bound even a remote asset open that takes longer than the cue window.
-            let watchdog = Task { @MainActor [weak self] in
+            let watchdog = Task<Void, Never> { @MainActor [weak self] in
                 guard preservePlayback, (try? await Task.sleep(for: .seconds(10))) != nil,
                       let self, self.swapGeneration == generation, self.swapTask != nil else { return }
                 self.cancelSwap()
@@ -250,7 +250,21 @@ extension AudioPlayerEngine {
                 deck.player.automaticallyWaitsToMinimizeStalling = true
             }
         }
-        if !inStep { deck.play() }
+        if !inStep {
+            // No host-clock scheduling on streaming playlists. Avoid starting a full
+            // scheduling window early. The same measured alignment gate still applies.
+            let due = ContinuousClock.now + .seconds(1.0 + max(0, cue - session.position) / Double(speed))
+            let lead = max(0, crossfade.startLatency) * Double(speed)
+            while session.position < cue - lead {
+                guard ContinuousClock.now < due, !Task.isCancelled, generation == swapGeneration,
+                      playbackGeneration == playback, session === active, deck === standby,
+                      deck.current === entry, playWhenReady, session.isPlaying,
+                      (try? await Task.sleep(for: .milliseconds(6))) != nil else { return false }
+            }
+            guard !Task.isCancelled, generation == swapGeneration, playbackGeneration == playback,
+                  deck.current === entry, playWhenReady, deck === standby else { return false }
+            deck.play()
+        }
         let until = ContinuousClock.now + .seconds(1.2 + max(0, cue - session.position) / Double(speed))
         var gate = LosslessHandoffGate()
         while ContinuousClock.now < until {
