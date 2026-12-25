@@ -19,16 +19,25 @@
       "iconURL": "https://raw.githubusercontent.com/lilbenson/BitChord/custom-ui-1.3.4/docs/assets/bitchord-icon.png",
       "tintColor": "#FA2D48",
       "category": "music",
-      "version": "1.3.75",
-      "versionDate": "2026-12-24T22:06:17Z",
-      "versionDescription": "- 修復 AI 歌詞翻譯載入後捲動同步偏位並強化行號一對一嚴格映射",
-      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.75-95.ipa",
-      "size": 36477776,
+      "version": "1.3.76",
+      "versionDate": "2026-12-25T06:25:22Z",
+      "versionDescription": "- 優化歌單編輯頁 Spotify 式連續平滑拖曳自動捲動並修復非 1:1 封面縮小至 MiniPlayer 拉伸變形",
+      "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.76-96.ipa",
+      "size": 36517747,
       "appPermissions": {
         "entitlements": [],
         "privacy": {}
       },
       "versions": [
+        {
+          "version": "1.3.76",
+          "buildVersion": "96",
+          "date": "2026-12-25T06:25:22Z",
+          "localizedDescription": "- 優化歌單編輯頁 Spotify 式連續平滑拖曳自動捲動並修復非 1:1 封面縮小至 MiniPlayer 拉伸變形",
+          "downloadURL": "https://github.com/lilbenson/BitChord/releases/download/custom-ui-1.3.4/BitChord-1.3.76-96.ipa",
+          "size": 36517747,
+          "minOSVersion": "17.0"
+        },
         {
           "version": "1.3.75",
           "buildVersion": "95",
