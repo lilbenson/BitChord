@@ -1,6 +1,23 @@
 import AVFoundation
 import BitChordCore
 
+// Pure gate so CI can test alignment independently of an audio device.
+struct LosslessHandoffGate {
+    private var previous: TimeInterval?
+    private var stable = 0
+
+    mutating func ready(incoming: TimeInterval, outgoing: TimeInterval, cue: TimeInterval, playing: Bool) -> Bool {
+        defer { previous = incoming }
+        guard playing, incoming > cue, abs(incoming - outgoing) <= 0.012,
+              let previous, incoming > previous else {
+            stable = 0
+            return false
+        }
+        stable += 1
+        return stable >= 3
+    }
+}
+
 extension AudioPlayerEngine {
     /// How far ahead of the playhead a copy being swapped in is cued: 2.5 s gives remote Hi-Res
     /// FLAC enough runway to seek, preroll, and buffer on the first cue without thrashing seeks.
@@ -47,9 +64,16 @@ extension AudioPlayerEngine {
     /// a playhead stuck buffering) ramps down gently and cuts over; if the queue moves on first,
     /// the copy is dropped.
     public func replaceCurrent(with item: PlayableItem) {
+        replaceCurrent(with: item, preservePlayback: false)
+    }
+
+    /// Automatic lossless upgrades may decline a handoff. Other replacements keep their
+    /// established fallback (including explicit selections and recovery).
+    public func replaceCurrent(with item: PlayableItem, preservePlayback: Bool) {
         cancelSwap()
         lastSwap = nil
         guard let replacing = currentItem?.id, isPlaying, active.current?.item.id == replacing, !crossfade.isTransitioning else {
+            if preservePlayback && playWhenReady { return }
             load(item, startingAt: position, playWhenReady: nil)
             return
         }
@@ -59,22 +83,34 @@ extension AudioPlayerEngine {
         let deck = standby
         isSwappingCurrent = true
         swapTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.swapGeneration == generation else { return }
+            // Bound even a remote asset open that takes longer than the cue window.
+            let watchdog = Task { @MainActor [weak self] in
+                guard preservePlayback, (try? await Task.sleep(for: .seconds(10))) != nil,
+                      let self, self.swapGeneration == generation, self.swapTask != nil else { return }
+                self.cancelSwap()
+            }
             defer {
+                watchdog.cancel()
                 if self.swapGeneration == generation {
                     self.swapTask = nil
                     self.isSwappingCurrent = false
                 }
             }
             let started = ContinuousClock.now
-            let crossed = await self.crossOver(to: item, on: deck, replacing: replacing, expectedPlaybackGen: expectedPlaybackGen)
+            let crossed = await self.crossOver(to: item, on: deck, replacing: replacing, expectedPlaybackGen: expectedPlaybackGen, preservePlayback: preservePlayback)
             guard !Task.isCancelled, self.swapGeneration == generation, self.playbackGeneration == expectedPlaybackGen else {
-                if deck === self.standby { deck.retire(rate: self.rate) }
+                if self.swapGeneration == generation, deck === self.standby { deck.retire(rate: self.rate) }
                 return
             }
             if crossed {
                 PlaybackLog.info("swapped \(replacing) for \(item.id) with no gap, \(TrackLog.ms(since: started))ms after it was asked for",
                                  about: item.trackID)
+                return
+            }
+            if preservePlayback {
+                if deck === self.standby { deck.retire(rate: self.rate) }
+                PlaybackLog.info("upgrade deferred, keeping current audio after \(TrackLog.ms(since: started))ms", about: item.trackID)
                 return
             }
             // Seamless standby crossover didn't settle within 8 s: retire the stalled standby deck,
@@ -113,7 +149,9 @@ extension AudioPlayerEngine {
     func cancelSwap() {
         isSwappingCurrent = false
         guard let task = swapTask else { return }
+        swapGeneration &+= 1
         task.cancel()
+        standby.player.automaticallyWaitsToMinimizeStalling = true
         swapTask = nil
         standby.retire(rate: rate)
         active.volume = 1
@@ -123,7 +161,7 @@ extension AudioPlayerEngine {
     /// `isPlaybackLikelyToKeepUp`, prerolled, and buffered for at least ``swapMinBuffer`` seconds
     /// past the cue, then starts it and hands the session over with a micro-crossfade. False when
     /// it never got there, or the session left `replacing` (a skip, a stop) on the way.
-    private func crossOver(to item: PlayableItem, on deck: PlaybackDeck, replacing: String, expectedPlaybackGen: UInt64) async -> Bool {
+    private func crossOver(to item: PlayableItem, on deck: PlaybackDeck, replacing: String, expectedPlaybackGen: UInt64, preservePlayback: Bool) async -> Bool {
         let deadline = ContinuousClock.now + Self.swapDeadline
         deck.retire(rate: rate)
         deck.volume = 0
@@ -151,18 +189,34 @@ extension AudioPlayerEngine {
             if let target = cue, deck.current === entry, target - at <= lead + 1 {
                 let late = at - (target - latency)
                 let ready = deck.isReadyForSwap(at: target, minimumBuffer: Self.swapMinBuffer)
-                if late >= Self.swapSlack || (late >= 0 && !ready) {
-                    // The playhead got there first or pre-buffer hasn't reached 1.8 s yet: cue further ahead.
-                    lead = min(lead * 2, 6)
+                // For upgrades, use the full scheduling window, not a single 50 ms poll.
+                // A delayed main-thread tick must not throw away a ready, buffered cue.
+                let missed = preservePlayback ? target - at < Self.swapSyncMargin * Double(rate) : late >= Self.swapSlack
+                if missed || (!preservePlayback && late >= 0 && !ready) {
+                    // Leave room for another attempt before the deadline.
+                    lead = preservePlayback ? min(lead * 1.4, 3.5) : min(lead * 2, 6)
                     cue = nil
                     continue
                 }
                 if late >= 0, ready, playWhenReady {
+                    if preservePlayback {
+                        guard session.isPlaying else { return false }
+                        let landed = await alignedHandoff(entry, on: deck, from: session, at: target,
+                                                          replacing: replacing, playback: expectedPlaybackGen)
+                        if landed { return true }
+                        guard !Task.isCancelled, playbackGeneration == expectedPlaybackGen,
+                              deck === standby, deck.current === entry, session === active,
+                              playWhenReady, ContinuousClock.now + .seconds(2) < deadline else { return false }
+                        deck.pause()
+                        cue = nil
+                        lead = 1.8 * Double(rate)
+                        continue
+                    }
                     return await handOver(to: entry, on: deck, at: target, from: session, replacing: replacing)
                 }
                 // Only tighten MainActor polling right before the scheduled handover; while still
                 // pre-buffering remotely, stay at 80 ms so UI scroll gestures remain 120 Hz smooth.
-                if ready, (target - latency) - at <= 0.6 {
+                if (ready || preservePlayback), (target - latency) - at <= 0.6 {
                     pollInterval = .milliseconds(15)
                 }
             } else {
@@ -179,6 +233,51 @@ extension AudioPlayerEngine {
                 deck.preroll()
             }
             guard (try? await Task.sleep(for: pollInterval)) != nil else { return false }
+        }
+        return false
+    }
+
+    /// Run the replacement silently. Never mix two copies of the same recording.
+    /// Clock agreement is a transport check, not proof of sample-identical masters.
+    private func alignedHandoff(_ entry: DeckEntry, on deck: PlaybackDeck, from session: PlaybackDeck,
+                                at cue: TimeInterval, replacing: String, playback: UInt64) async -> Bool {
+        let generation = swapGeneration
+        let speed = rate
+        guard speed > 0, session.volume == 1, deck.volume == 0 else { return false }
+        let inStep = deck.start(inStepWith: session, at: cue, margin: Self.swapSyncMargin)
+        defer {
+            if swapGeneration == generation, deck.current === entry {
+                deck.player.automaticallyWaitsToMinimizeStalling = true
+            }
+        }
+        if !inStep { deck.play() }
+        let until = ContinuousClock.now + .seconds(1.2 + max(0, cue - session.position) / Double(speed))
+        var gate = LosslessHandoffGate()
+        while ContinuousClock.now < until {
+            guard !Task.isCancelled, generation == swapGeneration, playbackGeneration == playback,
+                  active === session, standby === deck, deck.current === entry, currentItem?.id == replacing,
+                  playWhenReady, rate == speed, session.isPlaying, !deck.isIdle else { return false }
+            let incoming = deck.position
+            let outgoing = session.position
+            if gate.ready(incoming: incoming, outgoing: outgoing, cue: cue, playing: deck.isPlaying) {
+                let skew = incoming - outgoing
+                guard entry.asset.url.isFileURL || deck.bufferedAhead(from: incoming) >= Self.swapMinBuffer else { return false }
+                deck.player.automaticallyWaitsToMinimizeStalling = true
+                // No await, fade, or processing between the last clock check and the switch.
+                session.pause()
+                deck.volume = 1
+                active = deck
+                standby = session
+                lastSwap = (skew, inStep)
+                session.retire(rate: rate)
+                updateAdvancePolicy()
+                itemBecameCurrent(entry.item, reason: .requested)
+                recovery.itemBecameAudible(entry.item.id)
+                entryBecameCurrent(entry)
+                PlaybackLog.info("lossless handoff skew \(Int((skew * 1000).rounded()))ms, host sync \(inStep)", about: entry.item.trackID)
+                return true
+            }
+            guard (try? await Task.sleep(for: .milliseconds(16))) != nil else { return false }
         }
         return false
     }

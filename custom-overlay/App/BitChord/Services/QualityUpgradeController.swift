@@ -1319,17 +1319,36 @@ final class QualityUpgradeController {
 
         let previousTag = player.sources.renditionTag(for: song)
         let previousStream = player.sources.forcedStream(for: song)
-        // The engine says how it landed: crossed over with no gap, or cut over (and its first audio).
+        let audible = player.currentStream
+        let originalID = engine.currentItem?.id
+        let preserve = found.format.isLossless == true && !found.format.isDolbyAtmos
+            && engine.playWhenReady && originalID != nil && previousTag != tag
         Self.log("upgrade swap at \(String(format: "%.1f", player.engine.position)) s, "
             + "\(TrackLog.ms(since: warming))ms after the warm began", song)
         // Keep "Upgrading quality" active throughout the engine's pre-buffer and crossover so the
         // badge never drops to blank between discovering the URL and audible lossless playback.
         status = QualityUpgradeStatus(videoId: song.videoId, phase: .swapping(found.format))
-        player.reopenCurrent(onRendition: tag, stream: found)
+        if preserve {
+            player.beginLosslessHandoff(for: song, tag: tag, stream: found)
+        } else {
+            player.reopenCurrent(onRendition: tag, stream: found)
+        }
+        let expectedID = sources.engineItemID(for: song)
         candidate = nil
         upgrade.unshelve(song.videoId)
 
-        guard await watch(song, previousSeconds: reference) else {
+        let accepted = await watch(song, previousSeconds: reference, expectedItemID: expectedID)
+        guard isStillPlaying(song), sources.engineItemID(for: song) == expectedID else { return }
+        if preserve, !engine.isSwappingCurrent, engine.currentItem?.id == originalID, originalID != expectedID {
+            // Nothing audible changed. Reopening the outgoing stream here would itself cause a gap.
+            player.restorePlayingRendition(for: song, tag: previousTag, forced: previousStream, audible: audible)
+            guard !Task.isCancelled else { return }
+            ManualLosslessMappingStore.shared.clearPending(videoId: song.videoId)
+            upgrade.forget(song.videoId)
+            shelve(song, stream: found, fallback: preservedPhase)
+            return
+        }
+        guard accepted else {
             guard !Task.isCancelled else { return }
             TrackLog.w("PlaybackPolicy", "upgrade reverted: the replacement failed or disagreed on length", about: song.videoId)
             ManualLosslessMappingStore.shared.clearActive(videoId: song.videoId)
@@ -1782,7 +1801,7 @@ final class QualityUpgradeController {
     /// engine, finished buffering, started sounding (when playing), reports a matching length, and
     /// has published decoder stats so the quality badge transitions directly from "Upgrading quality"
     /// to "Lossless" / "Hi-Res Lossless" without a blank gap. False if it disagrees, fails, or times out.
-    private func watch(_ song: Song, previousSeconds: TimeInterval?) async -> Bool {
+    private func watch(_ song: Song, previousSeconds: TimeInterval?, expectedItemID: String) async -> Bool {
         // The copy becomes current when the engine's crossover (or fallback cut-over) lands
         // (``AudioPlayerEngine/replaceCurrent(with:)``): its ``watchTimeout`` starts then.
         var deadline = ContinuousClock.now + Self.swapTimeout + Self.watchTimeout
@@ -1792,7 +1811,7 @@ final class QualityUpgradeController {
         let hasReference = (previousSeconds ?? 0) > 0
         while ContinuousClock.now < deadline {
             guard let player, isStillPlaying(song) else { return true }
-            let expectedItemID = player.sources.engineItemID(for: song)
+            guard player.sources.engineItemID(for: song) == expectedItemID else { return false }
             if let error = player.engine.lastError,
                error.itemID == player.engine.currentItem?.id || error.itemID == expectedItemID,
                error.isPermanent || !error.willRetry || (!player.engine.isLoadingItem && !player.engine.playWhenReady) {
