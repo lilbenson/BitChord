@@ -17,6 +17,7 @@ import UniformTypeIdentifiers
 /// Grouped settings with search. Opened from the account avatar (signed out) or the account
 /// selector's "Open settings" (`AppRoute.settings`).
 struct SettingsScreen: View {
+    var isTabRoot = false
     @Environment(AppModel.self) private var app
     @Environment(AppSettings.self) private var settings
     @Environment(AppRouter.self) private var router
@@ -48,6 +49,13 @@ struct SettingsScreen: View {
         let groups = SettingsCatalog.groups(visibility: visibility, search: SettingsSearch(""))
         ScrollViewReader { scrollProxy in
             List {
+                if isTabRoot {
+                    ScrollingTabHeading(title: L10n.settings)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .id("settings.top")
+                }
                 ForEach(groups) { group in
                     SettingsGroup(header: group.header) {
                         ForEach(Array(group.rows.enumerated()), id: \.element.id) { index, spec in
@@ -69,15 +77,19 @@ struct SettingsScreen: View {
             .settingsGroupList()
             .softTopScrollEdge()
             .onChange(of: router.scrollToTopTrigger[.search]) { _, _ in
-                if let firstRow = groups.first?.rows.first?.id {
+                if isTabRoot {
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        scrollProxy.scrollTo("settings.top", anchor: .top)
+                    }
+                } else if let firstRow = groups.first?.rows.first?.id {
                     withAnimation(.easeInOut(duration: 0.35)) {
                         scrollProxy.scrollTo(firstRow, anchor: .top)
                     }
                 }
             }
         }
-        .navigationTitle(L10n.settings)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationTitle(isTabRoot ? "" : L10n.settings)
+        .navigationBarTitleDisplayMode(isTabRoot ? .inline : .large)
         .navigationDestination(isPresented: $openingSpotifyCanvas) { SpotifyCanvasSetupScreen() }
         .task {
             let isTC = LanguageBundle.isTraditionalChinese

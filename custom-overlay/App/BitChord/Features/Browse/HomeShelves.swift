@@ -49,7 +49,7 @@ struct HomeShelfRow: View {
         VStack(alignment: .leading, spacing: 0) {
             BrowseSectionHeader(title: shelf.title, subtitle: shelf.subtitle)
             ScrollView(.horizontal, showsIndicators: false) {
-                let entries = stableCardEntries(from: shelf.items)
+                let entries = Self.stableCardEntries(from: shelf.items)
                 LazyHStack(alignment: .top, spacing: BrowseMetrics.cardSpacing) {
                     ForEach(entries) { entry in
                         HomeShelfCard(item: entry.item)
@@ -64,13 +64,13 @@ struct HomeShelfRow: View {
         .padding(.bottom, BrowseMetrics.shelfBottom)
     }
 
-    private struct ShelfCardEntry: Identifiable {
+    fileprivate struct ShelfCardEntry: Identifiable {
         let id: String
         let index: Int
         let item: ShelfItem
     }
 
-    private func stableCardEntries(from items: [ShelfItem]) -> [ShelfCardEntry] {
+    fileprivate static func stableCardEntries(from items: [ShelfItem]) -> [ShelfCardEntry] {
         var counts: [String: Int] = [:]
         return items.enumerated().map { index, item in
             let base = item.browseId ?? item.videoId ?? "\(item.title)|\(item.subtitle)"
@@ -229,63 +229,121 @@ private struct RecentCoverFlowRow: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var shelfSpace
-    // The discrete snap ID controls paint order only. Never publish pixel offsets.
-    @State private var frontIndex: Int? = 0
+    @Environment(\.verticalSizeClass) private var verticalSize
+    @State private var frontID: String?
 
     var body: some View {
-        let size = min(max(width * 0.66, 210), 268)
+        let size = min(max(width * 0.66, 210), verticalSize == .compact ? 202 : 268)
         let flat = reduceMotion
         let pitch = flat ? size + 8 : size * CoverFlowStyle.pitchRatio
         let inset = max(0, (width - pitch) / 2)
         let center = width / 2
         let space = shelfSpace
-        let front = frontIndex ?? 0
+        let entries = HomeShelfRow.stableCardEntries(from: items)
+        let front = entries.firstIndex { $0.id == frontID } ?? 0
 
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .center, spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                    RecentCoverFlowCard(
-                        item: item,
-                        slotWidth: size,
-                        carouselHeight: size,
-                        showCaption: flat || index == front
-                    )
-                    .cardGestures(item: item, onOpen: onOpen, onMenu: onMenu)
-                    .prefetchingCovers(after: index, in: items, ahead: 3, pixels: ArtworkSize.header) {
-                        [Artwork.uncropped($0.thumbnailUrl, maxPixels: ArtworkSize.header, fallbackVideoId: $0.videoId)]
+        VStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .center, spacing: 0) {
+                    ForEach(entries) { entry in
+                        let index = entry.index
+                        let item = entry.item
+                        RecentCoverFlowCard(
+                            item: item,
+                            slotWidth: size,
+                            carouselHeight: size
+                        )
+                        .cardGestures(item: item, onOpen: onOpen, onMenu: onMenu)
+                        .prefetchingCovers(after: index, in: items, ahead: 3, pixels: ArtworkSize.header) {
+                            [Artwork.uncropped($0.thumbnailUrl, maxPixels: ArtworkSize.header, fallbackVideoId: $0.videoId)]
+                        }
+                        .visualEffect { content, proxy in
+                            // A viewport-relative transition would leave several covers flat on iPhone
+                            // in landscape. Measure in album steps instead, independent of screen size.
+                            let dx = proxy.frame(in: .named(space)).midX - center
+                            let steps = flat ? CGFloat.zero : dx / pitch
+                            let tilt = sin(min(1, max(-1, steps)) * CGFloat.pi / 2)
+                            let depth = tilt * tilt
+                            let shade = 0.15 * depth + 0.07 * min(3, max(0, abs(steps) - 1))
+                            return content
+                                .scaleEffect(1 - 0.19 * depth)
+                                .rotation3DEffect(
+                                    .degrees(-Double(tilt) * CoverFlowStyle.maxRotationDegrees),
+                                    axis: (x: 0, y: 1, z: 0),
+                                    perspective: CoverFlowStyle.perspective
+                                )
+                                .offset(x: tilt * size * CoverFlowStyle.spread, y: depth * size * 0.028)
+                                .brightness(-Double(shade))
+                        }
+                        .frame(width: pitch, height: size)
+                        .zIndex(-Double(abs(index - front)))
+                        .id(entry.id)
                     }
-                    .visualEffect { content, proxy in
-                        // A viewport-relative transition would leave several covers flat on iPhone
-                        // in landscape. Measure in album steps instead, independent of screen size.
-                        let dx = proxy.frame(in: .named(space)).midX - center
-                        let steps = flat ? CGFloat.zero : dx / pitch
-                        let tilt = sin(min(1, max(-1, steps)) * CGFloat.pi / 2)
-                        let depth = tilt * tilt
-                        let shade = 0.15 * depth + 0.07 * min(3, max(0, abs(steps) - 1))
-                        return content
-                            .scaleEffect(1 - 0.19 * depth)
-                            .rotation3DEffect(
-                                .degrees(-Double(tilt) * CoverFlowStyle.maxRotationDegrees),
-                                axis: (x: 0, y: 1, z: 0),
-                                perspective: CoverFlowStyle.perspective
-                            )
-                            .offset(x: tilt * size * CoverFlowStyle.spread, y: depth * size * 0.028)
-                            .brightness(-Double(shade))
-                    }
-                    .frame(width: pitch, height: size)
-                    .zIndex(-Double(abs(index - front)))
-                    .id(index)
+                }
+                .scrollTargetLayout()
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+            }
+            .contentMargins(.horizontal, inset, for: .scrollContent)
+            .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
+            .scrollPosition(id: $frontID, anchor: .center)
+            .coordinateSpace(name: space)
+            .clipped()
+            .onChange(of: entries.first?.id) { old, new in
+                // Follow the newest play only at the leading edge. Browsing another
+                // album stays anchored to its identity even after a prepend.
+                if frontID == nil || frontID == old || !entries.contains(where: { $0.id == frontID }) {
+                    withAnimation(flat ? nil : .easeOut(duration: 0.24)) { frontID = new }
                 }
             }
-            .scrollTargetLayout()
-            .padding(.top, 8)
-            .padding(.bottom, 30)
+            if entries.indices.contains(front) {
+                RecentSleeveCaption(item: entries[front].item)
+                    .frame(maxWidth: 540)
+                    .padding(.horizontal, BrowseMetrics.gutter)
+                    .cardGestures(item: entries[front].item, onOpen: onOpen, onMenu: onMenu)
+                    .accessibilityHidden(true)
+            }
         }
-        .contentMargins(.horizontal, inset, for: .scrollContent)
-        .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
-        .scrollPosition(id: $frontIndex, anchor: .center)
-        .coordinateSpace(name: space)
-        .clipped()
+    }
+}
+
+/// A single, stationary label outside the perspective transform and the reflected image.
+private struct RecentSleeveCaption: View {
+    let item: ShelfItem
+    @Environment(AppSettings.self) private var settings
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var resolved: Song? {
+        guard settings.preferMusicOnly, let song = item.shelfSong, song.needsOfficialAudioLookup else { return nil }
+        return AudioVersionMatchCache.shared.slot(for: song.videoId).resolvedSong
+    }
+
+    var body: some View {
+        let match = resolved
+        let store = CollectionsStore.shared(for: model)
+        let original = model.liveRecents.forListener(store.service.listenerKey)
+            .first { $0.videoId == item.videoId }
+        let historyAlbum = store.history.value?.first { $0.videoId == item.videoId }?.albumName
+        let title = match?.title ?? item.title
+        let artist = match?.artist ?? ShelfLocalization.cardSubtitle(item.subtitle)
+        let album = (match?.albumName ?? original?.albumName ?? historyAlbum ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let detail = album.isEmpty || album == title || artist.contains(album) ? artist : artist + " · " + album
+        VStack(spacing: 2) {
+            Text(title)
+                .font(BrowseFont.titleLarge)
+                .lineLimit(2)
+                .minimumScaleFactor(0.87)
+            Text(detail)
+                .font(BrowseFont.body)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, minHeight: 66)
+        .contentTransition(.opacity)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: title)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: detail)
     }
 }
 
@@ -299,7 +357,6 @@ private struct RecentCoverFlowCard: View {
     let item: ShelfItem
     let slotWidth: CGFloat
     let carouselHeight: CGFloat
-    let showCaption: Bool
 
     @Environment(AppSettings.self) private var settings: AppSettings?
     @Environment(AppModel.self) private var app: AppModel?
@@ -313,8 +370,7 @@ private struct RecentCoverFlowCard: View {
                 slot: AudioVersionMatchCache.shared.slot(for: song.videoId),
                 repository: app?.repository,
                 slotWidth: slotWidth,
-                carouselHeight: carouselHeight,
-                showCaption: showCaption
+                carouselHeight: carouselHeight
             )
         } else {
             AdaptiveCoverFlowArtworkCard(
@@ -324,8 +380,7 @@ private struct RecentCoverFlowCard: View {
                 fallbackVideoId: item.shelfSong?.officialYouTubeFallbackVideoId,
                 estimatedWidescreenMV: item.shelfSong?.isWidescreenMVCover ?? Artwork.isYouTubeVideoThumbnail(item.thumbnailUrl),
                 slotWidth: slotWidth,
-                carouselHeight: carouselHeight,
-                showCaption: showCaption
+                carouselHeight: carouselHeight
             )
         }
     }
@@ -338,7 +393,6 @@ private struct ProgressiveCoverFlowCard: View {
     let repository: YTMusicRepository?
     let slotWidth: CGFloat
     let carouselHeight: CGFloat
-    let showCaption: Bool
 
     var body: some View {
         let matched = slot.resolvedSong
@@ -349,8 +403,7 @@ private struct ProgressiveCoverFlowCard: View {
             fallbackVideoId: (matched ?? song).officialYouTubeFallbackVideoId,
             estimatedWidescreenMV: (matched ?? song).isWidescreenMVCover,
             slotWidth: slotWidth,
-            carouselHeight: carouselHeight,
-            showCaption: showCaption
+            carouselHeight: carouselHeight
         )
         .animation(.spring(response: 0.42, dampingFraction: 0.86), value: matched?.videoId ?? song.videoId)
         .onAppear {
@@ -376,7 +429,6 @@ private struct AdaptiveCoverFlowArtworkCard: View {
     let estimatedWidescreenMV: Bool
     let slotWidth: CGFloat
     let carouselHeight: CGFloat
-    let showCaption: Bool
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var image: UIImage?
@@ -443,7 +495,6 @@ private struct AdaptiveCoverFlowArtworkCard: View {
         let shown = currentImage(for: url)
         let cardSize = resolvedSize(for: shown, url: url)
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-        let compactCaption = cardSize.width < 175
 
         Color.clear
             .frame(width: slotWidth, height: carouselHeight)
@@ -465,34 +516,6 @@ private struct AdaptiveCoverFlowArtworkCard: View {
                 }
                 .frame(width: cardSize.width, height: cardSize.height)
                 .clipped()
-                .overlay(alignment: .bottomLeading) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(compactCaption ? BrowseFont.title : BrowseFont.titleLarge)
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.86)
-                        if !subtitle.trimmingCharacters(in: .whitespaces).isEmpty {
-                            Text(ShelfLocalization.cardSubtitle(subtitle))
-                                .font(BrowseFont.body)
-                                .foregroundStyle(.white.opacity(0.78))
-                                .lineLimit(1)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, compactCaption ? 12 : 16)
-                    .padding(.top, compactCaption ? 24 : 32)
-                    .padding(.bottom, compactCaption ? 10 : 14)
-                    .background(
-                        LinearGradient(
-                            colors: [.clear, .black.opacity(0.42), .black.opacity(0.82)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .opacity(showCaption ? 1 : 0)
-                    .animation(.easeOut(duration: 0.14), value: showCaption)
-                }
                 .clipShape(shape)
                 .overlay {
                     // A thin bevel and a narrow hinge catch the light without tinting the art.
@@ -512,20 +535,20 @@ private struct AdaptiveCoverFlowArtworkCard: View {
                 }
                 .background(alignment: .bottom) {
                     if let shown, !reduceTransparency {
-                        // Reflect just the lower edge of the cached artwork, never the caption.
+                        // Reflect just the lower edge of the cached artwork.
                         Image(uiImage: shown)
                             .resizable()
                             .aspectRatio(contentMode: .fill)
                             .frame(width: cardSize.width, height: cardSize.height)
                             .clipShape(shape)
                             .scaleEffect(x: 1, y: -1)
-                            .frame(height: 26, alignment: .top)
+                            .frame(height: 20, alignment: .top)
                             .clipped()
                             .mask(LinearGradient(
                                 colors: [.white.opacity(0.27), .clear],
                                 startPoint: .top, endPoint: .bottom
                             ))
-                            .offset(y: 28)
+                            .offset(y: 22)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }

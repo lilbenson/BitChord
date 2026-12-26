@@ -1,4 +1,5 @@
 import BitChordCore
+import Combine
 import Downloads
 import InnerTube
 import PlaybackQueue
@@ -22,6 +23,12 @@ struct LibraryScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(AppSettings.self) private var settings
 
+    @Environment(\.scenePhase) private var phase
+    @State private var replayRevision = 0
+    private var activeReplayRevision: Int? {
+        phase == .active && model.router.selectedTab == .library ? replayRevision : nil
+    }
+
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
 
     var body: some View {
@@ -32,7 +39,7 @@ struct LibraryScreen: View {
                 // section heights when playlists are created/pinned, leaving large vertical gaps
                 // above Replay and overflowing cards below the floating Tab Bar.
                 VStack(alignment: .leading, spacing: 0) {
-                    Color.clear.frame(height: 0).id("library.top")
+                    ScrollingTabHeading(title: L10n.library).id("library.top")
                     recentlyPlayedSection(store: store)
                     pinnedPlaylistsSection(store: store)
                     ReplayEntry(cards: store.replayCards, holder: store.service.accountName,
@@ -69,9 +76,6 @@ struct LibraryScreen: View {
                 .padding(.top, 4)
                 .padding(.bottom, 12)
             }
-            // Do NOT apply `.clipped()` on the root ScrollView: clipping the root scroll view
-            // breaks iOS NavigationStack's `.large` title layout negotiation and hides the
-            // "Library" large title under the floating top bar until pulled down.
             .softTopScrollEdge()
             .tabScrollBottomClearance()
             .onChange(of: model.router.scrollToTopTrigger[.library]) { _, _ in
@@ -80,8 +84,8 @@ struct LibraryScreen: View {
                 }
             }
         }
-        .navigationTitle(L10n.library)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
         .refreshable {
             async let replay: Void = store.loadReplay()
             if store.service.isSignedIn {
@@ -95,7 +99,19 @@ struct LibraryScreen: View {
             await store.loadLibraryIfNeeded()
             await store.libraryShown()
         }
-        .task { await store.loadReplay() }
+        .onReceive(NotificationCenter.default.publisher(for: ReplayListeningStats.minuteBoundary)
+            .receive(on: DispatchQueue.main)) { notification in
+            guard let stats = notification.object as? ReplayListeningStats,
+                  stats === model.replayStats else { return }
+            replayRevision &+= 1
+        }
+        .task(id: activeReplayRevision) {
+            guard phase == .active, model.router.selectedTab == .library else { return }
+            // Let the recorder finish its own periodic flush before reading the year.
+            if replayRevision != 0 { try? await Task.sleep(for: .milliseconds(180)) }
+            guard !Task.isCancelled else { return }
+            await store.loadReplay()
+        }
         .task(id: store.service.listenerKey) {
             if store.service.isSignedIn {
                 await store.loadHistory()
@@ -152,9 +168,9 @@ struct LibraryScreen: View {
     private func recentlyPlayedSection(store: CollectionsStore) -> some View {
         let title = LanguageBundle.isTraditionalChinese ? "最近播放" : "Recently Played"
         if store.service.isSignedIn {
-            switch store.history {
-            case .success(let songs) where !songs.isEmpty:
-                let recent = Array(songs.prefix(12))
+            let live = model.liveRecents.forListener(store.service.listenerKey)
+            let recent = mergedRecents(live, store.history.value ?? [])
+            if !recent.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     CollectionsSectionHeader(title: title) {
                         model.router.open(.history)
@@ -175,12 +191,13 @@ struct LibraryScreen: View {
                         }
                         .padding(.horizontal, CollectionsMetrics.gutter)
                         .padding(.vertical, 2)
+                        .animation(.easeOut(duration: 0.22), value: recent.first?.videoId)
                     }
                 }
                 .padding(.bottom, 26)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("libraryRecentlyPlayed")
-            case .loading:
+            } else if case .loading = store.history {
                 // Reserve matching fixed height on first-ever launch before cache exists so the
                 // sections beneath never shift downward when history finishes loading.
                 VStack(alignment: .leading, spacing: 0) {
@@ -213,10 +230,13 @@ struct LibraryScreen: View {
                 .padding(.bottom, 26)
                 .redacted(reason: .placeholder)
                 .accessibilityHidden(true)
-            default:
-                EmptyView()
             }
         }
+    }
+
+    private func mergedRecents(_ live: [Song], _ history: [Song]) -> [Song] {
+        var seen = Set<String>()
+        return Array((live + Array(history.prefix(24))).filter { seen.insert($0.videoId).inserted }.prefix(12))
     }
 
     /// Pinned playlists in their own section, in pin order (at most six), right after Recently

@@ -68,6 +68,7 @@ final class AppModel {
     let searchHistory: SearchHistory
     let router: AppRouter
     let player: PlayerController
+    let liveRecents = ListeningRecents()
     let accounts: YouTubeAccountManager
     let sourceRegistry: SourceRegistry
     /// Whether the app is on screen (ui/ForegroundState.kt): work that only feeds the screen
@@ -544,7 +545,13 @@ final class AppModel {
             artworkWarmer.schedule(PlayerArtworkWarmer.neighbours(in: player.queueState))
         })
 
+        liveRecents.listener = { [weak self] in
+            guard let accounts = self?.accounts, accounts.isSignedIn else { return nil }
+            return [accounts.activeAccountId, accounts.activeProfileId, accounts.selectedChannelKey]
+                .map { $0 ?? "" }.joined(separator: "|")
+        }
         let observers: [PlaybackEventObserver] = [
+            liveRecents,
             ScrobblingObserver(settings: settings),
             DiscordPresenceObserver(
                 settings: settings,
@@ -849,5 +856,36 @@ extension LyricsPreferences {
             blurUnfocusedLines: settings.lyricsBlur,
             paxSenixAPIKey: settings.paxSenixApiKey
         )
+    }
+}
+
+
+// A small, session-only overlay. It never writes to the account's history or its cache.
+@MainActor @Observable
+final class ListeningRecents: PlaybackEventObserver {
+    @ObservationIgnored var listener: () -> String? = { nil }
+    private var owner: String?
+    private var songs: [Song] = []
+
+    func forListener(_ key: String?) -> [Song] {
+        guard let key, key == owner else { return [] }
+        return songs
+    }
+
+    private func heard(_ song: Song) {
+        guard let key = listener(), song.localUri == nil,
+              YouTubeVideoIdShape.isValid(song.videoId) else { return }
+        if key != owner { owner = key; songs = [] }
+        guard songs.first?.videoId != song.videoId else { return }
+        songs = [song] + Array(songs.filter { $0.videoId != song.videoId }.prefix(23))
+    }
+
+    func playback(didStart song: Song, durationMs: Int64, isPlaying: Bool, previous: Song?,
+                  previousListened: Bool, previousPositionMs: Int64) {
+        if isPlaying { heard(song) }
+    }
+
+    func playback(didChangePlaying isPlaying: Bool, song: Song, positionMs: Int64, durationMs: Int64) {
+        if isPlaying { heard(song) }
     }
 }

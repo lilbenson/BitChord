@@ -5,8 +5,7 @@ import SwiftUI
 
 /// Home (ports ui/screens/HomeScreen.kt and how MainActivity.kt places it on the Home tab).
 ///
-/// Top to bottom, as on Android: the page title ("Listen Now", here the navigation bar's large
-/// title — the iOS form of a big in-list heading that hands over to the bar as it scrolls away),
+/// Top to bottom, as on Android: the page title ("Listen Now", here a heading inside the scroll view),
 /// the sign-in banner when signed out, then YouTube Music's shelves. "Recents" leads when signed
 /// in, as a sideways row of four-track columns or big cards (toggled in its heading); otherwise the first
 /// shelf is the big-card hero; every other shelf is a row of square cards. More shelves load as
@@ -30,7 +29,7 @@ struct HomeScreen: View {
             ScrollViewReader { scrollProxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        Color.clear.frame(height: 0).id("home.top")
+                        ScrollingTabHeading(title: L10n.listenNow).id("home.top")
                         if !model.accounts.isSignedIn {
                             SignInBanner { model.router.present(.googleSignIn) }
                                 .padding(.bottom, 8)
@@ -87,8 +86,8 @@ struct HomeScreen: View {
                 }
             }
         }
-        .navigationTitle(L10n.listenNow)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
         .task {
             #if DEBUG
             if BrowseDebugLaunch.take("explore") != nil || BrowseDebugLaunch.target == "moodGenre" {
@@ -212,7 +211,21 @@ struct HomeScreen: View {
             : shelves.filter { shelf in
                 shelf.feedKey != libraryShelf?.feedKey && !HomeFeedModel.isDuplicateLibraryShelf(shelf.title)
             }
-        let filteredShelves = recommendations(available)
+        var filteredShelves = recommendations(available)
+        let live = model.liveRecents.forListener(collectionsStore.service.listenerKey)
+        if !live.isEmpty {
+            let ids = Set(live.map(\.videoId))
+            var shelf = HomeShelf(title: Self.recentsTitle, items: [])
+            if let i = filteredShelves.firstIndex(where: { $0.feedKey == "recents" }) {
+                shelf = filteredShelves.remove(at: i)
+            }
+            let recent = live.map {
+                ShelfItem(title: $0.title, subtitle: $0.artist, thumbnailUrl: $0.thumbnailUrl,
+                          videoId: $0.videoId, browseId: nil)
+            }
+            shelf.items = recent + shelf.items.filter { !ids.contains($0.videoId ?? "") }
+            filteredShelves.insert(shelf, at: 0)
+        }
         let leadsWithRecents = filteredShelves.first?.title.caseInsensitiveCompare(Self.recentsTitle) == .orderedSame
         let albumsShelfIndex = filteredShelves.firstIndex { HomeFeedModel.isAlbumsOrNewReleasesShelf($0.title) }
         let seasonalInsertIndex: Int? = {
@@ -221,7 +234,7 @@ struct HomeScreen: View {
             return min(filteredShelves.count - 1, leadsWithRecents ? 2 : 1)
         }()
         return LazyVStack(alignment: .leading, spacing: 0) {
-            if feed.recentlyPlayedLoading {
+            if feed.recentlyPlayedLoading && !leadsWithRecents {
                 RecentsSkeleton(listLayout: settings.homeRecentsViewType == .list, width: width)
             }
             if !leadsWithRecents, let libraryShelf {
