@@ -1429,6 +1429,8 @@ final class QualityUpgradeController {
                    !player.engine.isBuffering,
                    PlayerQuality.isCurrentlyLossless(player: player) {
                     stableSeconds += 0.25
+                } else {
+                    stableSeconds = 0
                 }
                 do {
                     try await Task.sleep(for: .milliseconds(250))
@@ -1443,11 +1445,20 @@ final class QualityUpgradeController {
                   player.currentSong?.videoId == videoId,
                   !player.engine.isSwappingCurrent,
                   PlayerQuality.isCurrentlyLossless(player: player) else { return }
-            LosslessAudioFileCache.shared.cacheInBackgroundIfEligible(
+            // The optional whole-file cache must not keep downloading the previous track while
+            // the next one is opening/upgrading. Hold the task through its lifetime, not just
+            // until it is scheduled; cancellation leaves completed cache entries intact.
+            if let download = LosslessAudioFileCache.shared.cacheInBackgroundIfEligible(
                 videoId: videoId,
                 stream: stream,
                 sourceDisplayName: sourceDisplayName
-            )
+            ) {
+                await withTaskCancellationHandler {
+                    await download.value
+                } onCancel: {
+                    download.cancel()
+                }
+            }
         }
     }
 
@@ -1514,9 +1525,14 @@ final class QualityUpgradeController {
                   SourceRegistry.parseTrackKey(nextSong.videoId) == nil,
                   !self.isPinned(nextSong.videoId) else { return }
 
-            await Task.detached(priority: .utility) {
+            let preResolve = Task.detached(priority: .utility) {
                 await search.preResolveNextTrack(nextSong)
-            }.value
+            }
+            await withTaskCancellationHandler {
+                await preResolve.value
+            } onCancel: {
+                preResolve.cancel()
+            }
         }
     }
 

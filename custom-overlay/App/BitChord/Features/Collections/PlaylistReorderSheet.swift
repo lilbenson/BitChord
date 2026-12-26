@@ -52,7 +52,9 @@ struct PlaylistReorderSheet: View {
     private var ownedPlaylist: UserPlaylist? {
         store.service.isSignedIn ? store.editablePlaylist(item.browseId) : nil
     }
-    private var canMove: Bool { ownedPlaylist != nil && rows.count >= 2 && !committing }
+    private var canMove: Bool {
+        ownedPlaylist != nil && rows.count >= 2 && !committing && !store.partialPages.contains(item.browseId)
+    }
     private var selectedRows: [ReorderTrack] { rows.filter { selected.contains($0.id) } }
     private var canDeleteSelected: Bool {
         ownedPlaylist != nil && !deleting && !committing
@@ -78,9 +80,7 @@ struct PlaylistReorderSheet: View {
         .task(id: item.browseId) {
             syncFromStore()
             syncName()
-            if store.page(item.browseId)?.songs.value == nil {
-                await store.openPage(item.browseId, seed: item, type: .playlist)
-            }
+            await store.ensurePage(item.browseId, seed: item, type: .playlist)
             await store.loadPlaylistsIfNeeded()
             await store.resolvePlaylistOwnership(item.browseId)
             syncFromStore()

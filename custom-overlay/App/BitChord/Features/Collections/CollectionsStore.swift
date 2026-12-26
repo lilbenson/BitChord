@@ -81,6 +81,9 @@ final class CollectionsStore {
                 store.notify(line.message, line.symbol)
             }
         }
+        store.playbackHandoffBusy = { [weak model] in
+            model?.player.engine.isSwappingCurrent == true
+        }
         store.closePages = { [weak model] browseId in
             guard let router = model?.router else { return }
             for tab in AppTab.allCases {
@@ -122,8 +125,21 @@ final class CollectionsStore {
         let token: UUID = UUID()
     }
     var pendingReorderFocus: ReorderFocusRequest?
-    /// Active pagination locks per browseId so rapid re-entries never run duplicate continuation loops.
-    @ObservationIgnored private var inFlightFillIn: Set<String> = []
+    /// One store-owned load per page. A SwiftUI screen disappearing must not cancel a playlist's
+    /// pagination, and a failed continuation must never turn its cached prefix into a complete list.
+    private struct PageLoad {
+        let id: UUID
+        let listener: String?
+        let task: Task<Void, Never>
+    }
+    @ObservationIgnored private var pageLoads: [String: PageLoad] = [:]
+    @ObservationIgnored private var pageListeners: [String: String] = [:]
+    @ObservationIgnored private var pageResumeTokens: [String: String] = [:]
+    @ObservationIgnored private var pageExpectedCounts: [String: Int] = [:]
+    private(set) var partialPages: Set<String> = []
+    private(set) var pagesNeedingRetry: Set<String> = []
+    /// Keep large list publications away from the time-critical muted-standby handoff.
+    @ObservationIgnored var playbackHandoffBusy: () -> Bool = { false }
     @ObservationIgnored private var likedSync: Task<Void, Never>?
 
     /// Loads the library if it has never been loaded for the listener signed in now.
@@ -167,6 +183,12 @@ final class CollectionsStore {
         librarySnapshots.removeAll()
         libraryFetched = false
         libraryStale = true
+        for id in Array(pageLoads.keys) { cancelPageLoad(id) }
+        pageListeners.removeAll()
+        pageResumeTokens.removeAll()
+        pageExpectedCounts.removeAll()
+        partialPages.removeAll()
+        pagesNeedingRetry.removeAll()
         pages.removeAll()
         artistReleasesCache.removeAll()
     }
@@ -525,7 +547,8 @@ final class CollectionsStore {
     /// screen is what YouTube holds.
     @discardableResult
     func commitPlaylistOrder(_ browseId: String, final: [Song], server: [Song]) async -> Bool {
-        guard service.isSignedIn, final.count == server.count, !final.isEmpty else { return false }
+        guard service.isSignedIn, !partialPages.contains(browseId),
+              final.count == server.count, !final.isEmpty else { return false }
         let finalIds = final.map { $0.setVideoId ?? "" }
         let serverIds = server.map { $0.setVideoId ?? "" }
         guard finalIds != serverIds else { return true }
@@ -627,6 +650,12 @@ final class CollectionsStore {
         playlists.removeAll { $0.playlistId == playlist.playlistId }
         editPlaylistShelf { items in items.filter { $0.browseId != playlist.browseId } }
         // Its page may be the one open; a deleted playlist has nothing left to show.
+        cancelPageLoad(playlist.browseId)
+        pageListeners[playlist.browseId] = nil
+        pageResumeTokens[playlist.browseId] = nil
+        pageExpectedCounts[playlist.browseId] = nil
+        partialPages.remove(playlist.browseId)
+        pagesNeedingRetry.remove(playlist.browseId)
         pages[playlist.browseId] = nil
         closePages(playlist.browseId)
         libraryStale = true
@@ -770,10 +799,91 @@ final class CollectionsStore {
         return false
     }
 
-    /// Opens a page: drawn at once from what the card or row knew, then filled in (MainViewModel's
-    /// `openDetail`), and a long track list followed to its end behind the reader (`fillIn`).
-    func openPage(_ browseId: String, seed: BrowseItem?, type fallback: BrowseType) async {
+    /// Explicit refresh, or the first time a page is opened. Both share the store's active job.
+    func openPage(_ browseId: String, seed: BrowseItem?, type: BrowseType) async {
+        await loadPage(browseId, seed: seed, type: type, force: true)
+    }
+
+    /// Re-entry and rotation keep completed pages, but resume any unfinished continuation.
+    func ensurePage(_ browseId: String, seed: BrowseItem?, type: BrowseType) async {
+        await loadPage(browseId, seed: seed, type: type, force: false)
+    }
+
+    private func cancelPageLoad(_ browseId: String) {
+        pageLoads.removeValue(forKey: browseId)?.task.cancel()
+        pageGeneration[browseId, default: 0] += 1
+    }
+
+    private func loadPage(_ browseId: String, seed: BrowseItem?, type fallback: BrowseType, force: Bool) async {
+        let listener = service.listenerKey
+        let context = listener ?? ""
+        if let running = pageLoads[browseId], running.listener == listener {
+            await running.task.value
+            return
+        }
+        if let old = pageListeners[browseId], old != context {
+            cancelPageLoad(browseId)
+            pageResumeTokens[browseId] = nil
+            pageExpectedCounts[browseId] = nil
+            partialPages.remove(browseId)
+            pagesNeedingRetry.remove(browseId)
+            pages[browseId] = nil
+        }
+        pageListeners[browseId] = context
         let type = BrowseType.of(browseId: browseId, fallback: seed?.type ?? fallback)
+        if !force, pages[browseId]?.songs.value != nil, !partialPages.contains(browseId) { return }
+        if force, !partialPages.contains(browseId) { pageExpectedCounts[browseId] = nil }
+        if type == .playlist, !LocalBrowseID.isLocal(browseId),
+           let hint = Self.playlistCount(in: seed?.subtitle), pageExpectedCounts[browseId] == nil {
+            pageExpectedCounts[browseId] = hint
+        }
+
+        let id = UUID()
+        let task = Task<Void, Never>(priority: .utility) { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.pageLoads[browseId]?.id == id { self.pageLoads[browseId] = nil }
+            }
+            guard !Task.isCancelled, self.service.listenerKey == listener else { return }
+            self.pagesNeedingRetry.remove(browseId)
+            if !force, let token = self.pageResumeTokens[browseId],
+               let generation = self.pageGeneration[browseId], self.pages[browseId]?.songs.value != nil {
+                await self.fillIn(browseId, token: token, generation: generation, listener: listener)
+            } else {
+                await self.fetchPage(browseId, seed: seed, type: type, listener: listener)
+            }
+            // A stale token or a prematurely terminal page can be repaired once with a fresh chain.
+            // Do not loop indefinitely when the catalogue counts unavailable/deleted songs.
+            if type == .playlist, self.pagesNeedingRetry.contains(browseId),
+               !Task.isCancelled, self.service.listenerKey == listener {
+                guard (try? await Task.sleep(for: .milliseconds(650))) != nil else { return }
+                self.pagesNeedingRetry.remove(browseId)
+                await self.fetchPage(browseId, seed: seed, type: type, listener: listener)
+            }
+        }
+        pageLoads[browseId] = PageLoad(id: id, listener: listener, task: task)
+        await task.value
+    }
+
+    /// An exact count is only a hint for detecting a prematurely terminal response. Do not treat
+    /// abbreviated/approximate counts as authoritative, or discard real rows if the count is stale.
+    private static func playlistCount(in subtitle: String?) -> Int? {
+        guard let subtitle else { return nil }
+        for part in subtitle.components(separatedBy: CharacterSet(charactersIn: "•·")) {
+            guard let token = ShelfLocalization.trackCountToken(part),
+                  !token.contains("+"), !token.contains("."),
+                  let count = Int(token.replacingOccurrences(of: ",", with: "")), count >= 0 else { continue }
+            return count
+        }
+        return nil
+    }
+
+    private func pageIsCurrent(_ browseId: String, generation: Int, listener: String?) -> Bool {
+        !Task.isCancelled && pageGeneration[browseId] == generation && service.listenerKey == listener
+    }
+
+    /// Opens the seed immediately, then follows its continuation chain behind the reader.
+    private func fetchPage(_ browseId: String, seed: BrowseItem?, type: BrowseType, listener: String?) async {
         let previous = pages[browseId]
         let generation = (pageGeneration[browseId] ?? 0) + 1
         pageGeneration[browseId] = generation
@@ -788,7 +898,10 @@ final class CollectionsStore {
 
         var loaded = DetailPage(browseId: browseId, title: title, subtitle: subtitle, thumbnailUrl: thumbnail, songs: .loading, type: type)
         var more: String?
+        var rebuilding: [Song]?
+        var terminalCount: Int?
         if let downloaded = service.downloadedPlaylistSongs(browseId) {
+            pageExpectedCounts[browseId] = nil
             loaded.songs = downloaded.isEmpty ? .error(L10n.downloadedPlaylistEmpty) : .success(downloaded)
         } else if type == .artist {
             do {
@@ -808,16 +921,23 @@ final class CollectionsStore {
                 loaded.subscription = artist.subscription
                 loaded.songs = artist.songs.isEmpty ? .error(L10n.noTracksHere) : .success(artist.songs.withArtwork(thumbnail ?? artist.thumbnailUrl))
             } catch {
-                if Self.isCancellation(error) || Task.isCancelled {
+                guard pageIsCurrent(browseId, generation: generation, listener: listener) else { return }
+                if Self.isCancellation(error) {
                     if let previous { pages[browseId] = previous }
+                    if type == .playlist { partialPages.insert(browseId); pagesNeedingRetry.insert(browseId) }
+                    return
+                }
+                if type == .playlist, let previous, previous.songs.value != nil {
+                    partialPages.insert(browseId)
+                    pagesNeedingRetry.insert(browseId)
                     return
                 }
                 loaded.songs = .error(error.localizedDescription)
             }
         } else {
             do {
-                let listener = service.listenerKey
                 let first = try await service.browseSongs(browseId)
+                guard pageIsCurrent(browseId, generation: generation, listener: listener) else { return }
                 if let owned = first.owned { setPlaylistOwned(browseId, owned, askedBy: listener) }
                 if let header = first.header {
                     if title.isEmpty { loaded.title = header.title }
@@ -830,25 +950,72 @@ final class CollectionsStore {
                     if thumbnail == nil { loaded.thumbnailUrl = header.thumbnailUrl }
                 }
                 loaded.description = first.description
-                if first.songs.isEmpty {
+                if type == .playlist, let count = Self.playlistCount(in: first.header?.subtitle) {
+                    pageExpectedCounts[browseId] = count
+                }
+                if first.songs.isEmpty, first.continuation == nil {
+                    if type == .playlist, let previous, let songs = previous.songs.value, !songs.isEmpty,
+                       pageExpectedCounts[browseId] != 0,
+                       partialPages.contains(browseId) || (pageExpectedCounts[browseId] ?? 0) > 0 {
+                        partialPages.insert(browseId)
+                        pagesNeedingRetry.insert(browseId)
+                        return
+                    }
                     loaded.songs = .error(L10n.noTracksHere)
                 } else {
                     more = first.continuation
                     loaded.suggestedSongs = first.suggested.withArtwork(loaded.thumbnailUrl)
                     loaded.library = first.library
-                    loaded.songs = .success(first.songs.withArtwork(loaded.thumbnailUrl))
+                    let firstRows = first.songs.withArtwork(loaded.thumbnailUrl)
+                    if more == nil { terminalCount = firstRows.count }
+                    // On a recovery where the fresh prefix agrees, keep the rows already loaded
+                    // instead of flashing back from 200 to 100. A changed prefix is a real edit.
+                    if type == .playlist, let oldRows = previous?.songs.value,
+                       oldRows.count > firstRows.count, !firstRows.isEmpty,
+                       zip(oldRows, firstRows).allSatisfy({ Self.pageRowKey($0.0) == Self.pageRowKey($0.1) }),
+                       more != nil {
+                        loaded.songs = .success(oldRows)
+                        // Follow the fresh chain independently. Retaining old visible rows must
+                        // not deduplicate away a changed server order or removed entries.
+                        rebuilding = firstRows
+                    } else if type == .playlist, more == nil,
+                              let oldRows = previous?.songs.value, oldRows.count > firstRows.count,
+                              (pageExpectedCounts[browseId] ?? 0) > firstRows.count,
+                              zip(oldRows, firstRows).allSatisfy({ Self.pageRowKey($0.0) == Self.pageRowKey($0.1) }) {
+                        loaded.songs = .success(oldRows)
+                    } else {
+                        loaded.songs = .success(firstRows)
+                    }
                 }
             } catch {
-                if Self.isCancellation(error) || Task.isCancelled {
+                guard pageIsCurrent(browseId, generation: generation, listener: listener) else { return }
+                if Self.isCancellation(error) {
                     if let previous { pages[browseId] = previous }
+                    if type == .playlist { partialPages.insert(browseId); pagesNeedingRetry.insert(browseId) }
+                    return
+                }
+                if type == .playlist, let previous, previous.songs.value != nil {
+                    partialPages.insert(browseId)
+                    pagesNeedingRetry.insert(browseId)
                     return
                 }
                 loaded.songs = .error(error.localizedDescription)
             }
         }
-        guard pageGeneration[browseId] == generation else { return }
+        guard pageIsCurrent(browseId, generation: generation, listener: listener) else { return }
         pages[browseId] = loaded
-        if let more { await fillIn(browseId, token: more, generation: generation) }
+        pageResumeTokens[browseId] = more
+        if let more {
+            partialPages.insert(browseId)
+            await fillIn(browseId, token: more, generation: generation, listener: listener, rebuilding: rebuilding)
+        } else if type == .playlist, let expected = pageExpectedCounts[browseId],
+                  (terminalCount ?? loaded.songs.value?.count ?? 0) < expected {
+            partialPages.insert(browseId)
+            pagesNeedingRetry.insert(browseId)
+        } else if loaded.songs.value != nil || loaded.songs.errorMessage == L10n.noTracksHere {
+            partialPages.remove(browseId)
+            pagesNeedingRetry.remove(browseId)
+        }
     }
 
     // MARK: - Artist other albums (for Album detail page)
@@ -976,49 +1143,117 @@ final class CollectionsStore {
         return String(scalars)
     }
 
-    /// Follows a page's continuations, preparing deduplicated rows off the main thread and
-    /// yielding briefly between chunks so 120 Hz scrolling never stalls during multi-page loads.
-    private func fillIn(_ browseId: String, token: String, generation: Int) async {
-        guard inFlightFillIn.insert(browseId).inserted else { return }
-        defer { inFlightFillIn.remove(browseId) }
+    /// Playlist-entry identity distinguishes two intentionally repeated songs. For rows with no
+    /// entry id, the video id still suppresses overlapping/repeated server pages.
+    nonisolated private static func pageRowKey(_ song: Song) -> String {
+        if let id = song.setVideoId, !id.isEmpty { return "set:" + id }
+        return "video:" + song.videoId
+    }
 
+    private func fetchContinuation(_ token: String, browseId: String, generation: Int, listener: String?) async -> YTMusicRepository.SongPage? {
+        for attempt in 0..<3 {
+            guard pageIsCurrent(browseId, generation: generation, listener: listener) else { return nil }
+            if attempt > 0 {
+                guard (try? await Task.sleep(for: .milliseconds(attempt == 1 ? 350 : 800))) != nil else { return nil }
+            }
+            do {
+                let page = try await service.moreSongs(token)
+                guard pageIsCurrent(browseId, generation: generation, listener: listener) else { return nil }
+                return page
+            } catch {
+                guard pageIsCurrent(browseId, generation: generation, listener: listener) else { return nil }
+            }
+        }
+        return nil
+    }
+
+    /// Follows new tokens even when a page adds no rows (e.g. a repeated boundary page). A cycle
+    /// or repeated failure is recoverable, never a silent successful end to a partial list.
+    private func fillIn(_ browseId: String, token: String, generation: Int, listener: String?, rebuilding: [Song]? = nil) async {
+        partialPages.insert(browseId)
+        var rebuilt = rebuilding
+        // If a fresh chain has not reached the old visible prefix, a lost token must restart
+        // that chain rather than append new pages to an unrelated old suffix.
+        defer {
+            if rebuilt != nil, pagesNeedingRetry.contains(browseId),
+               pageIsCurrent(browseId, generation: generation, listener: listener) {
+                pageResumeTokens[browseId] = nil
+            }
+        }
         var next: String? = token
+        var seen = Set<String>()
+        var emptyPages = 0
         while let current = next {
-            // Brief debounce / runloop yield so active scroll gestures always win frame budget.
-            try? await Task.sleep(for: .milliseconds(160))
-            guard !Task.isCancelled, pageGeneration[browseId] == generation else { return }
-            guard let fetched = try? await service.moreSongs(current) else { return }
-            guard !Task.isCancelled, pageGeneration[browseId] == generation,
-                  let page = pages[browseId], let existing = page.songs.value else { return }
-
+            guard pageIsCurrent(browseId, generation: generation, listener: listener) else { return }
+            pageResumeTokens[browseId] = current
+            guard seen.insert(current).inserted, seen.count <= 100, emptyPages < 12 else {
+                pageResumeTokens[browseId] = nil
+                pagesNeedingRetry.insert(browseId)
+                return
+            }
+            guard (try? await Task.sleep(for: .milliseconds(160))) != nil else { return }
+            guard let fetched = await fetchContinuation(current, browseId: browseId, generation: generation, listener: listener) else {
+                if pageIsCurrent(browseId, generation: generation, listener: listener) { pagesNeedingRetry.insert(browseId) }
+                return
+            }
+            guard let page = pages[browseId], let visible = page.songs.value else { return }
+            let existing = rebuilt ?? visible
             let fallbackArtwork = page.thumbnailUrl
             let existingSuggested = page.suggestedSongs
-            let prepared: (added: [Song], addedSuggested: [Song]) = await Task.detached(priority: .utility) {
-                var known = Set(existing.map(\.videoId))
-                let added = fetched.songs
-                    .filter { known.insert($0.videoId).inserted }
-                    .withArtwork(fallbackArtwork)
+            let prepared = await Task.detached(priority: .utility) {
+                var known = Set(existing.map(Self.pageRowKey))
+                let added = fetched.songs.filter { known.insert(Self.pageRowKey($0)).inserted }.withArtwork(fallbackArtwork)
+                var songVideos = Set(existing.map(\.videoId))
+                songVideos.formUnion(added.map(\.videoId))
                 var knownSuggested = Set(existingSuggested.map(\.videoId))
-                let addedSuggested = fetched.suggested
-                    .filter { !known.contains($0.videoId) && knownSuggested.insert($0.videoId).inserted }
-                    .withArtwork(fallbackArtwork)
-                return (added, addedSuggested)
+                let suggested = fetched.suggested.filter {
+                    !songVideos.contains($0.videoId) && knownSuggested.insert($0.videoId).inserted
+                }.withArtwork(fallbackArtwork)
+                return (added: added, suggested: suggested)
             }.value
+            guard pageIsCurrent(browseId, generation: generation, listener: listener) else { return }
 
-            guard !Task.isCancelled, pageGeneration[browseId] == generation else { return }
-            if prepared.added.isEmpty && prepared.addedSuggested.isEmpty { return }
-            updatePage(browseId) { page in
-                let latestExisting = page.songs.value ?? existing
-                let existingIds = Set(latestExisting.map(\.videoId))
-                let uniqueAdded = prepared.added.filter { !existingIds.contains($0.videoId) }
-                if !uniqueAdded.isEmpty {
-                    page.songs = .success(latestExisting + uniqueAdded)
+            if !prepared.added.isEmpty || !prepared.suggested.isEmpty {
+                // The next page can wait a few frames; clock-aligned audio handoff cannot.
+                let holdUntil = ContinuousClock.now + .seconds(11)
+                while playbackHandoffBusy(), ContinuousClock.now < holdUntil {
+                    guard (try? await Task.sleep(for: .milliseconds(120))) != nil,
+                          pageIsCurrent(browseId, generation: generation, listener: listener) else { return }
                 }
-                if !prepared.addedSuggested.isEmpty {
-                    page.suggestedSongs += prepared.addedSuggested
+                guard pageIsCurrent(browseId, generation: generation, listener: listener) else { return }
+                if rebuilt != nil { rebuilt = existing + prepared.added }
+                updatePage(browseId) { page in
+                    let latest = page.songs.value ?? visible
+                    if let rebuilt {
+                        if rebuilt.count >= latest.count { page.songs = .success(rebuilt) }
+                    } else {
+                        var known = Set(latest.map(Self.pageRowKey))
+                        let added = prepared.added.filter { known.insert(Self.pageRowKey($0)).inserted }
+                        if !added.isEmpty { page.songs = .success(latest + added) }
+                    }
+                    var suggestedIDs = Set(page.suggestedSongs.map(\.videoId))
+                    let videos = Set((page.songs.value ?? latest).map(\.videoId))
+                    page.suggestedSongs += prepared.suggested.filter {
+                        !videos.contains($0.videoId) && suggestedIDs.insert($0.videoId).inserted
+                    }
                 }
+                emptyPages = 0
+            } else {
+                emptyPages += 1
             }
+
             next = fetched.continuation
+            pageResumeTokens[browseId] = next
+        }
+        let count = rebuilt?.count ?? pages[browseId]?.songs.value?.count ?? 0
+        if let expected = pageExpectedCounts[browseId], count < expected {
+            pagesNeedingRetry.insert(browseId)
+        } else {
+            if let rebuilt {
+                updatePage(browseId) { $0.songs = .success(rebuilt) }
+            }
+            partialPages.remove(browseId)
+            pagesNeedingRetry.remove(browseId)
         }
     }
 

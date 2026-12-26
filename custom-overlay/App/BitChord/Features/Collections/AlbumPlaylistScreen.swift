@@ -23,7 +23,6 @@ struct AlbumPlaylistScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(PlayerController.self) private var player
     @Environment(AppSettings.self) private var settings
-    @State private var opened = false
     @State private var searching = false
     @State private var query = ""
     /// Whether the header has gone under the bar, read only by ``DetailBar``: it flips mid-scroll,
@@ -73,12 +72,10 @@ struct AlbumPlaylistScreen: View {
         }
         .modifier(DetailBar(state: bar, title: page.title, searching: searching))
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            guard !opened else { return }
-            opened = true
-            // Keep already-loaded tracks intact across orientation changes instead of re-fetching.
-            if store.page(browseId)?.songs.value != nil { return }
-            await store.openPage(browseId, seed: seed, type: type)
+        .task(id: browseId) {
+            // A partial list is not a cache hit. Store owns the continuation job so navigating
+            // away, reopening, or rotating cannot silently stop after the first 100/200 rows.
+            await store.ensurePage(browseId, seed: seed, type: type)
         }
         .task(id: CanvasQuery(type: page.type, title: page.title, credit: credit(of: page), enabled: canvasAllowed,
                               spotifyFirst: settings.prioritizeSpotifyCanvas)) {
@@ -276,6 +273,19 @@ struct AlbumPlaylistScreen: View {
                                 .padding(.bottom, 12)
                         }
                         trackRows(page: page, palette: palette, queue: tracks.rows, allSorted: tracks.sorted, numbers: tracks.numbers, downloadedTint: downloadedTint)
+                        if !searching, page.type == .playlist, store.pagesNeedingRetry.contains(browseId) {
+                            Button {
+                                Task { await store.ensurePage(browseId, seed: seed, type: type) }
+                            } label: {
+                                Label(L10n.zh("歌單可能尚未載入完整，繼續載入", en: "Playlist may be incomplete. Retry loading"), systemImage: "arrow.clockwise")
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(palette.onBackgroundVariantColor)
+                                    .padding(.vertical, 14)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("detail.retryPlaylist")
+                        }
                         if !suggested.isEmpty {
                             DetailSectionHeading(title: L10n.suggested, palette: palette)
                             ForEach(Array(suggested.enumerated()), id: \.element.videoId) { index, song in
