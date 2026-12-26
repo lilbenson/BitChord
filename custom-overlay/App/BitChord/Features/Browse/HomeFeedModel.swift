@@ -235,6 +235,19 @@ final class HomeFeedModel {
         self.supplementIds = supplementIds
     }
 
+    nonisolated static func priority(_ shelf: HomeShelf) -> Int {
+        if shelf.feedKey == recentsFeedKey { return 0 }
+        if isMixedForYouShelf(shelf) { return 1 }
+        if ["重溫舊愛", "再聽一次", "為你推薦", "Listen again", "Recommended for you", "Made for you"]
+            .contains(where: { shelf.title.localizedCaseInsensitiveContains($0) }) { return 2 }
+        return 3
+    }
+
+    // Use the displayed order for pagination too. A promoted mix must not trigger every page.
+    nonisolated static func ordered(_ shelves: [HomeShelf]) -> [HomeShelf] {
+        shelves.sorted { priority($0) < priority($1) }
+    }
+
     /// Records shelf visibility without triggering SwiftUI invalidation, then schedules debounced
     /// tail pagination when near the bottom.
     func shelfAppeared(_ feedKey: String, catalog: BrowseCatalog) {
@@ -256,14 +269,14 @@ final class HomeFeedModel {
     /// fast-scrolling near the bottom of Home.
     func scheduleLoadMoreIfNearEnd(_ catalog: BrowseCatalog) {
         guard !loadingMore, continuation != nil, let shelves = state.value else { return }
-        guard shelves.suffix(3).contains(where: { visibleShelfKeys.contains($0.feedKey) }) else { return }
+        guard Self.ordered(shelves).suffix(3).contains(where: { visibleShelfKeys.contains($0.feedKey) }) else { return }
         loadMoreDebounceTask?.cancel()
         let mine = generation
         loadMoreDebounceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, let self, self.generation == mine else { return }
             guard !self.loadingMore, self.continuation != nil, let latest = self.state.value else { return }
-            guard latest.suffix(3).contains(where: { self.visibleShelfKeys.contains($0.feedKey) }) else { return }
+            guard Self.ordered(latest).suffix(3).contains(where: { self.visibleShelfKeys.contains($0.feedKey) }) else { return }
             await self.loadMore(catalog)
         }
     }

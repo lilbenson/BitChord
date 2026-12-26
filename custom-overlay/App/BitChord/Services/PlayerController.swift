@@ -978,6 +978,22 @@ final class PlayerController {
         reopenCurrent()
     }
 
+    /// Stage a candidate without forcing a reload when the clocks cannot align.
+    func beginLosslessHandoff(for song: Song, tag: String, stream: ResolvedStream) {
+        sources.setRendition(tag, stream: stream, for: song)
+        currentStream = nil
+        engine.replaceCurrent(with: sources.item(for: song), preservePlayback: true)
+    }
+
+    func restorePlayingRendition(for song: Song, tag: String?, forced: ResolvedStream?, audible: ResolvedStream?) {
+        if let tag {
+            sources.setRendition(tag, stream: forced, for: song)
+        } else {
+            sources.clearRendition(for: song)
+        }
+        currentStream = audible
+    }
+
     private func updateTransitionSuspension() {
         engine.transitionsSuspended = isInParty || holdingTransitionsForSwap
     }

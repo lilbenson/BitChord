@@ -1974,6 +1974,13 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
             var evaluatedInPass: Set<String> = []
             var deferredVisualPool: [Song] = []
             var seenVisualIds: Set<String> = []
+            // Only for the strict background upgrade: a valid catalogue row may return
+            // no stream or a below-tier copy. Try one more distinct query, not the whole
+            // catalogue again, and never open an already attempted recording twice.
+            let retryBelowTier = useLosslessTitleFirst && strictLength
+            var retryPending = false
+            var attemptedIDs: Set<String> = []
+            var previousFloor: ResolvedStream?
             let plannedQueries = useLosslessTitleFirst
                 ? TrackMatcher.losslessSearchQueries(currentTarget)
                 : TrackMatcher.searchQueries(currentTarget)
@@ -1982,6 +1989,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                 let query = searchQuery.query
                 let cacheKey = query.lowercased()
                 if !evaluatedInPass.insert(cacheKey).inserted { continue }
+                let isRetry = retryPending
                 let candidates: [Song]
                 if let cached = queryResultsCache[cacheKey] {
                     candidates = cached
@@ -2002,7 +2010,7 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                     )
                     guard let fetched = try await attempt(source, {
                         try await source.search(query, limit: Self.matchCandidates, waitForAll: waitForAll, tier: tier, target: queryHint)
-                    }, onFailure: { probe.failure = LosslessUpgradeDiagnostics.reason(from: $0) }) else { return nil }
+                    }, onFailure: { probe.failure = LosslessUpgradeDiagnostics.reason(from: $0) }) else { return previousFloor }
                     queryResultsCache[cacheKey] = fetched
                     candidates = fetched
                 }
@@ -2049,9 +2057,26 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                     matches = matches.filter { Self.mayStartSongRow($0, currentTarget, from: source) }
                 }
 
-                if !matches.isEmpty {
-                    return try await streamBest(source, matches, currentTarget, tier, atmosWanted: atmos, probe: probe)
+                if isRetry {
+                    matches.removeAll { attemptedIDs.contains($0.videoId) }
                 }
+                if !matches.isEmpty {
+                    let selected = Self.preferred(matches, target: currentTarget, wantsLossless: tier == .lossless, atmosWanted: atmos)
+                    attemptedIDs.formUnion(selected.prefix(Self.streamAttempts).map(\.videoId))
+                    let found = try await streamBest(source, matches, currentTarget, tier, atmosWanted: atmos, probe: probe)
+                    guard retryBelowTier else { return found }
+                    if let found {
+                        if !found.belowRequest { return found }
+                        if previousFloor == nil || Self.isBetter(found.format, than: previousFloor?.format) {
+                            previousFloor = found
+                        }
+                    }
+                    // Do not extend a failing source's request budget or retry on transport errors.
+                    if isRetry || probe.failure != nil { return previousFloor }
+                    retryPending = true
+                    continue
+                }
+                if isRetry { return previousFloor }
 
                 // Collect exact-title non-modified candidates for deferred background cover-visual
                 // verification so Stage-2 artist fallback is never stalled by hashing wrong-artist
@@ -2067,6 +2092,8 @@ public final class SourceResolver: StreamResolving, @unchecked Sendable {
                     }
                 }
             }
+
+            if retryPending { return previousFloor }
 
             // Cover visual similarity fast-track (runs once after Stage-1 title & Stage-2 artist
             // text matching both missed, e.g. localized Chinese artist vs English catalogue artist).

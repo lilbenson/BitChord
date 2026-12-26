@@ -29,6 +29,10 @@ jobs:
                    custom-overlay/App/BitChord/Features/Collections/CollectionsStore.swift
 
       - run:
+          name: Check playlist moves before packaging
+          command: bash scripts/check-playlist-moves.sh
+
+      - run:
           name: Build unsigned custom IPA
           no_output_timeout: 30m
           command: |

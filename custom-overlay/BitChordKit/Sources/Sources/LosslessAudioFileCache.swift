@@ -157,23 +157,24 @@ public final class LosslessAudioFileCache: @unchecked Sendable {
     /// Schedules a low-interference background download of a direct HTTP lossless stream into the
     /// 2 GB LRU disk cache once playback has upgraded cleanly.
     /// Skips HLS/DASH manifests, already-cached tracks, and low-storage devices.
+    @discardableResult
     public func cacheInBackgroundIfEligible(
         videoId: String,
         stream: ResolvedStream,
         sourceDisplayName: String? = nil
-    ) {
+    ) -> Task<Void, Never>? {
         guard !videoId.isEmpty,
               !stream.url.isFileURL,
               !stream.isHLS,
               let scheme = stream.url.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
               stream.format.isLossless == true || stream.format.isDolbyAtmos else {
-            return
+            return nil
         }
         // Skip segmented/manifest URLs (m3u8/mpd) which cannot be played as a single flat file.
         let lowerPath = stream.url.path.lowercased()
         if lowerPath.hasSuffix(".m3u8") || lowerPath.hasSuffix(".mpd") {
-            return
+            return nil
         }
 
         let started: Bool = lock.withLock {
@@ -181,12 +182,13 @@ public final class LosslessAudioFileCache: @unchecked Sendable {
             inFlightDownloads.insert(videoId)
             return true
         }
-        guard started else { return }
+        guard started else { return nil }
 
-        Task.detached(priority: .utility) { [self] in
+        return Task.detached(priority: .utility) { [self] in
             defer {
                 self.lock.withLock { _ = self.inFlightDownloads.remove(videoId) }
             }
+            guard !Task.isCancelled else { return }
             if self.hasValidFile(for: videoId, atmosAllowed: true) {
                 return
             }
@@ -247,6 +249,7 @@ public final class LosslessAudioFileCache: @unchecked Sendable {
         do {
             let (tempURL, response) = try await downloadSession.download(for: request)
             defer { try? FileManager.default.removeItem(at: tempURL) }
+            guard !Task.isCancelled else { return }
 
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 return
@@ -271,6 +274,7 @@ public final class LosslessAudioFileCache: @unchecked Sendable {
                 return
             }
 
+            guard !Task.isCancelled else { return }
             let ext = Self.fileExtension(for: stream.format, mimeType: http.mimeType, url: stream.url)
             let safeName = Self.safeFileName(videoId: videoId, ext: ext)
             let destURL = directory.appendingPathComponent(safeName)

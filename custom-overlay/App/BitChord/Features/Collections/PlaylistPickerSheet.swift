@@ -18,6 +18,7 @@ struct PlaylistPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var creating: Bool
     @State private var selection = PlaylistPickerSelection()
+    @State private var submitted = false
     @State private var importingExternal = false
 
     private var store: CollectionsStore { CollectionsStore.shared(for: model) }
@@ -56,7 +57,22 @@ struct PlaylistPickerSheet: View {
         ScrollView {
             VStack(spacing: 0) {
                 if let song = songs.first {
-                    SheetTrackHeader(song: song)
+                    HStack(spacing: 0) {
+                        SheetTrackHeader(song: song)
+                        Spacer(minLength: 0)
+                        Button(action: addTicked) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 28, weight: .semibold))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(selection.isEmpty ? Color.secondary : Color.accentColor)
+                        .disabled(selection.isEmpty || submitted)
+                        .accessibilityLabel(Text(selection.buttonTitle))
+                        .accessibilityIdentifier("picker.confirm")
+                        .padding(.trailing, 14)
+                    }
                     SheetDivider()
                 }
                 SheetHeading(text: songs.isEmpty ? L10n.yourPlaylists : L10n.addToPlaylist)
@@ -113,6 +129,8 @@ struct PlaylistPickerSheet: View {
     /// One line for the whole batch, saying the outcome that matters most (MainActivity's `onAdd`).
     private func addTicked() {
         let picked = selection.picked(from: store.playlists)
+        guard !submitted, !picked.isEmpty, !songs.isEmpty else { return }
+        submitted = true
         let adding = songs
         close()
         guard !adding.isEmpty else { return }

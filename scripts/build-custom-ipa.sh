@@ -24,12 +24,13 @@ echo "Applying custom overlay"
 cp -R "$ROOT/custom-overlay/." "$WORK/base/"
 
 # Auto-increment patch MARKETING_VERSION (1.3.8 -> 1.3.9 -> 1.3.10) and build number
-# from custom-source.json (with floor 1.3.9 / 29), or honour explicit CUSTOM_VERSION / CUSTOM_BUILD.
+# from custom-source.json (with floor 1.3.81 / 101), or honour explicit CUSTOM_VERSION / CUSTOM_BUILD.
 read -r NEXT_VERSION NEXT_BUILD <<< "$(python3 - "$ROOT/custom-source.json" <<'PY'
 import json, os, sys
 
-floor_ver = (1, 3, 9)
-floor_build = 29
+# The last handoff test IPA was 1.3.80 (100), ahead of the published feed.
+floor_ver = (1, 3, 81)
+floor_build = 101
 
 cur_ver = (1, 3, 8)
 cur_build = 28

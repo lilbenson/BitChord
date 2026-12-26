@@ -37,6 +37,8 @@ struct PlaylistReorderSheet: View {
     @State private var deleting = false
     @State private var committing = false
     @State private var dragVisual = ReorderDragVisualState()
+    @State private var scrubber = PlaylistScrubberBridge(editingPlaylist: true)
+    @State private var saveFailed = false
     @State private var dragController = PlaylistReorderDragController()
     @State private var didScrollInitialFocus = false
 
@@ -52,7 +54,10 @@ struct PlaylistReorderSheet: View {
     private var ownedPlaylist: UserPlaylist? {
         store.service.isSignedIn ? store.editablePlaylist(item.browseId) : nil
     }
-    private var canMove: Bool { ownedPlaylist != nil && rows.count >= 2 && !committing }
+    private var canMove: Bool {
+        // A page-count hint must not hide the grips. Validate the snapshot on save instead.
+        ownedPlaylist != nil && rows.count >= 2 && !committing && !deleting
+    }
     private var selectedRows: [ReorderTrack] { rows.filter { selected.contains($0.id) } }
     private var canDeleteSelected: Bool {
         ownedPlaylist != nil && !deleting && !committing
@@ -73,20 +78,28 @@ struct PlaylistReorderSheet: View {
             Divider()
             bottomBar
         }
+        .interactiveDismissDisabled(committing)
+        .alert(L10n.zh("歌單順序尚未儲存", en: "Order not saved"), isPresented: $saveFailed) {
+            Button(L10n.zh("重試", en: "Retry")) { commit() }
+            Button(L10n.cancel, role: .cancel) {}
+        } message: {
+            Text(L10n.zh("無法確認歌單內容或完成同步。已保留你的排序，請檢查後再試。", en: "Could not verify or sync the playlist. Review your changes and try again."))
+        }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .task(id: item.browseId) {
-            syncFromStore()
-            syncName()
-            if store.page(item.browseId)?.songs.value == nil {
-                await store.openPage(item.browseId, seed: item, type: .playlist)
-            }
+            // Do not make ownership wait for hundreds of tracks to paginate.
             await store.loadPlaylistsIfNeeded()
             await store.resolvePlaylistOwnership(item.browseId)
+        }
+        .task(id: item.browseId) {
+            syncFromStore()
+            syncName()
+            await store.ensurePage(item.browseId, seed: item, type: .playlist)
             syncFromStore()
             syncName()
         }
-        .onChange(of: storeSongs.map(\.id)) { _, _ in
+        .onChange(of: storeSongs.map { $0.setVideoId ?? $0.videoId }) { _, _ in
             syncFromStore()
         }
         .sheet(isPresented: $showingAddSongs) {
@@ -150,7 +163,7 @@ struct PlaylistReorderSheet: View {
                 }
             }
             .buttonStyle(.plain)
-            .disabled(committing)
+            .disabled(committing || deleting || dragVisual.isDragging)
             .accessibilityLabel(L10n.done)
             .accessibilityIdentifier("playlistEdit.done")
         }
@@ -286,7 +299,7 @@ struct PlaylistReorderSheet: View {
         } else {
             ScrollViewReader { proxy in
                 ZStack(alignment: .top) {
-                    ScrollView(.vertical, showsIndicators: true) {
+                    ScrollView(.vertical, showsIndicators: false) {
                         LazyVStack(spacing: 0) {
                             ForEach(rows) { row in
                                 let isFocused: Bool = focusedRowId == row.id
@@ -304,7 +317,7 @@ struct PlaylistReorderSheet: View {
                                     }
                                     .frame(height: Self.editRowHeight)
                                     .padding(.leading, 20)
-                                    .padding(.trailing, canMove ? 8 : 20)
+                                    .padding(.trailing, canMove ? 14 : 20)
                                     .background(isFocused ? Color.accentColor.opacity(0.16) : Color.clear)
 
                                     Rectangle()
@@ -319,8 +332,10 @@ struct PlaylistReorderSheet: View {
                         }
                         .background {
                             ReorderScrollViewAnchor(controller: dragController)
+                            PlaylistScrollViewAnchor(bridge: scrubber)
                         }
                     }
+                    .playlistFastScrubber(scrubber)
                     .accessibilityIdentifier("playlistEdit.list")
 
                     // Isolated 1-row floating preview driven directly by the drag controller so
@@ -503,20 +518,26 @@ struct PlaylistReorderSheet: View {
         Task { await store.renamePlaylist(playlist, to: trimmed) }
     }
 
-    /// The ✓: rename, then the reorder if the rows were dragged, then close. A failed reorder
-    /// has already been reported by the store and the page re-read to YouTube's order.
+    /// Keep the draft on a failed continuation or write. A later page may arrive during a drag.
     private func commit() {
-        commitRename()
+        guard !committing, !deleting, !dragVisual.isDragging else { return }
         guard orderChanged else {
+            commitRename()
             dismiss()
             return
         }
         committing = true
-        let final = rows.map(\.song)
-        let server = serverRows.map(\.song)
-        Task {
-            await store.commitPlaylistOrder(item.browseId, final: final, server: server)
-            committing = false
+        Task { @MainActor in
+            defer { committing = false }
+            await store.finishPlaylistLoadForEdit(item)
+            syncFromStore()
+            guard ownedPlaylist != nil, !rows.isEmpty,
+                  await store.commitPlaylistOrder(item.browseId, final: rows.map(\.song),
+                                                  server: serverRows.map(\.song)) else {
+                saveFailed = true
+                return
+            }
+            commitRename()
             dismiss()
         }
     }
@@ -557,6 +578,11 @@ struct PlaylistReorderSheet: View {
             }
             return ReorderTrack(id: rowId, song: song)
         }
+        if orderChanged, store.partialPages.contains(item.browseId),
+           !Set(serverRows.map(\.id)).isSubset(of: Set(storeTracks.map(\.id))) {
+            // A refresh may expose just the first page temporarily. Do not lose draft rows.
+            return
+        }
         guard !storeTracks.isEmpty else {
             // A loaded-but-empty page (every track deleted) restates both orders; a page still
             // loading says nothing yet.
@@ -567,8 +593,9 @@ struct PlaylistReorderSheet: View {
             }
             return
         }
+        let preserveDraft = orderChanged
         serverRows = storeTracks
-        if rows.isEmpty {
+        if rows.isEmpty || !preserveDraft {
             rows = storeTracks
         } else {
             let storeIds = Set(storeTracks.map(\.id))
@@ -695,7 +722,7 @@ private struct FloatingReorderRowOverlay: View {
             )
             .frame(height: rowHeight)
             .padding(.leading, 20)
-            .padding(.trailing, 8)
+            .padding(.trailing, 14)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(.regularMaterial)
@@ -778,7 +805,7 @@ private struct ReorderScrollViewAnchor: UIViewRepresentable {
 ///   auto-scroll or cancels the drag.
 /// - Locks `contentOffset.y` every frame throughout the drag and across row swaps so SwiftUI
 ///   state updates can never jump the list back to its previous scroll position.
-/// - Fires a crisp `UIImpactFeedbackGenerator(style: .light)` tick on each adjacent row swap.
+/// - Fires lightweight, rate-limited haptics during row swaps.
 @MainActor
 private final class PlaylistReorderDragController: NSObject, UIGestureRecognizerDelegate {
     var rowStride: CGFloat = 60.5
@@ -795,20 +822,21 @@ private final class PlaylistReorderDragController: NSObject, UIGestureRecognizer
     private let haptic = UIImpactFeedbackGenerator(style: .light)
 
     private var activeIndex: Int?
+    private var pendingStartIndex: Int?
+    private var pendingGrabOffsetY: CGFloat = 0
+    private var lastSwapHapticTime: CFTimeInterval = 0
     private var grabOffsetY: CGFloat = 30
     private var latestViewportY: CGFloat = 0
     private var lockedOffsetY: CGFloat = 0
     private var lastAutoScrollSpeed: CGFloat = 0
 
-    /// Width of the right-hand `≡` drag-handle touch strip in points.
-    private static let handleHitWidth: CGFloat = 60
-    /// Edge auto-scroll hot zone inside the top and bottom of the list viewport.
-    private static let edgeHotZone: CGFloat = 80
-    /// Continuous speed bounds (pt/s): gentle ramp inside the 80pt edge zone, rapid climb when
-    /// pushed past the list boundary into the Header or Bottom Bar.
-    private static let edgeMinSpeed: CGFloat = 65
-    private static let edgeBoundarySpeed: CGFloat = 440
-    private static let outsideMaxSpeed: CGFloat = 980
+    /// Invisible grip strip; the icon and layout remain unchanged.
+    private static let handleHitWidth: CGFloat = 68
+    /// A progressive edge ramp: precise near the centre, quick at the list edge.
+    private static let edgeHotZone: CGFloat = 96
+    private static let edgeBoundarySpeed: CGFloat = 1_100
+    private static let outsideMaxSpeed: CGFloat = 2_200
+    private static let swapHapticInterval: CFTimeInterval = 0.065
 
     func attach(to scrollView: UIScrollView) {
         if self.scrollView === scrollView, reorderPan != nil { return }
@@ -828,6 +856,7 @@ private final class PlaylistReorderDragController: NSObject, UIGestureRecognizer
             scrollView.isScrollEnabled = true
         }
         activeIndex = nil
+        pendingStartIndex = nil
         detachGesture()
     }
 
@@ -845,19 +874,29 @@ private final class PlaylistReorderDragController: NSObject, UIGestureRecognizer
 
     // MARK: UIGestureRecognizerDelegate
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer === reorderPan,
-              canMove,
-              rowCount >= 2,
-              let scrollView else { return false }
-        let point = gestureRecognizer.location(in: scrollView)
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === reorderPan else { return true }
+        guard activeIndex == nil else { return false }
+        pendingStartIndex = nil
+        guard canMove, rowCount >= 2, let scrollView else { return false }
+        // Hit-test the original touch, before the pan threshold or momentum can move it.
+        let point = touch.location(in: scrollView)
         let viewportX = point.x - scrollView.bounds.minX
         let isRTL = scrollView.effectiveUserInterfaceLayoutDirection == .rightToLeft
-        if isRTL {
-            return viewportX <= Self.handleHitWidth
-        } else {
-            return viewportX >= scrollView.bounds.width - Self.handleHitWidth
-        }
+        let inHandle = isRTL ? viewportX <= Self.handleHitWidth
+            : viewportX >= scrollView.bounds.width - Self.handleHitWidth
+        // The outside strip belongs exclusively to the scrubber, even over a grip.
+        let fromEdge = isRTL ? viewportX : scrollView.bounds.width - viewportX
+        guard inHandle, fromEdge > PlaylistTrackScrubberMetrics.editHitWidth,
+              point.y >= 0, point.y < CGFloat(rowCount) * rowStride else { return false }
+        let index = Int(floor(point.y / rowStride))
+        pendingStartIndex = index
+        pendingGrabOffsetY = point.y - CGFloat(index) * rowStride
+        return true
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        gestureRecognizer === reorderPan && canMove && rowCount >= 2 && pendingStartIndex != nil
     }
 
     func gestureRecognizer(
@@ -866,7 +905,7 @@ private final class PlaylistReorderDragController: NSObject, UIGestureRecognizer
     ) -> Bool {
         // Give the drag-handle pan strict priority over UIScrollView scrolling AND
         // UISheetPresentationController's pull-to-dismiss pan while dragging a track handle.
-        gestureRecognizer === reorderPan
+        gestureRecognizer === reorderPan && otherGestureRecognizer is UIPanGestureRecognizer
     }
 
     // MARK: Pan Handling
@@ -887,7 +926,9 @@ private final class PlaylistReorderDragController: NSObject, UIGestureRecognizer
         guard let scrollView else { return }
         switch pan.state {
         case .began:
-            guard canMove, rowCount >= 2 else { return }
+            guard canMove, rowCount >= 2, let startIndex = pendingStartIndex,
+                  startIndex < rowCount else { return }
+            pendingStartIndex = nil
             let vpY = viewportY(from: pan, in: scrollView)
             let minOffset = -scrollView.adjustedContentInset.top
             let maxOffset = max(minOffset, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
@@ -896,10 +937,7 @@ private final class PlaylistReorderDragController: NSObject, UIGestureRecognizer
             scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: lockedOffsetY), animated: false)
             scrollView.isScrollEnabled = false
 
-            let contentY = vpY + lockedOffsetY
-            let startIndex = min(max(Int(floor(contentY / rowStride)), 0), rowCount - 1)
-            let rowTopInViewport = CGFloat(startIndex) * rowStride - lockedOffsetY
-            grabOffsetY = min(max(vpY - rowTopInViewport, 0), rowStride)
+            grabOffsetY = min(max(pendingGrabOffsetY, 0), rowStride)
             latestViewportY = vpY
             lastAutoScrollSpeed = 0
 
@@ -912,6 +950,7 @@ private final class PlaylistReorderDragController: NSObject, UIGestureRecognizer
             haptic.prepare()
             haptic.impactOccurred()
             haptic.prepare()
+            lastSwapHapticTime = CACurrentMediaTime()
             startDisplayLink()
 
         case .changed:
@@ -923,6 +962,8 @@ private final class PlaylistReorderDragController: NSObject, UIGestureRecognizer
             evaluateSwapIfNeeded(in: scrollView)
 
         case .ended, .cancelled, .failed:
+            pendingStartIndex = nil
+            guard activeIndex != nil else { return }
             finishDrag(in: scrollView)
 
         default:
@@ -992,36 +1033,22 @@ private final class PlaylistReorderDragController: NSObject, UIGestureRecognizer
         evaluateSwapIfNeeded(in: scrollView)
     }
 
-    /// Computes continuous scroll velocity (pt/s):
-    /// - Inside top 80pt hot zone (`0 <= y < 80`): smooth quadratic ramp `65 -> 440 pt/s`.
-    /// - Above the list top lip (`y < 0`, e.g., inside the fixed Header / Cover / TopBar):
-    ///   keeps scrolling continuously upward and ramps up to `980 pt/s` until `contentOffset.y <= 0`.
-    /// - Symmetrically mirrors for bottom 80pt hot zone and below the list bottom edge.
+    /// Continuous, symmetric velocity in points/s. Cap the hot zone on short viewports so
+    /// the two edges do not overlap. At the boundary the ramp is already fast; beyond it
+    /// scrolling accelerates without forcing the user to keep moving their finger.
     private func autoScrollVelocity(forViewportY y: CGFloat, viewportHeight: CGFloat) -> CGFloat {
-        let hotZone = Self.edgeHotZone
-        if y < hotZone {
-            if y >= 0 {
-                let progress = (hotZone - y) / hotZone
-                let speed = Self.edgeMinSpeed + (Self.edgeBoundarySpeed - Self.edgeMinSpeed) * (progress * progress)
-                return -speed
-            } else {
-                let overshoot = min(-y / 110.0, 1.0)
-                let speed = Self.edgeBoundarySpeed + (Self.outsideMaxSpeed - Self.edgeBoundarySpeed) * overshoot
-                return -speed
+        let hotZone = min(Self.edgeHotZone, viewportHeight * 0.3)
+        guard hotZone > 0 else { return 0 }
+        func speed(distance: CGFloat) -> CGFloat {
+            if distance >= 0 {
+                let progress = max(0, 1 - distance / hotZone)
+                return Self.edgeBoundarySpeed * progress * progress
             }
+            let overshoot = min(-distance / 80, 1)
+            return Self.edgeBoundarySpeed + (Self.outsideMaxSpeed - Self.edgeBoundarySpeed) * overshoot
         }
-        let bottomThreshold = viewportHeight - hotZone
-        if y > bottomThreshold {
-            if y <= viewportHeight {
-                let progress = (y - bottomThreshold) / hotZone
-                let speed = Self.edgeMinSpeed + (Self.edgeBoundarySpeed - Self.edgeMinSpeed) * (progress * progress)
-                return speed
-            } else {
-                let overshoot = min((y - viewportHeight) / 110.0, 1.0)
-                let speed = Self.edgeBoundarySpeed + (Self.outsideMaxSpeed - Self.edgeBoundarySpeed) * overshoot
-                return speed
-            }
-        }
+        if y < hotZone { return -speed(distance: y) }
+        if y > viewportHeight - hotZone { return speed(distance: viewportHeight - y) }
         return 0
     }
 
@@ -1046,14 +1073,17 @@ private final class PlaylistReorderDragController: NSObject, UIGestureRecognizer
         }
 
         guard targetIndex != currentIndex else { return }
-        // Step one adjacent row at a time when moving slowly or jump cleanly during fast climb,
-        // giving crisp light haptic feedback on each position exchange.
-        let fastAuto = lastAutoScrollSpeed > 260
-        let nextIndex = fastAuto ? targetIndex : (targetIndex > currentIndex ? currentIndex + 1 : currentIndex - 1)
-        activeIndex = nextIndex
-        onMove?(currentIndex, nextIndex, fastAuto)
-        haptic.impactOccurred()
-        haptic.prepare()
+        // Jump to the finger's actual row in one move, rather than queueing adjacent swaps.
+        // Animate only deliberate one-row moves; throttle haptics during rapid travel.
+        let fastAuto = lastAutoScrollSpeed > 260 || abs(targetIndex - currentIndex) > 1
+        activeIndex = targetIndex
+        onMove?(currentIndex, targetIndex, fastAuto)
+        let now = CACurrentMediaTime()
+        if now - lastSwapHapticTime >= Self.swapHapticInterval {
+            haptic.impactOccurred()
+            haptic.prepare()
+            lastSwapHapticTime = now
+        }
         // Immediately lock contentOffset.y so SwiftUI's reorder pass cannot jump the list back.
         enforceLockedOffset(in: scrollView)
         DispatchQueue.main.async { [weak self, weak scrollView] in

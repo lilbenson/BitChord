@@ -296,6 +296,25 @@ enum SeasonalTheme: String, Codable, CaseIterable, Hashable, Sendable {
 
     /// Primary & fallback YouTube Music playlist search queries for each festival / season.
     var searchQueries: [String] {
+        let extra: String
+        switch self {
+        case .springFestival: extra = "Lunar New Year lo-fi beats"
+        case .valentinesDay: extra = "Valentine slow R&B duets"
+        case .graduationSeason: extra = "Graduation indie road trip"
+        case .qixiFestival: extra = "七夕 城市夜景 R&B"
+        case .midAutumnFestival: extra = "月光 爵士 Bossa Nova"
+        case .halloween: extra = "Halloween synthwave midnight drive"
+        case .christmas: extra = "Christmas soul R&B fireplace"
+        case .newYearEve: extra = "New Year sunrise acoustic"
+        case .spring: extra = "Spring garden bossa nova"
+        case .summer: extra = "Summer sunset city pop"
+        case .autumn: extra = "Autumn rainy cafe jazz"
+        case .winter: extra = "Winter night piano lo-fi"
+        }
+        return baseQueries + [extra]
+    }
+
+    private var baseQueries: [String] {
         let zh = LanguageBundle.isTraditionalChinese
         switch self {
         case .springFestival:
@@ -564,23 +583,25 @@ final class SeasonalPlaylistStore {
             }
         }
 
-        // 1. Search playlists first (matches Apple Music curated playlist cards).
+        // Round-robin so even a very popular query cannot fill the whole shelf.
+        var groups: [[ShelfItem]] = []
         for query in queries {
-            guard collected.count < 12 else { break }
-            if let results = try? await repository.search(query: query, filter: .playlists) {
-                for row in results {
-                    if case .browse(let browse) = row, browse.type == .playlist || browse.browseId.hasPrefix("VL") {
-                        if preferMusicOnly && looksLikeVideoPlaylist(browse.title) { continue }
-                        append(ShelfItem(
-                            title: browse.title,
-                            subtitle: browse.subtitle,
-                            thumbnailUrl: browse.thumbnailUrl,
-                            videoId: nil,
-                            browseId: browse.browseId
-                        ))
-                        if collected.count >= 12 { break }
-                    }
-                }
+            guard !Task.isCancelled else { return [] }
+            guard let results = try? await repository.search(query: query, filter: .playlists) else { continue }
+            var group: [ShelfItem] = []
+            for row in results {
+                guard case .browse(let browse) = row,
+                      browse.type == .playlist || browse.browseId.hasPrefix("VL") else { continue }
+                if preferMusicOnly && looksLikeVideoPlaylist(browse.title) { continue }
+                group.append(ShelfItem(title: browse.title, subtitle: browse.subtitle,
+                                       thumbnailUrl: browse.thumbnailUrl, videoId: nil, browseId: browse.browseId))
+                if group.count == 12 { break }
+            }
+            groups.append(group)
+        }
+        for rank in 0..<12 {
+            for group in groups where rank < group.count && collected.count < 12 {
+                append(group[rank])
             }
         }
 
@@ -620,7 +641,7 @@ final class SeasonalPlaylistStore {
 
     private nonisolated static var cacheFileURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("bitchord_seasonal_playlists_v2.json")
+            .appendingPathComponent("bitchord_seasonal_playlists_v3.json")
     }
 
     private func restoreFromDisk() async {
@@ -711,6 +732,14 @@ struct SeasonalEditorialPosterView: View {
                     startRadius: 4,
                     endRadius: side * 0.78
                 )
+
+                if !isHeader {
+                    Image(systemName: [descriptor.theme.symbolName, "moon.stars.fill", "music.note.list"][descriptor.variantIndex % 3])
+                        .font(.system(size: side * 0.36, weight: .light))
+                        .foregroundStyle(palette.glow.opacity(0.34))
+                        .rotationEffect(.degrees(angleSeed.isMultiple(of: 2) ? -12 : 12))
+                        .accessibilityHidden(true)
+                }
 
                 // 4. Minimalist geometric editorial rings & diagonal sheen
                 Circle()

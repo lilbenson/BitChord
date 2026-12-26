@@ -775,17 +775,24 @@ struct PlayerOutputCaption: View {
     var shines: Bool
     var action: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         Button(action: action) {
             Group {
                 if !party.inParty && shines {
                     PlayerShimmerText(text: outputName, font: .caption2.weight(.semibold))
+                        .transition(.opacity)
                 } else {
                     Text(party.inParty ? party.jamName : outputName)
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.55))
+                        .contentTransition(.opacity)
+                        .transition(.opacity)
                 }
             }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: shines)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: outputName)
             .lineLimit(1)
             .truncationMode(.tail)
             .frame(maxWidth: 260)

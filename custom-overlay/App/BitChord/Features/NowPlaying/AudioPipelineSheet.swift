@@ -18,17 +18,30 @@ struct AudioPipelineSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    // The presented sheet inherits the player and settings; the original snapshot is only a
+    // fallback for previews or callers outside that environment.
+    @Environment(PlayerController.self) private var livePlayer: PlayerController?
+    @Environment(AppSettings.self) private var liveSettings: AppSettings?
+    @State private var lastConfirmed: LivePipelineFrame?
 
     var body: some View {
+        let live = liveFrame
+        let previous = previousPipeline(for: live)
+        let displayed = previous ?? live?.pipeline ?? pipeline
+        let subtitle = previous != nil
+            ? L10n.zh("切換音質中 · 上次確認的資訊", en: "Switching quality · last confirmed readings")
+            : live?.status ?? L10n.audioPipelineSubtitle
         VStack(spacing: 0) {
             VStack(spacing: 4) {
                 Text(L10n.audioPipeline)
                     .font(.headline)
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.isHeader)
-                Text(L10n.audioPipelineSubtitle)
+                Text(subtitle)
                     .font(.footnote)
                     .foregroundStyle(.white.opacity(0.7))
+                    .contentTransition(.opacity)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: subtitle)
             }
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
@@ -36,13 +49,13 @@ struct AudioPipelineSheet: View {
             Divider().overlay(Color.white.opacity(0.12))
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(pipeline.stages.enumerated()), id: \.element.id) { index, stage in
+                    ForEach(Array(displayed.stages.enumerated()), id: \.element.id) { index, stage in
                         StageView(
                             stage: stage,
                             index: index,
-                            isLast: index == pipeline.stages.count - 1,
-                            flowing: isPlaying && !reduceMotion,
-                            count: pipeline.stages.count
+                            isLast: index == displayed.stages.count - 1,
+                            flowing: (livePlayer?.isPlaying ?? isPlaying) && !reduceMotion,
+                            count: displayed.stages.count
                         )
                     }
                 }
@@ -62,17 +75,116 @@ struct AudioPipelineSheet: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("pipeline.done")
         }
-        .accessibilityIdentifier(pipeline.isSignalAltered ? "nowPlaying.pipelineSheet.altered" : "nowPlaying.pipelineSheet")
+        .accessibilityIdentifier(displayed.isSignalAltered ? "nowPlaying.pipelineSheet.altered" : "nowPlaying.pipelineSheet")
+        .onChange(of: live, initial: true) { _, frame in
+            guard let frame, frame.identity != nil else {
+                lastConfirmed = nil
+                return
+            }
+            if lastConfirmed?.identity != frame.identity { lastConfirmed = nil }
+            // Never remember a half-swapped frame as the last settled reading.
+            if frame.hasMeasuredStream && !frame.isSwapping && lastConfirmed != frame {
+                lastConfirmed = frame
+            }
+        }
+    }
+
+    /// Read the existing observable decoder, route and upgrade status only while this sheet
+    /// is presented. No timers, player restarts, or changes to the decoder / upgrade engine.
+    @MainActor
+    private var liveFrame: LivePipelineFrame? {
+        guard let player = livePlayer, let settings = liveSettings else { return nil }
+        let stats = PlayerQuality.snapshot(player: player)
+        let output = AudioOutputStatus.shared.current
+        let phase = player.qualityUpgrade?.phase
+        let song = player.currentSong
+        let isSwapping: Bool
+        if case .swapping(_)? = phase {
+            isSwapping = true
+        } else {
+            isSwapping = player.engine.isSwappingCurrent || player.isSwappingVersion
+        }
+        let racing = NerdStats.shared.isRacing(song?.videoId)
+        // A swap may settle before the new item's measurement arrives. Keep the labelled
+        // waiting state for that gap as well, rather than flashing six empty track rows.
+        let waitingForUpgradeReading: Bool
+        if case .upgraded(_, _)? = phase {
+            waitingForUpgradeReading = stats == nil
+        } else {
+            waitingForUpgradeReading = false
+        }
+        let upgrading = isSwapping || (player.qualityUpgrade?.isUpgrading ?? false)
+            || racing || waitingForUpgradeReading
+        let status: String?
+        if isSwapping {
+            status = L10n.zh("正在切換音質…", en: "Switching quality…")
+        } else {
+            switch phase {
+            case .proving(_)?:
+                status = L10n.zh("正在驗證音訊…", en: "Verifying audio…")
+            case .searching?:
+                status = L10n.zh("正在搜尋無損版本…", en: "Searching for lossless…")
+            default:
+                if racing {
+                    status = L10n.zh("正在搜尋無損版本…", en: "Searching for lossless…")
+                } else if song != nil && stats == nil {
+                    status = L10n.zh("等待目前音訊資訊…", en: "Waiting for current audio readings…")
+                } else {
+                    status = nil
+                }
+            }
+        }
+        let identity = song.map {
+            LivePipelineIdentity(
+                entryID: $0.id,
+                videoID: $0.videoId,
+                deviceID: output.activeDeviceId,
+                deviceName: output.deviceName,
+                hardwareRate: output.hardwareSampleRateHz
+            )
+        }
+        return LivePipelineFrame(
+            identity: identity,
+            pipeline: Self.build(player: player, settings: settings, stats: stats, output: output),
+            hasMeasuredStream: stats != nil,
+            isSwapping: isSwapping,
+            isUpgrading: upgrading,
+            status: status
+        )
+    }
+
+    /// An item's rendition identifier changes during a quality handoff, so its measured stats
+    /// can briefly be nil. Hold a clearly labelled previous reading only for the same queue entry,
+    /// recording and hardware route. Never carry it across a track or route change, or claim the
+    /// previous bit-exact verdict for an unmeasured new stream.
+    private func previousPipeline(for frame: LivePipelineFrame?) -> AudioPipeline? {
+        guard let frame, frame.isUpgrading, !frame.hasMeasuredStream,
+              let identity = frame.identity, let lastConfirmed,
+              lastConfirmed.identity == identity else { return nil }
+        var previous = lastConfirmed.pipeline
+        let pending = L10n.zh("等待切換確認", en: "Awaiting switch confirmation")
+        previous.bitExactVerdict = pending
+        if let stage = previous.stages.firstIndex(where: { $0.kind == .dsp }),
+           let row = previous.stages[stage].rows.firstIndex(where: { $0.label == "Bit-exact" }) {
+            previous.stages[stage].rows[row].value = pending
+        }
+        return previous
     }
 
     /// The pipeline for what's playing: the measured stream, the output route, and the DSP settings
     /// behind the engine's signal path.
     @MainActor
     static func build(player: PlayerController, settings: AppSettings) -> AudioPipeline {
-        let stats = PlayerQuality.snapshot(player: player)
+        build(player: player, settings: settings, stats: PlayerQuality.snapshot(player: player),
+              output: AudioOutputStatus.shared.current)
+    }
+
+    @MainActor
+    private static func build(player: PlayerController, settings: AppSettings,
+                              stats: NerdStats.Snapshot?, output: AudioOutputStatus.Snapshot) -> AudioPipeline {
         var pipeline = AudioPipeline.build(
             stats: stats,
-            output: AudioOutputStatus.shared.current,
+            output: output,
             dsp: PlayerPipelineWording.dspSettings(settings, signalPath: player.signalPath)
         )
         // A song that stayed below lossless says why, in its Track Info block.
@@ -82,6 +194,23 @@ struct AudioPipelineSheet: View {
         }
         return pipeline
     }
+}
+
+private struct LivePipelineIdentity: Equatable {
+    let entryID: String
+    let videoID: String
+    let deviceID: String?
+    let deviceName: String
+    let hardwareRate: Int?
+}
+
+private struct LivePipelineFrame: Equatable {
+    let identity: LivePipelineIdentity?
+    let pipeline: AudioPipeline
+    let hasMeasuredStream: Bool
+    let isSwapping: Bool
+    let isUpgrading: Bool
+    let status: String?
 }
 
 /// The Track Info "Lossless Status" row: what the last lossless upgrade attempt for the playing
@@ -152,6 +281,7 @@ private struct StageView: View {
     let isLast: Bool
     let flowing: Bool
     let count: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
@@ -174,7 +304,9 @@ private struct StageView: View {
                     .foregroundStyle(.white)
                     .frame(minHeight: 23)
                     .accessibilityAddTraits(.isHeader)
-                ForEach(stage.rows, id: \.self) { row in
+                // The label identifies a row, not its changing value. Keep its identity and
+                // scroll position during a live rate/codec update; animate only the text.
+                ForEach(stage.rows, id: \.label) { row in
                     HStack(alignment: .firstTextBaseline) {
                         Text(PlayerPipelineWording.label(row.label))
                             .foregroundStyle(.white.opacity(0.6))
@@ -182,11 +314,15 @@ private struct StageView: View {
                         Text(row.value)
                             .foregroundStyle(.white.opacity(0.92))
                             .multilineTextAlignment(.trailing)
+                            .contentTransition(.opacity)
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: row.value)
                     }
                     .font(.subheadline)
                     .accessibilityElement(children: .combine)
+                    .transition(.opacity)
                 }
             }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: stage.rows.map(\.label))
             .padding(.bottom, isLast ? 0 : 18)
         }
     }
@@ -231,7 +367,7 @@ private struct SignalBus: View {
     }
 }
 
-/// A pipeline as it stood when the sheet was asked for, for `sheet(item:)`.
+/// Initial pipeline for `sheet(item:)`; the presented sheet follows live state when available.
 struct PlayerPipelineSnapshot: Identifiable {
     let id = UUID()
     let pipeline: AudioPipeline
