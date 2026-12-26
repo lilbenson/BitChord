@@ -209,39 +209,18 @@ struct HeroCard: View {
     }
 }
 
-/// Tunable visual constants for the classic Apple Cover Flow carousel on Listen Now → Recents.
-enum CoverFlowStyle {
-    /// Width of each cover relative to the available viewport (capped by `maxCardWidth`).
-    static let cardWidthRatio: CGFloat = 0.68
-    /// Maximum cover width so landscape and iPad layouts keep classic Cover Flow proportions.
-    static let maxCardWidth: CGFloat = 290
-    /// Horizontal gap between adjacent covers in the unrotated layout.
-    static let cardSpacing: CGFloat = 6
-    /// Maximum Y-axis 3D rotation angle (degrees) applied to side covers.
-    static let maxRotationDegrees: Double = 36
-    /// Perspective depth passed to `rotation3DEffect` (0 = flat, higher = deeper 3D perspective).
-    static let perspective: CGFloat = 0.55
-    /// Scale factor applied to side covers (`1.0` at center).
-    static let sideScale: CGFloat = 0.84
-    /// Opacity applied to side covers (`1.0` at center).
-    static let sideOpacity: Double = 0.72
-    /// Brightness offset applied to side covers (`0` at center, negative dims slightly).
-    static let sideBrightness: Double = -0.12
-    /// Subtle inward pull (pt) so tilted side covers peek cleanly beside the centered cover.
-    static let sideHorizontalPull: CGFloat = 18
-    /// Subtle downward depth offset (pt) on side covers so the centered cover feels elevated.
-    static let sideVerticalOffset: CGFloat = 6
-    /// Layered shadow parameters for the centered album cover.
-    static let shadowRadius: CGFloat = 18
-    static let shadowY: CGFloat = 10
-    static let shadowOpacity: Double = 0.34
+/// One compact snap target per sleeve. Artwork can extend beyond the target, so the
+/// front sleeve stays full size while the shelf behind it reads as a stack.
+private enum CoverFlowStyle {
+    static let pitchRatio: CGFloat = 0.32
+    static let spread: CGFloat = 0.35
+    static let maxRotationDegrees: Double = 60
+    static let perspective: CGFloat = 0.40
+    static let shadowRadius: CGFloat = 10
+    static let shadowY: CGFloat = 6
+    static let shadowOpacity: Double = 0.36
 }
 
-/// Classic Apple Cover Flow horizontal carousel for Listen Now → Recents (big-card layout).
-///
-/// Uses native iOS 17 `scrollTransition(.interactive)` + `scrollTargetBehavior(.viewAligned)`
-/// so all 3D perspective tilt, depth scaling, dimming, and center snapping run smoothly on the
-/// render pipeline without per-frame SwiftUI `@State` invalidation.
 private struct RecentCoverFlowRow: View {
     let items: [ShelfItem]
     let width: CGFloat
@@ -249,58 +228,64 @@ private struct RecentCoverFlowRow: View {
     var onMenu: ((ShelfItem) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var shelfSpace
+    // The discrete snap ID controls paint order only. Never publish pixel offsets.
+    @State private var frontIndex: Int? = 0
 
     var body: some View {
-        // Uniform horizontal snap-slot width across ALL cards (1:1, 16:9 MV, portrait) capped
-        // around 264 pt so `.viewAligned` calculates identical swipe thresholds on every item
-        // and never stalls/locks on a wide 16:9 card.
-        let slotWidth = min(max(width * 0.66, 210), 268)
-        let carouselHeight = slotWidth
-        let sideInset = max((width - slotWidth) / 2, BrowseMetrics.gutter)
-        let disable3D = reduceMotion
+        let size = min(max(width * 0.66, 210), 268)
+        let flat = reduceMotion
+        let pitch = flat ? size + 8 : size * CoverFlowStyle.pitchRatio
+        let inset = max(0, (width - pitch) / 2)
+        let center = width / 2
+        let space = shelfSpace
+        let front = frontIndex ?? 0
 
         ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .center, spacing: CoverFlowStyle.cardSpacing) {
+            LazyHStack(alignment: .center, spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     RecentCoverFlowCard(
                         item: item,
-                        slotWidth: slotWidth,
-                        carouselHeight: carouselHeight
+                        slotWidth: size,
+                        carouselHeight: size,
+                        showCaption: flat || index == front
                     )
                     .cardGestures(item: item, onOpen: onOpen, onMenu: onMenu)
                     .prefetchingCovers(after: index, in: items, ahead: 3, pixels: ArtworkSize.header) {
                         [Artwork.uncropped($0.thumbnailUrl, maxPixels: ArtworkSize.header, fallbackVideoId: $0.videoId)]
                     }
-                    .scrollTransition(.interactive, axis: .horizontal) { content, phase in
-                        let value = disable3D ? 0.0 : phase.value
-                        let distance = min(abs(value), 1.0)
-                        let scale = 1.0 - (1.0 - CoverFlowStyle.sideScale) * CGFloat(distance)
-                        let opacity = 1.0 - (1.0 - CoverFlowStyle.sideOpacity) * distance
-                        let brightness = CoverFlowStyle.sideBrightness * distance
-                        let angle = -value * CoverFlowStyle.maxRotationDegrees
+                    .visualEffect { content, proxy in
+                        // A viewport-relative transition would leave several covers flat on iPhone
+                        // in landscape. Measure in album steps instead, independent of screen size.
+                        let dx = proxy.frame(in: .named(space)).midX - center
+                        let steps = flat ? CGFloat.zero : dx / pitch
+                        let tilt = sin(min(1, max(-1, steps)) * CGFloat.pi / 2)
+                        let depth = tilt * tilt
+                        let shade = 0.15 * depth + 0.07 * min(3, max(0, abs(steps) - 1))
                         return content
-                            .scaleEffect(scale)
+                            .scaleEffect(1 - 0.19 * depth)
                             .rotation3DEffect(
-                                .degrees(angle),
+                                .degrees(-Double(tilt) * CoverFlowStyle.maxRotationDegrees),
                                 axis: (x: 0, y: 1, z: 0),
                                 perspective: CoverFlowStyle.perspective
                             )
-                            .offset(
-                                x: CGFloat(-value) * CoverFlowStyle.sideHorizontalPull,
-                                y: CGFloat(distance) * CoverFlowStyle.sideVerticalOffset
-                            )
-                            .brightness(brightness)
-                            .opacity(opacity)
+                            .offset(x: tilt * size * CoverFlowStyle.spread, y: depth * size * 0.028)
+                            .brightness(-Double(shade))
                     }
+                    .frame(width: pitch, height: size)
+                    .zIndex(-Double(abs(index - front)))
+                    .id(index)
                 }
             }
             .scrollTargetLayout()
             .padding(.top, 8)
-            .padding(.bottom, 22)
+            .padding(.bottom, 30)
         }
-        .contentMargins(.horizontal, sideInset, for: .scrollContent)
+        .contentMargins(.horizontal, inset, for: .scrollContent)
         .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
-        .scrollClipDisabled()
+        .scrollPosition(id: $frontIndex, anchor: .center)
+        .coordinateSpace(name: space)
+        .clipped()
     }
 }
 
@@ -314,6 +299,7 @@ private struct RecentCoverFlowCard: View {
     let item: ShelfItem
     let slotWidth: CGFloat
     let carouselHeight: CGFloat
+    let showCaption: Bool
 
     @Environment(AppSettings.self) private var settings: AppSettings?
     @Environment(AppModel.self) private var app: AppModel?
@@ -327,7 +313,8 @@ private struct RecentCoverFlowCard: View {
                 slot: AudioVersionMatchCache.shared.slot(for: song.videoId),
                 repository: app?.repository,
                 slotWidth: slotWidth,
-                carouselHeight: carouselHeight
+                carouselHeight: carouselHeight,
+                showCaption: showCaption
             )
         } else {
             AdaptiveCoverFlowArtworkCard(
@@ -337,7 +324,8 @@ private struct RecentCoverFlowCard: View {
                 fallbackVideoId: item.shelfSong?.officialYouTubeFallbackVideoId,
                 estimatedWidescreenMV: item.shelfSong?.isWidescreenMVCover ?? Artwork.isYouTubeVideoThumbnail(item.thumbnailUrl),
                 slotWidth: slotWidth,
-                carouselHeight: carouselHeight
+                carouselHeight: carouselHeight,
+                showCaption: showCaption
             )
         }
     }
@@ -350,6 +338,7 @@ private struct ProgressiveCoverFlowCard: View {
     let repository: YTMusicRepository?
     let slotWidth: CGFloat
     let carouselHeight: CGFloat
+    let showCaption: Bool
 
     var body: some View {
         let matched = slot.resolvedSong
@@ -360,7 +349,8 @@ private struct ProgressiveCoverFlowCard: View {
             fallbackVideoId: (matched ?? song).officialYouTubeFallbackVideoId,
             estimatedWidescreenMV: (matched ?? song).isWidescreenMVCover,
             slotWidth: slotWidth,
-            carouselHeight: carouselHeight
+            carouselHeight: carouselHeight,
+            showCaption: showCaption
         )
         .animation(.spring(response: 0.42, dampingFraction: 0.86), value: matched?.videoId ?? song.videoId)
         .onAppear {
@@ -386,7 +376,9 @@ private struct AdaptiveCoverFlowArtworkCard: View {
     let estimatedWidescreenMV: Bool
     let slotWidth: CGFloat
     let carouselHeight: CGFloat
+    let showCaption: Bool
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var image: UIImage?
     @State private var loadedURL: URL?
 
@@ -450,7 +442,7 @@ private struct AdaptiveCoverFlowArtworkCard: View {
         let url = activeURL
         let shown = currentImage(for: url)
         let cardSize = resolvedSize(for: shown, url: url)
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         let compactCaption = cardSize.width < 175
 
         Color.clear
@@ -498,9 +490,46 @@ private struct AdaptiveCoverFlowArtworkCard: View {
                             endPoint: .bottom
                         )
                     )
+                    .opacity(showCaption ? 1 : 0)
+                    .animation(.easeOut(duration: 0.14), value: showCaption)
                 }
                 .clipShape(shape)
-                .overlay(shape.strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
+                .overlay {
+                    // A thin bevel and a narrow hinge catch the light without tinting the art.
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(0.48), .white.opacity(0.09), .black.opacity(0.42)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing
+                        ), lineWidth: 1
+                    )
+                    LinearGradient(
+                        colors: [.black.opacity(0.22), .white.opacity(0.19), .black.opacity(0.12), .clear],
+                        startPoint: .leading, endPoint: .trailing
+                    )
+                    .frame(width: 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .clipShape(shape)
+                }
+                .background(alignment: .bottom) {
+                    if let shown, !reduceTransparency {
+                        // Reflect just the lower edge of the cached artwork, never the caption.
+                        Image(uiImage: shown)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: cardSize.width, height: cardSize.height)
+                            .clipShape(shape)
+                            .scaleEffect(x: 1, y: -1)
+                            .frame(height: 26, alignment: .top)
+                            .clipped()
+                            .mask(LinearGradient(
+                                colors: [.white.opacity(0.27), .clear],
+                                startPoint: .top, endPoint: .bottom
+                            ))
+                            .offset(y: 28)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .shadow(
                     color: .black.opacity(CoverFlowStyle.shadowOpacity),
                     radius: CoverFlowStyle.shadowRadius,
@@ -512,6 +541,8 @@ private struct AdaptiveCoverFlowArtworkCard: View {
             }
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
+            .accessibilityLabel(Text(title))
+            .accessibilityValue(Text(ShelfLocalization.cardSubtitle(subtitle)))
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("heroCard")
             .task(id: url) {

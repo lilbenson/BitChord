@@ -186,7 +186,7 @@ struct RootTabView: View {
         return ZStack {
             ForEach(AppTab.allCases) { tab in
                 if visibleTabs.contains(tab) {
-                    TabStack(tab: tab, showsBottomAccessory: false, showsQueueNoticeOnly: false)
+                    TabStack(tab: tab, showsBottomAccessory: false, showsQueueNoticeOnly: false, usesSidebar: isLandscape)
                         .environment(\.isActiveBottomChromeTab, !isLandscape && router.selectedTab == tab)
                         .opacity(router.selectedTab == tab ? 1 : 0)
                         .allowsHitTesting(router.selectedTab == tab)
@@ -424,11 +424,15 @@ struct TabStack: View {
     let tab: AppTab
     var showsBottomAccessory: Bool = true
     var showsQueueNoticeOnly: Bool = false
+    var usesSidebar: Bool = false
     @Environment(AppRouter.self) private var router
 
     var body: some View {
         NavigationStack(path: pathBinding) {
             root
+                // Keep the inline title and account controls on a continuous bar while rows
+                // scroll beneath them. Let pushed detail screens own their artwork and bars.
+                .toolbarBackground(usesSidebar ? Visibility.visible : .automatic, for: .navigationBar)
                 .appTopBar(TopBarPlacement(tab: tab, route: nil, path: router.path(for: tab)))
                 .navigationDestination(for: AppRoute.self) { route in
                     RouteDestination(route: route)
