@@ -212,13 +212,33 @@ struct HeroCard: View {
 /// One compact snap target per sleeve. Artwork can extend beyond the target, so the
 /// front sleeve stays full size while the shelf behind it reads as a stack.
 private enum CoverFlowStyle {
-    static let pitchRatio: CGFloat = 0.32
+    static let pitchRatio: CGFloat = 0.38
     static let spread: CGFloat = 0.35
     static let maxRotationDegrees: Double = 60
     static let perspective: CGFloat = 0.40
     static let shadowRadius: CGFloat = 10
     static let shadowY: CGFloat = 6
     static let shadowOpacity: Double = 0.36
+}
+
+/// The symmetric stack padding makes the first centered sleeve offset zero.
+/// Snap in sleeve units, without publishing scroll offsets to SwiftUI.
+private struct RecentSleeveSnap: ScrollTargetBehavior {
+    let pitch: CGFloat
+    let count: Int
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        guard pitch > 0, count > 0 else { return }
+        let last = CGFloat(count - 1)
+        let start = min(last, max(0, (context.originalTarget.rect.minX / pitch).rounded()))
+        let projected = target.rect.minX / pitch
+        let delta = projected - start
+        // Resist small flicks, then damp the remaining projected momentum.
+        let distance = abs(delta)
+        let steps = distance < 0.60 ? CGFloat.zero : min(3, 1 + floor((distance - 0.60) / 1.65))
+        let index = min(last, max(0, start + (delta < 0 ? -steps : steps)))
+        target.rect.origin.x = index * pitch
+    }
 }
 
 private struct RecentCoverFlowRow: View {
@@ -283,9 +303,9 @@ private struct RecentCoverFlowRow: View {
                 .scrollTargetLayout()
                 .padding(.top, 8)
                 .padding(.bottom, 24)
+                .padding(.horizontal, inset)
             }
-            .contentMargins(.horizontal, inset, for: .scrollContent)
-            .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
+            .scrollTargetBehavior(RecentSleeveSnap(pitch: pitch, count: entries.count))
             .scrollPosition(id: $frontID, anchor: .center)
             .coordinateSpace(name: space)
             .clipped()
@@ -330,14 +350,29 @@ private struct RecentSleeveCaption: View {
         let album = (match?.albumName ?? original?.albumName ?? historyAlbum ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let detail = album.isEmpty || album == title || artist.contains(album) ? artist : artist + " · " + album
         VStack(spacing: 2) {
-            Text(title)
+            Text("Ag")
                 .font(BrowseFont.titleLarge)
-                .lineLimit(2)
-                .minimumScaleFactor(0.87)
-            Text(detail)
+                .lineLimit(2, reservesSpace: true)
+                .fixedSize(horizontal: false, vertical: true)
+                .hidden()
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .bottom) {
+                    Text(title)
+                        .font(BrowseFont.titleLarge)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.87)
+                        .truncationMode(.tail)
+                }
+            Text("Ag")
                 .font(BrowseFont.body)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .hidden()
+                .frame(maxWidth: .infinity)
+                .overlay {
+                    Text(detail)
+                        .font(BrowseFont.body)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity, minHeight: 66)
