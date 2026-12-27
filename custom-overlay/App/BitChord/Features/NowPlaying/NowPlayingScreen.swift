@@ -40,7 +40,8 @@ struct NowPlayingScreen: View {
                     if NowPlayingLayout.isLandscape(proxy.size) {
                         LandscapePlayer(song: song, model: model, size: proxy.size, insets: proxy.safeAreaInsets)
                     } else {
-                        PortraitPlayer(song: song, model: model, size: proxy.size, insets: proxy.safeAreaInsets)
+                        PortraitPlayer(song: song, model: model, size: proxy.size, insets: proxy.safeAreaInsets,
+                                       windowOrigin: proxy.frame(in: .global).origin)
                     }
                 }
             }
@@ -279,6 +280,7 @@ private struct PortraitPlayer: View {
     let model: NowPlayingModel
     let size: CGSize
     let insets: EdgeInsets
+    let windowOrigin: CGPoint
 
     @Environment(PlayerController.self) private var player
     @Environment(AppRouter.self) private var router
@@ -432,7 +434,7 @@ private struct PortraitPlayer: View {
         // Single unified Cover Mode gesture (horizontal skip + upward queue pull + container-wide
         // downward dismiss). Eliminates competing dual drag gestures that previously raced with
         // `PlayerDock.close()` and caused the cover to bounce back out after dismissing.
-        .simultaneousGesture(artworkDrag)
+        .simultaneousGesture(artworkDrag(cover: layout.coverRect, hero: hero))
         .onChange(of: router.nowPlaying.isPresented) { _, presented in
             if !presented {
                 var instant = Transaction()
@@ -722,7 +724,7 @@ private struct PortraitPlayer: View {
     /// player (immediately locking `isDraggingToDismiss` so touch-up never accidentally opens
     /// Lyrics Mode); up pulls the queue in. Mounted once at the container level so only a single
     /// gesture recognizer ever drives `router.nowPlaying`.
-    private var artworkDrag: some Gesture {
+    private func artworkDrag(cover: CGRect, hero: Bool) -> some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
             .updating($artworkDragging) { _, state, _ in state = true }
             .onChanged { value in
@@ -738,6 +740,13 @@ private struct PortraitPlayer: View {
                     if dy > 12 && dy > dx * 1.15 {
                         dragAxis = .vertical
                     } else if dx > 12 && dx >= dy {
+                        // The stage extends under the safe area. Only gate horizontal
+                        // starts, keeping the dock's vertical gestures in global coordinates.
+                        let scale: CGFloat = hero ? 1 : CGFloat(PlayerArtworkPose.portraitScale(isPlaying: player.playWhenReady))
+                        let sleeve = cover.insetBy(dx: cover.width * (1 - scale) / 2,
+                                                   dy: cover.height * (1 - scale) / 2)
+                            .offsetBy(dx: windowOrigin.x - insets.leading, dy: windowOrigin.y - insets.top)
+                        guard sleeve.contains(value.startLocation) else { return }
                         dragAxis = .horizontal
                     } else {
                         return
